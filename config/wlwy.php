@@ -10,6 +10,7 @@ return [
     'ca_batch_contract_verified' => env('WLWY_CA_BATCH_CONTRACT_VERIFIED', false),
     'ca_canary_order_id' => (int) env('WLWY_CA_CANARY_ORDER_ID', 0),
     'ca_operator_batch_enabled' => env('WLWY_CA_OPERATOR_BATCH_ENABLED', false),
+    // Legacy rollout cutoff: retained for configuration rollback only; V1.1 uses live operator authorization and per-order facts.
     'ca_min_order_id' => (int) env('WLWY_CA_MIN_ORDER_ID', 0),
     'ca_tracking_enabled' => env('WLWY_CA_TRACKING_ENABLED', false),
     // Independent inbound operations are deliberately separate from outbound shipment switches.

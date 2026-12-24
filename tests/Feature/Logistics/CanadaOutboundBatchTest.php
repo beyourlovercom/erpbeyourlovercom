@@ -233,7 +233,7 @@ final class CanadaOutboundBatchTest extends TestCase
         $this->postJson('/logistics/orders/'.$o->id.'/resolve-workbench-exception', [
             'expected_workflow_revision' => $o->fresh()->workflow_revision,
         ])->assertOk()->assertJsonPath('destination', 'pending');
-        $this->assertDatabaseHas('wlwy_ca_batch_items', ['id' => $prior->id, 'status' => 'retry_released', 'result_code' => 'CA_PRECHECK_FAILED']);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['id' => $prior->id, 'status' => 'retry_released', 'result_code' => 'CA_TRANSPORT_UNCERTAIN']);
         self::assertSame(0, app(CanadaOutboundBatch::class)->preview(null)['count']);
         $fails = false;
         $this->start($actor, [$o]);
@@ -241,6 +241,133 @@ final class CanadaOutboundBatchTest extends TestCase
         self::assertSame(1, $creates);
         self::assertSame(2, DB::table('wlwy_ca_batch_items')->where('order_id', $o->id)->count());
         self::assertSame(0, app(CanadaOutboundBatch::class)->preview([$o->id])['count']);
+    }
+
+
+    public function test_legacy_id_cutoff_is_not_a_gate_and_missing_hold_is_isolated(): void
+    {
+        $actor = $this->operator();
+        $old = $this->order($actor, '61');
+        $bad = $this->order($actor, '62');
+        $this->productionFixture();
+        config(['wlwy.ca_min_order_id' => 8501]);
+        self::assertLessThan(8501, $old->id);
+        self::assertTrue(CanadaOutboundBatch::liveAllowed($old->id));
+        config(['wlwy.ca_canary_order_id' => $bad->id]);
+        self::assertFalse(CanadaOutboundBatch::liveAllowed($old->id));
+        config(['wlwy.ca_canary_order_id' => 0, 'wlwy.ca_dispatch_owner_approved' => false]);
+        self::assertFalse(CanadaOutboundBatch::liveAllowed($old->id));
+        config(['wlwy.ca_dispatch_owner_approved' => true]);
+        DB::table('inventory_reservations')->where('order_id', $bad->id)->update(['status' => 'released']);
+        Http::fake();
+        $ids = implode(',', [$old->id, $bad->id]);
+        $this->actingAs($actor)->withSession(['_token' => 'ca-test-token'])->withHeader('X-CSRF-TOKEN', 'ca-test-token');
+        $p = $this->getJson('/logistics/oversea/ca/wlwy/batch/preview?scope=selected&order_ids='.$ids)
+            ->assertOk()->assertJsonPath('count', 1)->assertJsonPath('excluded_count', 1)
+            ->assertJsonPath('items.1.blockers.0', 'CA_HOLD_MISSING')->json();
+        $this->postJson('/logistics/oversea/ca/wlwy/batch/start', [
+            'scope' => 'selected', 'order_ids' => $ids, 'fingerprint' => $p['fingerprint'], 'confirmation' => 'CONFIRM_CA_BATCH_1',
+        ])->assertStatus(202)->assertJsonPath('total', 1)->assertJsonPath('excluded_items.0.order_id', $bad->id);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $old->id, 'status' => 'queued']);
+        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $bad->id]);
+        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.ca_batch_exclusions', 'actor_id' => $actor->id]);
+        Http::assertNothingSent();
+    }
+
+    public function test_changed_order_does_not_rollback_unchanged_orders_or_include_newly_ready_orders(): void
+    {
+        $actor = $this->operator();
+        $changed = $this->order($actor, '63');
+        $good = $this->order($actor, '64');
+        Http::fake();
+        Queue::fake();
+        $this->actingAs($actor);
+        $p = $this->getJson('/logistics/oversea/ca/wlwy/batch/preview?scope=all')
+            ->assertOk()->assertJsonPath('count', 2)->json();
+        $changed->address()->update(['address_line_1' => '2 Changed St']);
+        $new = $this->order($actor, '65');
+        $response = $this->postJson('/logistics/oversea/ca/wlwy/batch/start', [
+            'scope' => 'all', 'order_ids' => '', 'fingerprint' => $p['fingerprint'], 'confirmation' => 'CONFIRM_CA_BATCH_2',
+        ])->assertStatus(202)->assertJsonPath('total', 1)->assertJsonPath('excluded_items.0.order_id', $changed->id)
+            ->assertJsonPath('excluded_items.0.blockers.0', 'CA_ORDER_CHANGED')->json();
+        app(CanadaOutboundBatch::class)->drain(5);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $good->id, 'status' => 'simulated']);
+        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $changed->id]);
+        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $new->id]);
+        $this->assertDatabaseHas('wlwy_ca_batches', ['id' => $response['batch_id'], 'status' => 'completed']);
+        $this->getJson('/logistics/oversea/ca/wlwy/batch/'.$response['batch_id'].'/status')
+            ->assertOk()->assertJsonPath('excluded_items.0.order_id', $changed->id);
+        $this->postJson('/logistics/oversea/ca/wlwy/batch/start', [
+            'scope' => 'all', 'order_ids' => '', 'fingerprint' => $p['fingerprint'], 'confirmation' => 'CONFIRM_CA_BATCH_2',
+        ])->assertConflict()->assertJsonPath('error_code', 'CA_BATCH_STALE');
+        Http::assertNothingSent();
+    }
+
+    public function test_existing_reference_isolated_and_distinct_batch_can_queue_while_first_is_queued(): void
+    {
+        $actor = $this->operator();
+        $prior = $this->order($actor, '66');
+        $conflicting = $this->order($actor, '67');
+        $good = $this->order($actor, '68');
+        $this->productionFixture();
+        Http::fake();
+        $firstBatch = $this->start($actor, [$prior]);
+        // A separate claim for the physical reference must block only that
+        // reference, never another intact order in the same selection.
+        DB::table('wlwy_ca_batch_items')->where('batch_id', $firstBatch)
+            ->update(['reference' => app(\App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference::class)->canada($conflicting)]);
+        $ids = implode(',', [$conflicting->id, $good->id]);
+        $p = $this->getJson('/logistics/oversea/ca/wlwy/batch/preview?scope=selected&order_ids='.$ids)
+            ->assertOk()->assertJsonPath('count', 2)->json();
+        $this->postJson('/logistics/oversea/ca/wlwy/batch/start', [
+            'scope' => 'selected', 'order_ids' => $ids, 'fingerprint' => $p['fingerprint'], 'confirmation' => 'CONFIRM_CA_BATCH_2',
+        ])->assertStatus(202)->assertJsonPath('total', 1)
+            ->assertJsonPath('excluded_items.0.order_id', $conflicting->id)
+            ->assertJsonPath('excluded_items.0.blockers.0', 'CA_REFERENCE_ALREADY_CLAIMED');
+        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $conflicting->id]);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $good->id, 'status' => 'queued']);
+        self::assertSame(2, DB::table('wlwy_ca_batches')->where('status', 'queued')->count());
+        Http::assertNothingSent();
+    }
+
+    public function test_preview_cannot_be_used_by_another_operator_and_zero_eligible_no_job(): void
+    {
+        $actor = $this->operator();
+        $other = $this->operator();
+        $o = $this->order($actor, '69');
+        Http::fake();
+        Queue::fake();
+        $this->actingAs($actor);
+        $p = $this->getJson('/logistics/oversea/ca/wlwy/batch/preview?scope=selected&order_ids='.$o->id)
+            ->assertOk()->assertJsonPath('count', 1)->json();
+        $body = ['scope' => 'selected', 'order_ids' => (string) $o->id, 'fingerprint' => $p['fingerprint'],
+            'confirmation' => 'CONFIRM_CA_BATCH_1'];
+        $this->actingAs($other)->postJson('/logistics/oversea/ca/wlwy/batch/start', $body)
+            ->assertConflict()->assertJsonPath('error_code', 'CA_BATCH_STALE');
+        $o->address()->update(['address_line_1' => '3 Updated St']);
+        $this->actingAs($actor)->postJson('/logistics/oversea/ca/wlwy/batch/start', $body)
+            ->assertStatus(202)->assertJsonPath('total', 0)->assertJsonPath('status', 'completed_partial')
+            ->assertJsonPath('excluded_items.0.order_id', $o->id);
+        Queue::assertNotPushed(ProcessCanadaOutboundBatch::class);
+        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $o->id]);
+        Http::assertNothingSent();
+    }
+
+
+    public function test_worker_keeps_specific_precreate_failure_and_continues_other_order(): void
+    {
+        $actor = $this->operator();
+        $bad = $this->order($actor, '71');
+        $good = $this->order($actor, '72');
+        Http::fake();
+        Queue::fake();
+        $id = $this->start($actor, [$bad, $good]);
+        $bad->address()->update(['postal_code' => '']);
+        app(CanadaOutboundBatch::class)->drain(5);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $bad->id, 'status' => 'blocked', 'result_code' => 'CA_ADDRESS_INCOMPLETE']);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $good->id, 'status' => 'simulated']);
+        $this->assertDatabaseHas('wlwy_ca_batches', ['id' => $id, 'status' => 'completed_partial']);
+        Http::assertNothingSent();
     }
 
     public function test_fake_live_create_timeout_stays_uncertain_and_never_retries(): void

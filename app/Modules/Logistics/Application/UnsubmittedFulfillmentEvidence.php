@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application;
 
+use App\Modules\Logistics\Application\Wlwy\CanadaOutboundBatch;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Support\Facades\DB;
 
@@ -50,7 +51,7 @@ final class UnsubmittedFulfillmentEvidence
                     || ($hasProviderId && filled($row->provider_order_id ?? null))) {
                     return false;
                 }
-                if ($items === 'wlwy_ca_batch_items' && ($row->result_code !== 'CA_PRECHECK_FAILED'
+                if ($items === 'wlwy_ca_batch_items' && (! CanadaOutboundBatch::isPreCreateFailureCode($row->result_code)
                     || $row->tracking_checked_at !== null || (bool) $row->dry_run)) {
                     return false;
                 }
