@@ -462,6 +462,7 @@ final class ProductController
             });
 
         return Inertia::render('Products/Show', [
+            'reviewManagePath' => $request->user()->can('marketing.operate') && $request->user()->can('marketing.view') ? '/marketing/reviews' : ($request->user()->can('products.operate') ? '/products/review-center' : null),
             'productTags' => app(\App\Modules\Products\Application\ProductTagsService::class)->detail($product, $inventoryRows),
             'product' => [
                 'id' => (int) $product->id,

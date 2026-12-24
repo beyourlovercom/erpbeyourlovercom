@@ -49,6 +49,18 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/products/parameter-evidence/media/{media}', [ProductParameterFactoryController::class, 'media'])->whereNumber('media')->name('products.parameter.media');
 });
 
+Route::middleware(['web','auth','can:products.operate'])->prefix('products/review-center')->group(function (): void {
+    Route::get('/', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'index'])->name('products.review-center.index');
+    Route::post('/pull', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'pull'])->middleware('can:sync.operate')->name('products.review-center.pull');
+    Route::post('/draft', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'draft'])->name('products.review-center.draft');
+        Route::post('/plan', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'plan'])->name('products.review-center.plan');
+        Route::get('/template', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'template'])->name('products.review-center.template');
+        Route::post('/import-drafts', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'importDrafts'])->name('products.review-center.import-drafts');
+    Route::post('/{record}/trash', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'destroy'])->whereNumber('record')->name('products.review-center.trash');
+        Route::post('/{record}/sync-evidence', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'syncEvidence'])->whereNumber('record')->middleware('can:sync.operate')->name('products.review-center.sync-evidence');
+    Route::post('/{record}/review', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'review'])->whereNumber('record')->name('products.review-center.review');
+});
+
 Route::middleware(['web', 'auth', 'can:products.operate'])->group(function (): void {
     Route::get('/products/skus/visibility', [ProductSkuController::class, 'visibility'])->name('products.skus.visibility');
     Route::put('/products/skus/visibility', [ProductSkuController::class, 'updateVisibility'])->name('products.skus.visibility.update');
@@ -77,6 +89,7 @@ Route::middleware(['web', 'auth', 'can:products.view'])->group(function (): void
     Route::get('/products/skus/export', [ProductSkuController::class, 'export'])->name('products.skus.export');
     Route::get('/products/skus', [ProductSkuController::class, 'index'])->name('products.skus');
     Route::get('/products/sku-aliases', [ProductSkuAliasController::class, 'index'])->name('products.sku-aliases');
+    Route::get('/products/{productId}/reviews', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'productReviews'])->whereNumber('productId')->name('products.reviews');
     Route::get('/products/{id}', [ProductController::class, 'show'])->whereNumber('id')->name('products.show');
     Route::get('/products/media/{media}', [ProductController::class, 'media'])->whereNumber('media')->name('products.media.show');
     Route::post('/products/{id}/sync-woocommerce', [ProductController::class, 'syncWooCommerce'])->whereNumber('id')->middleware(['can:products.operate', 'can:sync.operate'])->name('products.sync-woocommerce');
