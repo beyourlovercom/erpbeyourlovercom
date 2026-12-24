@@ -311,6 +311,12 @@
     "retention": "Retain explicit action and accepted receipt evidence; star is removed only by an authorized unstar. No automatic purge or reassociation.",
     "recovery": "Rollback compatible ERP and read-worker code while retaining all populated tables; reconcile opaque actor/mailbox/source/job IDs from verified backup. Down refuses populated evidence."
   },
+  "2026_12_24_162500_create_kol_historical_archive_tables.php": {
+    "classification": "L5",
+    "growth_bound": "One immutable source key per archive row and one identity link per canonical account; no scheduled growth.",
+    "retention": "Preserve provenance, historical records and media hashes. No automatic deletion, order dispatch or affiliate provisioning.",
+    "recovery": "Rollback compatible application code while retaining historical evidence; migration down refuses populated tables."
+  },
   "2026_12_24_150000_create_product_review_records.php": {
     "classification": "L5",
     "growth_bound": "One record per stable original review identity; explicit audit events only, no per-poll event or copied raw email.",

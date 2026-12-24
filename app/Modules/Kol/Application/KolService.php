@@ -324,7 +324,7 @@ final class KolService
      * @param  array<int, array<string, mixed>>  $socialAccounts
      * @param  array<int, array<string, mixed>>  $salesPerformanceEntries
      */
-    public function create(array $data, array $socialAccounts, Authenticatable $actor, array $salesPerformanceEntries = [], bool $evaluateApproval = true): Model
+    public function create(array $data, array $socialAccounts, Authenticatable $actor, array $salesPerformanceEntries = [], bool $evaluateApproval = true, AuditSource $auditSource = AuditSource::Web): Model
     {
         $kolClass = self::KOL;
         $kol = $kolClass::create($data);
@@ -353,7 +353,7 @@ final class KolService
         }
 
         $this->audit->record(
-            AuditActor::user($actor, AuditSource::Web),
+            AuditActor::user($actor, $auditSource),
             'kol.created',
             'kol',
             $kol->id,

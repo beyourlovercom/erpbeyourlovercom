@@ -723,3 +723,55 @@ describe('Mail status icons V1.3',()=>{
         expect(w.findAll('.exmail-message-row')).toHaveLength(1)
     })
 })
+
+describe('Fast Mode V1.0 background quiet refresh', () => {
+    it('checks at 180 seconds, never overlaps, and retains visible rows until new results arrive', async () => {
+        const intervals=vi.spyOn(window,'setInterval')
+        let syncReads=0
+        transport.get.mockImplementation((url:string) => Promise.resolve(url.endsWith('/sync/inbox')
+            ? {data:{state:'idle',completed:++syncReads}} : body('Fixture')))
+        const w=current=view(false,false,rows,false,true)
+        await flushPromises()
+        const tick=intervals.mock.calls.find(c=>c[1]===180_000)?.[0] as (()=>void)|undefined
+        expect(tick).toBeTypeOf('function')
+        expect(intervals.mock.calls.some(c=>c[1]===15_000)).toBe(false)
+        expect(syncReads).toBe(1)
+        const pending=deferred<{data:{items:typeof rows,total:number}}>()
+        transport.post.mockImplementation((url:string) => {
+            expect(url).toBe(base+'/folders/inbox/search')
+            return pending.promise
+        })
+        tick!(); await flushPromises()
+        expect(rowButton(w,'Synthetic A')).toBeTruthy()
+        expect(syncReads).toBe(2)
+        tick!(); await flushPromises()
+        expect(syncReads).toBe(2)
+        expect(transport.post.mock.calls.filter(([url])=>url===base+'/folders/inbox/search')).toHaveLength(2)
+        pending.resolve({data:{items:[rows[1]],total:1}}); await flushPromises()
+        expect(rowButton(w,'Synthetic B')).toBeTruthy()
+        expect(rowButton(w,'Synthetic A')).toBeUndefined()
+        expect(transport.post.mock.calls.filter(([url])=>url.includes('/sync/'))).toHaveLength(0)
+    })
+    it('cancels in-flight silent refresh when opening a mail and skips automatic checks while reading', async()=>{
+        const intervals=vi.spyOn(window,'setInterval')
+        let syncReads=0, backgroundSignal:AbortSignal|undefined
+        transport.get.mockImplementation((url:string)=>Promise.resolve(url.endsWith('/sync/inbox')
+            ?{data:{state:'idle',completed:++syncReads}}:body('Visible reader')))
+        const w=current=view(false,false,rows,false,true)
+        await flushPromises()
+        const tick=intervals.mock.calls.find(c=>c[1]===180_000)?.[0] as ()=>void
+        const pending=deferred<{data:{items:typeof rows,total:number}}>()
+        transport.post.mockImplementation((url:string,_data:unknown,options?:{signal?:AbortSignal})=>{
+            expect(url).toBe(base+'/folders/inbox/search');backgroundSignal=options?.signal;return pending.promise
+        })
+        tick(); await flushPromises()
+        expect(backgroundSignal?.aborted).toBe(false)
+        await rowButton(w,'Synthetic A').trigger('click');await flushPromises()
+        expect(backgroundSignal?.aborted).toBe(true)
+        pending.resolve({data:{items:[rows[1]],total:1}}); await flushPromises()
+        expect(rowButton(w,'Synthetic A')).toBeTruthy()
+        tick(); await flushPromises()
+        expect(syncReads).toBe(2)
+        expect(transport.get.mock.calls.some(([url])=>url.endsWith('/messages/fixture-a'))).toBe(true)
+    })
+})

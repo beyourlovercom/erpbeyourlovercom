@@ -42,6 +42,8 @@ Route::middleware(['web', 'auth', 'can:kol.view'])->group(function (): void {
     Route::get('/kol/library/duplicate-check', [KolController::class, 'duplicateCheck'])->middleware(['can:kol.operate', 'throttle:60,1'])->name('kol.library.duplicate-check');
     Route::post('/kol/library', [KolController::class, 'store'])->middleware('can:kol.operate')->name('kol.library.store');
     Route::get('/kol/library/{kol}', [KolController::class, 'show'])->name('kol.library.show');
+    Route::post('/kol/historical-archive/media',[KolController::class,'uploadHistoricalMedia'])->middleware(['can:kol.operate','can:system.permissions.manage'])->name('kol.history-media.upload');
+    Route::get('/kol/library/{kol}/historical-media/{sha}',[KolController::class,'historicalMedia'])->where('sha','[a-f0-9]{64}')->name('kol.library.history-media');
     Route::get('/kol/library/{kol}/edit', [KolController::class, 'edit'])->middleware('can:kol.operate')->name('kol.library.edit');
     Route::patch('/kol/library/{kol}', [KolController::class, 'update'])->middleware('can:kol.operate')->name('kol.library.update');
     Route::post('/kol/library/{kol}/affiliate-account', [KolController::class, 'provisionAffiliateAccount'])->middleware('can:kol.operate')->name('kol.library.affiliate-account.store');
