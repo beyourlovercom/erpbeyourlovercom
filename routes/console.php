@@ -890,3 +890,13 @@ Artisan::command('mail:hot-cache-warm', function (): int {
 if (app()->environment('production') && config('byl_mail_center.hot_cache.enabled') && config('byl_mail_center.hot_cache.warm_enabled')) {
     Schedule::command('mail:hot-cache-warm')->everyThreeMinutes()->name('mail.hot-cache.warm')->withoutOverlapping(3)->onOneServer()->runInBackground();
 }
+
+// Product review publication is never registered until the independent release switch is enabled.
+if (config('services.woocommerce.review_publication_enabled', false)) {
+    Schedule::command('reviews:publish-scheduled --no-interaction')->everyMinute()->withoutOverlapping(15)->onOneServer();
+}
+
+// Unknown evidence/trash operations are read back only when their independent switch permits.
+if (config('services.woocommerce.review_evidence_write', false) || config('services.woocommerce.review_delete_enabled', false)) {
+    Schedule::command('reviews:reconcile-operations --no-interaction')->everyFiveMinutes()->withoutOverlapping(10)->onOneServer();
+}

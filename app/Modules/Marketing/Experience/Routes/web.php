@@ -12,6 +12,17 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
 Route::middleware(['web', 'auth', 'can:marketing.view'])->group(function (): void {
     Route::get('/marketing', [MarketingController::class, 'overview'])->name('shell.marketing');
+    Route::middleware('can:marketing.operate')->prefix('marketing/reviews')->group(function (): void {
+        Route::get('/', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'index'])->name('marketing.reviews');
+        Route::post('/pull', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'pull'])->middleware('can:sync.operate')->name('marketing.reviews.pull');
+        Route::post('/draft', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'draft'])->name('marketing.reviews.draft');
+        Route::post('/plan', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'plan'])->name('marketing.reviews.plan');
+        Route::get('/template', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'template'])->name('marketing.reviews.template');
+        Route::post('/import-drafts', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'importDrafts'])->name('marketing.reviews.import-drafts');
+        Route::post('/{record}/review', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'review'])->whereNumber('record')->name('marketing.reviews.review');
+        Route::post('/{record}/trash', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'destroy'])->whereNumber('record')->name('marketing.reviews.trash');
+        Route::post('/{record}/sync-evidence', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'syncEvidence'])->whereNumber('record')->middleware('can:sync.operate')->name('marketing.reviews.sync-evidence');
+    });
     Route::get('/marketing/blog-publishing', [BlogPublicationController::class, 'index'])->name('marketing.blog-publishing');
     Route::middleware('can:marketing.operate')->group(function (): void {
         Route::get('/marketing/blog-publishing/categories', [BlogPublicationController::class, 'categories'])->name('marketing.blog-publishing.categories');
