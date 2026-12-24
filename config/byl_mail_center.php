@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'hot_cache' => [
+        'enabled' => env('BYL_MAIL_CENTER_HOT_CACHE_ENABLED', false),
+        'warm_enabled' => env('BYL_MAIL_CENTER_HOT_CACHE_WARM_ENABLED', false),
+        'store' => env('BYL_MAIL_CENTER_HOT_CACHE_STORE', 'mail_hot'),
+    ],
     // Independent deployment gate. Never inherit enablement from authentication.
     'support_workspace' => env('BYL_MAIL_CENTER_SUPPORT_WORKSPACE', false),
     'support_read' => [
