@@ -114,4 +114,3 @@ final class MailCenterStatus
         return $q->distinct()->pluck('source_message_id')->all();
     }
 }
-

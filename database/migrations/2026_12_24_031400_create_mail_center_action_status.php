@@ -28,4 +28,3 @@ return new class extends Migration {
         Schema::dropIfExists('mail_center_action_intents'); Schema::dropIfExists('mail_center_stars'); Schema::dropIfExists('mail_center_action_receipts');
     }
 };
-
