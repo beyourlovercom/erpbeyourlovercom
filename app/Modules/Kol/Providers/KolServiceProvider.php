@@ -41,7 +41,7 @@ final class KolServiceProvider extends ServiceProvider
         $this->loadRoutesFrom(__DIR__.'/../Experience/Routes/web.php');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([AffiliateWpHealthCommand::class, AffiliateAccountPreviewCommand::class, ApplyKolAffiliateBindingProductionCommand::class, ResolveReferralOrdersCommand::class]);
+            $this->commands([\App\Modules\Kol\Experience\Console\ImportKolHistoricalArchiveCommand::class, AffiliateWpHealthCommand::class, AffiliateAccountPreviewCommand::class, ApplyKolAffiliateBindingProductionCommand::class, ResolveReferralOrdersCommand::class]);
         }
     }
 }

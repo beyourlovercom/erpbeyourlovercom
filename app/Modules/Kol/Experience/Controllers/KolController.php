@@ -341,6 +341,9 @@ final class KolController
         return Inertia::render('Kol/Show', [
             'emailRecords' => app(WelcomeMailCenter::class)->recordsForKol((int) $kol->getKey()),
             'kol' => $this->kolDetailData($kol),
+            'historicalArchive' => app(\App\Modules\Kol\Application\KolHistoricalArchive::class)->historyFor($kol),
+            'historicalIdentityLinks' => Schema::hasTable('kol_historical_identity_links') ? DB::table('kol_historical_identity_links')->where('kol_id',$kol->id)->get(['id','profile_url','wordpress_user_id','website_identity_status'])->all() : [],
+            'canImportHistoricalMedia' => KolScope::isAllScope($request->user()) && KolScope::canOperate($request->user()) && $request->user()->can('system.permissions.manage'),
             'accountOnboarding' => Schema::hasTable('kol_account_onboarding_runs') ? DB::table('kol_account_onboarding_runs')->where('kol_id', $kol->getKey())->first(['status', 'result_code']) : null,
             'affiliateAccount' => $affiliateAccount,
             'affiliateAdminUrl' => $affiliateAdminUrl,
@@ -352,6 +355,29 @@ final class KolController
             'onboardingToken' => OnboardingDraft::readForKol($request, $request->query('onboarding_token'), (int) $kol->getKey()) ? $request->query('onboarding_token') : null,
             'canManageViews' => KolScope::canManageViews($request->user()),
         ]);
+    }
+
+    public function uploadHistoricalMedia(Request $request): RedirectResponse
+    {
+        abort_unless(Schema::hasTable('kol_historical_collaboration_archives'),404);
+        $request->validate(['archive'=>'required|file|max:25600|mimes:zip']);
+        try {
+            $r=app(\App\Modules\Kol\Application\KolHistoricalArchiveMedia::class)->import($request->file('archive')->getRealPath(),$request->user());
+        } catch (\RuntimeException $e) {
+            return back()->withErrors(['archive'=>$e->getMessage()]);
+        }
+        return back()->with('success','历史原图已归档：'.$r['new'].' 张新增，'.$r['existing'].' 张已存在。');
+    }
+
+    public function historicalMedia(Request $request,Kol $kol,string $sha): \Symfony\Component\HttpFoundation\BinaryFileResponse
+    {
+        $this->authorizeKolAccess($request,$kol);
+        abort_unless(Schema::hasTable('kol_historical_collaboration_archives') && app(\App\Modules\Kol\Application\KolHistoricalArchiveMedia::class)->allowedFor($kol,$sha),404);
+        $p=\App\Modules\Kol\Application\KolHistoricalArchiveMedia::path($sha);
+        $disk=\Illuminate\Support\Facades\Storage::disk('local');abort_unless($disk->exists($p),404);
+        $path=$disk->path($p);abort_unless(hash_file('sha256',$path)===$sha,404);
+        $mime=(new \finfo(FILEINFO_MIME_TYPE))->file($path);abort_unless(in_array($mime,['image/png','image/jpeg','image/webp','image/gif'],true),404);
+        return response()->file($path,['Content-Type'=>$mime,'Cache-Control'=>'private, no-store','X-Content-Type-Options'=>'nosniff']);
     }
 
     public function edit(Request $request, Kol $kol): Response
