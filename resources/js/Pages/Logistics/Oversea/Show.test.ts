@@ -1853,6 +1853,46 @@ describe('Canada uses the MorePlus batch UI with its own exact route', () => {
   })
 })
 
+
+it('Canada partial dispatch leaves good orders queued and lets an excluded order recheck alone', async () => {
+  const ca={key:'ca',id:4,code:'CA',label:'加拿大仓',carrier:'Canada Post',url:'/logistics/oversea/ca'}
+  const row={...usSmPendingRows.data[0],warehouse_id:4,warehouse_code:'CA',warehouse_name:'加拿大仓',country:'CA',carrier:'Canada Post'}
+  const bad={order_id:100,order_no:'C100-007',ready:false,blockers:['CA_HOLD_MISSING']}
+  const good={order_id:99,order_no:'C99-007',ready:true,blockers:[]}
+  const wrapper=mountPage({warehouseKey:'ca',warehouse:ca,warehouseOptions:[ca],view:'pending',caBatchUi:true,caBatchPaused:false,globalGridEnabled:true,
+    rows:{...usSmPendingRows,data:[row,{...row,order_id:100,erp_order_id:'C100-007'}]}})
+  document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="CA-ISOLATION-TEST">')
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+  const response=(data:unknown)=>({ok:true,json:async()=>data})
+  const mock=vi.fn()
+    .mockResolvedValueOnce(response({count:1,scan_count:2,excluded_count:1,overflow:false,fingerprint:'a'.repeat(64),dry_run:true,scope:'selected',items:[good,bad]}))
+    .mockResolvedValueOnce(response({batch_id:'ca-isolated',status:'queued',dry_run:true,total:1,excluded_items:[bad]}))
+    .mockResolvedValueOnce(response({batch_id:'ca-isolated',status:'completed',dry_run:true,total:1,processed:1,items:[{order_id:99,order_no:'C99-007',status:'simulated',result_code:'CA_SIMULATED_NO_IO'}],excluded_items:[bad]}))
+    .mockResolvedValueOnce(response({count:0,scan_count:1,excluded_count:1,overflow:false,fingerprint:'b'.repeat(64),dry_run:true,scope:'selected',items:[bad]}))
+  vi.stubGlobal('fetch',mock)
+  try {
+    await flushPromises()
+    wrapper.findComponent({name:'MockGlobalGrid'}).vm.$emit('selection-change',[{id:99},{id:100}])
+    await wrapper.vm.$nextTick()
+    await wrapper.findAll('button').find(b=>b.text().startsWith('一键推送仓库'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('排除 1 单')
+    const send=wrapper.findAll('button').find(b=>b.text().includes('确认运行 Dev 模拟'))!
+    expect(send.attributes('disabled')).toBeUndefined()
+    await send.trigger('click')
+    await flushPromises()
+    const body=JSON.parse(mock.mock.calls[1][1].body)
+    expect(body.confirmation).toBe('CONFIRM_CA_BATCH_1')
+    expect(wrapper.get('[data-testid="ca-batch-excluded-results"]').text()).toContain('C100-007')
+    expect(wrapper.text()).toContain('Dev 模拟通过')
+    await wrapper.get('[data-testid="ca-batch-excluded-results"]').get('button').trigger('click')
+    await flushPromises()
+    expect(mock.mock.calls[3][0]).toBe('/logistics/oversea/ca/wlwy/batch/preview?scope=selected&order_ids=100')
+    expect(mock.mock.calls[3][1].method).toBe('GET')
+    expect(wrapper.findAll('button').find(b=>b.text().includes('确认运行 Dev 模拟'))).toBeUndefined()
+  } finally {wrapper.unmount();confirm.mockRestore();vi.unstubAllGlobals();document.head.querySelector('meta[name="csrf-token"]')?.remove()}
+})
+
 describe('NY MorePlus batch parity', () => {
   it('uses a distinct NY selected preview endpoint and blocks real dispatch until enabled', async () => {
     const ny={key:'us-ny',id:2,code:'US-NY',label:'美东纽约仓',carrier:'USPS',url:'/logistics/oversea/us-ny'}

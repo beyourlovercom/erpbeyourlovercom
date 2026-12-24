@@ -21,7 +21,7 @@ final class CanadaOutboundBatchController
     {
         abort_unless(self::visible(), 403);
         try {
-            return response()->json($batch->preview($this->selection($request)))->header('Cache-Control', 'no-store, private');
+            return response()->json($batch->preview($this->selection($request), (int) $request->user()->id))->header('Cache-Control', 'no-store, private');
         } catch (RuntimeException $e) {
             return response()->json(['error_code' => $e->getMessage()], 422);
         }
@@ -34,7 +34,7 @@ final class CanadaOutboundBatchController
         $input = $request->validate(['fingerprint' => ['required', 'regex:/^[a-f0-9]{64}$/D'], 'confirmation' => ['required', 'string', 'max:80']]);
         try {
             $started = $batch->start((int) $request->user()->id, $input['fingerprint'], $this->selection($request), $input['confirmation']);
-            if ($started['dry_run']) {
+            if ($started['dry_run'] && $started['status'] === 'queued') {
                 try {
                     ProcessCanadaOutboundBatch::dispatch($started['batch_id']);
                 } catch (\Throwable) {

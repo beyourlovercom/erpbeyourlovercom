@@ -31,6 +31,24 @@ final class CanadaOutboundBatch
 {
     public const MAX = 200;
 
+    // These codes are assigned only before CREATE is claimed. Keep the
+    // historical generic code compatible with the exception/reallocation flow.
+    private const PRECREATE_CODES = [
+        'CA_PRECHECK_FAILED', 'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_ORDER_CHANGED',
+        'CA_OPERATOR_REVOKED', 'CA_REVIEW_CHANGED', 'CA_CREATE_DISABLED', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
+        'CA_HOLD_MISSING', 'CA_HOLD_MISMATCH', 'CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT',
+        'CA_CUSTOMER_NOT_CONFIGURED', 'CA_ADDRESS_INCOMPLETE', 'CA_FINAL_SKU_INVALID',
+        'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG', 'CA_TRANSPORT_UNCERTAIN',
+        'CA_HTTP_REJECTED', 'CA_BUSINESS_OR_RESPONSE_REJECTED', 'CA_CREDENTIAL_NOT_CONFIGURED',
+        'CA_REFERENCE_INVALID', 'CA_STATUS_IDENTITY_CONFLICT', 'CA_STATUS_INCOMPLETE',
+        'CA_SKU_CATALOG_INCOMPLETE', 'CA_SKU_BATCH_OR_IDENTITY_UNVERIFIED', 'CA_DUPLICATE_REFERENCE',
+    ];
+
+    public static function isPreCreateFailureCode(?string $code): bool
+    {
+        return in_array($code, self::PRECREATE_CODES, true);
+    }
+
     public function __construct(private readonly CanadaReadGateway $gateway,
         private readonly WarehouseOrderReference $refs, private readonly WarehouseFinalSkuResolver $skus,
         private readonly UsNyAllocationReservation $stock, private readonly FulfillmentPaymentGate $payment,
@@ -43,8 +61,7 @@ final class CanadaOutboundBatch
         return app()->environment('production') && config('wlwy.ca_dispatch_enabled')
             && config('wlwy.ca_dispatch_owner_approved') && config('wlwy.ca_inventory_apply_enabled')
             && config('wlwy.ca_duplicate_contract_verified') && config('wlwy.ca_batch_contract_verified')
-            && ($canary > 0 ? $orderId === $canary : (config('wlwy.ca_operator_batch_enabled')
-                && (int) config('wlwy.ca_min_order_id') > 0 && $orderId >= (int) config('wlwy.ca_min_order_id')));
+            && ($canary > 0 ? $orderId === $canary : config('wlwy.ca_operator_batch_enabled'));
     }
 
     public static function guarded(int $orderId): bool
@@ -71,7 +88,7 @@ final class CanadaOutboundBatch
             return false;
         }
         foreach ($failed as $item) {
-            if ($item->result_code !== 'CA_PRECHECK_FAILED'
+            if (! self::isPreCreateFailureCode($item->result_code)
                 || ! DB::table('wlwy_ca_batches')->where('id', $item->batch_id)->where('status', 'completed_partial')->exists()) {
                 return false;
             }
@@ -146,10 +163,16 @@ final class CanadaOutboundBatch
         $this->payment->assertDispatchAllowed($order);
         $required = $order->items->groupBy('product_id')->map(fn ($rows) => (int) $rows->sum('quantity'))->sortKeys()->all();
         $hold = $this->reservations->activeForOrder((int) $order->id);
-        if (! $hold || (int) $hold['warehouse_id'] !== (int) $s->warehouse_id
-            || collect($hold['items'])->pluck('quantity', 'product_id')->sortKeys()->all() !== $required
-            || $this->stock->dispatchBlockers($order, 'CA') !== []) {
-            throw new RuntimeException('CA_STOCK_OR_HOLD_NOT_VERIFIED');
+        if (! $hold) {
+            throw new RuntimeException('CA_HOLD_MISSING');
+        }
+        if ((int) $hold['warehouse_id'] !== (int) $s->warehouse_id
+            || collect($hold['items'])->pluck('quantity', 'product_id')->sortKeys()->all() !== $required) {
+            throw new RuntimeException('CA_HOLD_MISMATCH');
+        }
+        $stockBlockers = $this->stock->dispatchBlockers($order, 'CA');
+        if ($stockBlockers !== []) {
+            throw new RuntimeException($stockBlockers[0]);
         }
         $customer = trim((string) config('wlwy.ca_customer_code'));
         if ($customer === '') {
@@ -196,8 +219,9 @@ final class CanadaOutboundBatch
         $rows = [];
         $claims = [];
         foreach (array_slice($candidates, 0, self::MAX) as $id) {
-            $o = Order::query()->eligibleForOperations()->findOrFail($id);
+            $o = null;
             try {
+                $o = Order::query()->eligibleForOperations()->findOrFail($id);
                 if (app()->environment('production') && ! self::liveAllowed($id)) {
                     throw new RuntimeException('CA_ORDER_NOT_AUTHORIZED');
                 }
@@ -209,58 +233,143 @@ final class CanadaOutboundBatch
             } catch (\Throwable $error) {
                 $code = $error instanceof RuntimeException && in_array($error->getMessage(), [
                     'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
+                    'CA_HOLD_MISSING', 'CA_HOLD_MISMATCH', 'CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT',
                     'CA_CUSTOMER_NOT_CONFIGURED', 'CA_ADDRESS_INCOMPLETE', 'CA_FINAL_SKU_INVALID',
                     'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG',
                 ], true) ? $error->getMessage() : 'CA_PRECHECK_FAILED';
-                $rows[] = ['order_id' => $id, 'order_no' => $o->erp_order_id, 'ready' => false, 'blockers' => [$code]];
+                $rows[] = ['order_id' => $id, 'order_no' => $o?->erp_order_id ?? (string) $id, 'ready' => false, 'blockers' => [$code]];
+            }
+        }
+        if ($ids !== null) {
+            foreach (array_diff($ids, $candidates) as $id) {
+                $number = Shipment::query()->where('order_id', $id)
+                    ->whereHas('warehouse', fn ($w) => $w->where('code', 'CA'))
+                    ->whereHas('order', fn ($o) => $o->eligibleForOperations())
+                    ->first()?->order?->erp_order_id;
+                $rows[] = ['order_id' => $id, 'order_no' => $number ?? (string) $id, 'ready' => false,
+                    'blockers' => ['CA_ORDER_NOT_ELIGIBLE']];
             }
         }
         $fingerprint = hash('sha256', json_encode([$ids, $claims, $rows], JSON_THROW_ON_ERROR));
 
         return [$claims, ['count' => count($claims), 'overflow' => count($candidates) > self::MAX, 'fingerprint' => $fingerprint,
-            'dry_run' => ! app()->environment('production'), 'scope' => $ids === null ? 'all' : 'selected', 'scan_count' => count($candidates),
+            'dry_run' => ! app()->environment('production'), 'scope' => $ids === null ? 'all' : 'selected', 'scan_count' => $ids === null ? count($candidates) : count($ids),
             'excluded_count' => count($rows) - count($claims), 'items' => $rows]];
     }
 
-    public function preview(?array $ids): array
+    private function previewKey(int $actor, string $fingerprint): string
     {
-        return $this->snapshot($ids)[1];
+        return 'wlwy:ca:preview:'.$actor.':'.$fingerprint;
+    }
+
+    /** Only the authenticated web preview authorizes a set of exact, ready claims. */
+    public function preview(?array $ids, ?int $actor = null): array
+    {
+        [$claims, $preview] = $this->snapshot($ids);
+        if ($actor !== null && ! $preview['overflow'] && $claims !== []) {
+            Cache::put($this->previewKey($actor, $preview['fingerprint']),
+                ['ids' => $ids, 'claims' => $claims, 'rows' => $preview['items'], 'dry_run' => $preview['dry_run']], now()->addMinutes(10));
+        }
+
+        return $preview;
     }
 
     public function start(int $actor, string $fingerprint, ?array $ids, string $confirmation): array
     {
-        $lock = Cache::lock('wlwy:ca:batch:start', 30);
+        $lock = Cache::lock('wlwy:ca:batch:start', 120);
         if (! $lock->get()) {
             throw new RuntimeException('CA_BATCH_LOCKED');
         }
         try {
-            return DB::transaction(function () use ($actor, $fingerprint, $ids, $confirmation) {
-                [$claims,$preview] = $this->snapshot($ids);
-                if ($preview['overflow'] || ! $claims || ! hash_equals($preview['fingerprint'], $fingerprint)
-                    || $confirmation !== 'CONFIRM_CA_BATCH_'.$preview['count']) {
-                    throw new RuntimeException('CA_BATCH_STALE');
-                }
-                if (DB::table('wlwy_ca_batches')->whereIn('status', ['queued', 'running'])->exists()) {
-                    throw new RuntimeException('CA_BATCH_ALREADY_RUNNING');
-                }
+            $key = $this->previewKey($actor, $fingerprint);
+            $original = Cache::get($key);
+            if (! is_array($original) || $original['ids'] !== $ids || ! $original['claims']
+                || $original['dry_run'] !== ! app()->environment('production')
+                || $confirmation !== 'CONFIRM_CA_BATCH_'.count($original['claims'])) {
+                throw new RuntimeException('CA_BATCH_STALE');
+            }
+
+            $result = DB::transaction(function () use ($actor, $original) {
                 $id = (string) Str::uuid();
-                $dry = $preview['dry_run'];
+                $dry = $original['dry_run'];
+                $excluded = array_values(array_filter($original['rows'], fn ($row) => ! $row['ready']));
+                $total = 0;
+                // One bounded query over the originally confirmed IDs, never
+                // rescan/authorize the whole live queue during confirmation.
+                [$current, $currentPreview] = $this->snapshot(array_column($original['claims'], 'order_id'));
+                $currentById = array_column($current, null, 'order_id');
+                $currentRows = array_column($currentPreview['items'], null, 'order_id');
                 DB::table('wlwy_ca_batches')->insert(['id' => $id, 'operator_user_id' => $actor, 'status' => 'queued', 'dry_run' => $dry, 'created_at' => now(), 'updated_at' => now()]);
-                foreach ($claims as $row) {
-                    AllocationDispatchFence::lock((int) $row['order_id'], $row['allocation_revision']);
-                    unset($row['allocation_revision']);
-                    if (! $dry && DB::table('wlwy_ca_batch_items')->where('dry_run', false)
-                        ->where(fn ($q) => $q->where('order_id', $row['order_id'])->orWhere('reference', $row['reference']))
-                        ->where(fn ($q) => $q->where('status', '!=', 'retry_released')
-                            ->orWhere('order_id', '!=', $row['order_id'])->orWhere('reference', '!=', $row['reference']))->exists()) {
-                        throw new RuntimeException('CA_REFERENCE_ALREADY_CLAIMED');
+                foreach ($original['claims'] as $claim) {
+                    // Keep each recheck and claim atomic, but roll back only this
+                    // order on expected state/identity conflicts. Never add a
+                    // newly eligible order that was not in the confirmed preview.
+                    try {
+                        DB::transaction(function () use ($claim, $id, $dry, $currentById, $currentRows) {
+                            $orderId = (int) $claim['order_id'];
+                            if (! isset($currentById[$orderId])) {
+                                throw new RuntimeException($currentRows[$orderId]['blockers'][0] ?? 'CA_ORDER_NOT_ELIGIBLE');
+                            }
+                            if ($currentById[$orderId] !== $claim) {
+                                throw new RuntimeException('CA_ORDER_CHANGED');
+                            }
+                            AllocationDispatchFence::lock((int) $claim['order_id'], $claim['allocation_revision']);
+                            $row = $claim;
+                            unset($row['allocation_revision']);
+                            if (! $dry && DB::table('wlwy_ca_batch_items')->where('dry_run', false)
+                                ->where(fn ($q) => $q->where('order_id', $row['order_id'])->orWhere('reference', $row['reference']))
+                                ->where(fn ($q) => $q->where('status', '!=', 'retry_released')
+                                    ->orWhere('order_id', '!=', $row['order_id'])->orWhere('reference', '!=', $row['reference']))->exists()) {
+                                throw new RuntimeException('CA_REFERENCE_ALREADY_CLAIMED');
+                            }
+                            DB::table('wlwy_ca_batch_items')->insert($row + ['batch_id' => $id, 'status' => 'queued', 'dry_run' => $dry, 'created_at' => now(), 'updated_at' => now()]);
+                        });
+                        $total++;
+                    } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) {
+                        if ($error->getStatusCode() !== 409) {
+                            throw $error;
+                        }
+                        $excluded[] = ['order_id' => $claim['order_id'], 'order_no' => $claim['order_no'],
+                            'ready' => false, 'blockers' => ['CA_ORDER_CHANGED']];
+                    } catch (\Illuminate\Database\Eloquent\ModelNotFoundException) {
+                        $excluded[] = ['order_id' => $claim['order_id'], 'order_no' => $claim['order_no'],
+                            'ready' => false, 'blockers' => ['CA_ORDER_NOT_ELIGIBLE']];
+                    } catch (RuntimeException $error) {
+                        $code = $error->getMessage();
+                        if (! in_array($code, ['CA_ORDER_NOT_ELIGIBLE', 'CA_ORDER_CHANGED', 'CA_REFERENCE_ALREADY_CLAIMED',
+                            'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_HOLD_MISSING', 'CA_HOLD_MISMATCH',
+                            'CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
+                            'CA_CUSTOMER_NOT_CONFIGURED', 'CA_ADDRESS_INCOMPLETE', 'CA_FINAL_SKU_INVALID',
+                            'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG', 'CA_PRECHECK_FAILED'], true)) {
+                            throw $error;
+                        }
+                        $excluded[] = ['order_id' => $claim['order_id'], 'order_no' => $claim['order_no'],
+                            'ready' => false, 'blockers' => [$code]];
                     }
-
-                    DB::table('wlwy_ca_batch_items')->insert($row + ['batch_id' => $id, 'status' => 'queued', 'dry_run' => $dry, 'created_at' => now(), 'updated_at' => now()]);
+                }
+                $status = $total > 0 ? 'queued' : 'completed_partial';
+                if ($total === 0) {
+                    DB::table('wlwy_ca_batches')->where('id', $id)->update(['status' => $status, 'updated_at' => now()]);
                 }
 
-                return ['batch_id' => $id, 'status' => 'queued', 'dry_run' => $dry, 'total' => count($claims)];
+                // No claim is created for excluded rows (so they remain
+                // independently retryable). Keep the display result available
+                // across page refreshes without treating it as an OMS attempt.
+                Cache::put('wlwy:ca:batch:excluded:'.$id, $excluded, now()->addDay());
+                if ($excluded !== []) {
+                    app(AuditRecorder::class)->record(
+                        AuditActor::user(User::findOrFail($actor), AuditSource::Web),
+                        'logistics.ca_batch_exclusions', 'wlwy_ca_batch', $id,
+                        after: ['queued_count' => $total, 'excluded' => $excluded, 'dry_run' => $dry],
+                        reason: 'operator_confirmed_exact_preview');
+                }
+
+                return ['batch_id' => $id, 'status' => $status, 'dry_run' => $dry, 'total' => $total,
+                    'excluded_count' => count($excluded), 'excluded_items' => $excluded];
             });
+            Cache::forget($key);
+
+            return $result;
         } finally {
             $lock->release();
         }
@@ -275,7 +384,8 @@ final class CanadaOutboundBatch
         $items = DB::table('wlwy_ca_batch_items')->where('batch_id', $id)->orderBy('id')->get(['order_id', 'order_no', 'status', 'result_code', 'provider_order_id']);
 
         return ['batch_id' => $id, 'status' => $batch->status, 'dry_run' => (bool) $batch->dry_run, 'total' => $items->count(),
-            'processed' => $items->whereNotIn('status', ['queued', 'in_flight'])->count(), 'items' => $items];
+            'processed' => $items->whereNotIn('status', ['queued', 'in_flight'])->count(), 'items' => $items,
+            'excluded_items' => Cache::get('wlwy:ca:batch:excluded:'.$id, [])];
     }
 
     public function drain(int $limit = 5, ?string $devBatchId = null): array
@@ -385,9 +495,11 @@ final class CanadaOutboundBatch
                     $code = 'CA_ACK_PENDING_READBACK';
                 }
             }
-        } catch (\Throwable) {
+        } catch (\Throwable $error) {
             $status = $claimed ? 'uncertain' : 'blocked';
-            $code = $claimed ? 'CA_CREATE_UNCERTAIN' : 'CA_PRECHECK_FAILED';
+            $code = $claimed ? 'CA_CREATE_UNCERTAIN'
+                : ($error instanceof RuntimeException && self::isPreCreateFailureCode($error->getMessage())
+                    ? $error->getMessage() : 'CA_PRECHECK_FAILED');
         }
         DB::table('wlwy_ca_batch_items')->where('id', $item->id)->update(['status' => $status, 'result_code' => $code, 'provider_order_id' => $oms, 'updated_at' => now()]);
     }
