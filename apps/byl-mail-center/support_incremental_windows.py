@@ -60,6 +60,20 @@ def main(action):
                     print("SUPPORT_THREAD_PROJECTION_PENDING")
                 elif thread_exchange is not None:
                     print("SUPPORT_THREAD_PROJECTION_OK count=%d" % outcome.get("thread_projected", 0))
+            if action=="cycle" and os.environ.get("BYL_SUPPORT_READ_SYNC")=="1":
+                # Independent DPAPI scope; never reuse the index/projection bearer.
+                try:
+                    from read_sync_worker import https_exchange, run_read_intents
+                    read_key=work/"read-sync-key.dpapi"
+                    assert_private(read_key)
+                    dedicated=win32crypt.CryptUnprotectData(read_key.read_bytes(),b"BYL-SUPPORT-READ-SYNC-V14",None,None,1)[1].decode("ascii")
+                    if dedicated==bearer:raise PermissionError("read scope must be separate")
+                    exchange=https_exchange(ERP_ORIGIN,dedicated)
+                    count=run_read_intents(store,MAILBOX,"erp-18",guard,exchange,allow_network=True)
+                    print("SUPPORT_READ_SYNC_OK count=%d"%count)
+                except Exception:
+                    # No effect on the already-completed independent inbound sync.
+                    print("SUPPORT_READ_SYNC_PENDING")
             guard()
             print("SUPPORT_R2_OK processed=%d projected=%d more=%d elapsed_ms=%d" %
                   (outcome["processed"], outcome["projected"], outcome["more"], int((monotonic()-started)*1000)))

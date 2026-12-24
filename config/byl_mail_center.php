@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'read_sync' => [
+        'enabled' => env('BYL_MAIL_READ_SYNC_ENABLED', false),
+        'historical_enabled' => env('BYL_MAIL_READ_SYNC_HISTORY_ENABLED', false),
+        'key' => env('BYL_MAIL_READ_SYNC_KEY', ''),
+    ],
     'hot_cache' => [
         'enabled' => env('BYL_MAIL_CENTER_HOT_CACHE_ENABLED', false),
         'warm_enabled' => env('BYL_MAIL_CENTER_HOT_CACHE_WARM_ENABLED', false),

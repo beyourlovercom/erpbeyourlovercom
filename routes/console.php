@@ -7,6 +7,7 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Finance\Application\WarehouseBillingCenter;
 use App\Modules\Identity\Application\MailCenterHotCache;
+use App\Modules\Identity\Application\MailCenterReadSyncIntents;
 use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Application\RestockGapCases;
 use App\Modules\Inventory\Application\RestockGapSource;
@@ -900,3 +901,11 @@ if (config('services.woocommerce.review_publication_enabled', false)) {
 if (config('services.woocommerce.review_evidence_write', false) || config('services.woocommerce.review_delete_enabled', false)) {
     Schedule::command('reviews:reconcile-operations --no-interaction')->everyFiveMinutes()->withoutOverlapping(10)->onOneServer();
 }
+
+// Historical read-state candidates are never implicitly queued or sent.
+Artisan::command('mail:read-sync-history {--enqueue}', function (): int {
+    $result = app(MailCenterReadSyncIntents::class)->historicalPlan((bool) $this->option('enqueue'));
+    $this->line(json_encode($result, JSON_THROW_ON_ERROR));
+
+    return 0;
+})->purpose('Preview local historical read candidates; explicit enqueue only with separate gate');
