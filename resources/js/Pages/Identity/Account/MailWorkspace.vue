@@ -163,15 +163,24 @@ function statusPatch(id:string,patch:StatusPatch) {
     if(selected.value?.id===id)selected.value={...selected.value,...patch}
 }
 let statusRefreshBusy=false
-async function refreshStatuses() {
+async function refreshStatuses(signal?: AbortSignal) {
     if(!statusIcons.value||isOutboxView(view.value)||blocked.value||statusRefreshBusy||!rows.value.length)return
     const scope=accountRevision,folder=view.value; statusRefreshBusy=true
     try {
-        const data=await post('/statuses',{ids:rows.value.map(r=>r.id)})
-        if(scope!==accountRevision||blocked.value||folder!==view.value)return
-        for(const [id,patch] of Object.entries(data.items||{}))statusPatch(id,patch as StatusPatch)
+        const data=await post('/statuses',{ids:rows.value.map(r=>r.id)},signal)
+        if(signal?.aborted||scope!==accountRevision||blocked.value||folder!==view.value)return
+        const patches = data.items || {}
+        const update = <T extends Row>(row: T): T => {
+            const patch = patches[row.id] as StatusPatch | undefined
+            if(!patch || !Object.keys(patch).some(k => row[k as keyof StatusPatch] !== patch[k as keyof StatusPatch]))return row
+            return {...row,...patch}
+        }
+        const updated=rows.value.map(update)
+        if(updated.some((row,i)=>row!==rows.value[i]))rows.value=updated
+        if(activeRow.value)activeRow.value=update(activeRow.value)
+        if(selected.value)selected.value=update(selected.value)
         if(data.receipt_available===false)notice.value='发送回执暂不可核验，保留已确认状态。'
-    } catch(e) {if(scope===accountRevision&&accessDenied(e))invalidateAccess()}
+    } catch(e) {if(!signal?.aborted&&scope===accountRevision&&accessDenied(e))invalidateAccess()}
     finally{statusRefreshBusy=false}
 }
 
@@ -349,12 +358,13 @@ function openRow(id: string) {
     }
     void read(row)
 }
-const post = async (path: string, data: object) => (await axios.post(base + path, data)).data
+const post = async (path: string, data: object, signal?: AbortSignal) => (await (signal ? axios.post(base + path, data, {signal}) : axios.post(base + path, data))).data
 const mark = (data: object) => post('/tags', data)
 const link = (op: string, data: object = {}) =>
     post('/messages/' + selected.value!.id + '/orders', { op, ...data })
 async function run(fn: () => Promise<void>) {
     if (busy.value || blocked.value) return
+    cancelBackground()
     const scope = accountRevision
     busy.value = true
     error.value = ''
@@ -543,6 +553,7 @@ async function setReadState(id: string, read: boolean) {
 }
 async function read(row: Row) {
     if (row.state || blocked.value) return
+    cancelBackground()
     const started = performance.now(), revision = ++readRevision
     const scope = accountRevision
     const current = () => revision === readRevision && scope === accountRevision && activeRow.value?.id === row.id && !blocked.value
@@ -603,6 +614,7 @@ async function read(row: Row) {
 }
 function forgetCachedOnHide() {
     if (document.hidden) {
+        cancelBackground()
         stopPrefetch()
         // Preserve only the open, already authorized reader/draft; discard cache
         // and all background requests while tab is hidden.
@@ -612,22 +624,47 @@ function forgetCachedOnHide() {
         void read(activeRow.value)
     }
 }
-function forgetOnExit() { closeReader(); readCache.clear() }
+function forgetOnExit() { cancelBackground(); closeReader(); readCache.clear() }
 function returnFromHistory(event: PageTransitionEvent) {
     if (!event.persisted) return
     // Cached pages can outlive session logout. Reload the authenticated route.
     forgetOnExit()
     window.location.reload()
 }
-async function poll(start = false) {
+// Owner Fast Mode: three-minute check only; never cause a foreground load.
+const AUTO_POLL_MS=180_000
+let background: AbortController | undefined
+function cancelBackground(){background?.abort()}
+function backgroundAllowed(){
+    return !busy.value && !loadingMessage.value && !blocked.value && !activeRow.value &&
+        !panel.value && !document.hidden && props.account.enabled
+}
+async function refreshFolderSilently(key:string,signal?:AbortSignal,manual=false){
+    if(signal?.aborted||blocked.value||view.value!==key||activeRow.value||panel.value||
+        history.value.length||q.value||appliedQuery.value||statusFilter.value||loadingMessage.value||
+        (!manual&&busy.value))return
+    const scope=accountRevision,limit=pageSize.value,sort=selectedSort.value
+    const data=await post('/folders/'+key+'/search',{query:'',page:0,limit,sort},signal)
+    if(signal?.aborted||scope!==accountRevision||blocked.value||view.value!==key||
+        activeRow.value||panel.value||history.value.length||q.value||appliedQuery.value||
+        statusFilter.value||loadingMessage.value||(!manual&&busy.value)||pageSize.value!==limit||selectedSort.value!==sort)return
+    if(!Array.isArray(data.items))throw new Error('mail_refresh_invalid')
+    // Leave list/scroll/selection/cache in place; commit only actual changed rows.
+    if(JSON.stringify(data.items)!==JSON.stringify(rows.value))rows.value=data.items
+    next.value=data.next
+    folderTotal.value=typeof data.total==='number'?data.total:null
+}
+async function poll(start = false, signal?:AbortSignal) {
     if ((props.account.support_readonly && !supportSyncAvailable.value) || blocked.value) return
     const scope = accountRevision
     // Support aliases share a single existing INBOX incremental task. Never start
     // a second poller or pretend that the historical Sent archive is being synced.
     for (const key of (props.account.support_readonly ? ['inbox'] : ['inbox', 'sent'])) {
         const old = sync.value[key]
-        const result = start ? await post('/sync/' + key, {}) : (await axios.get(base + '/sync/' + key)).data
-        if (scope !== accountRevision || blocked.value) return
+        if(signal?.aborted||(!start&&signal&&!backgroundAllowed()))return
+        const result = start ? await post('/sync/' + key, {}) :
+            (await (signal ? axios.get(base + '/sync/' + key,{signal}) : axios.get(base + '/sync/' + key))).data
+        if (signal?.aborted||scope !== accountRevision || blocked.value) return
         sync.value[key] = result
         if (
             ((!start && old && result.completed !== old.completed
@@ -638,23 +675,30 @@ async function poll(start = false) {
             !history.value.length &&
             !q.value
         )
-            await load(key)
+            await refreshFolderSilently(key,signal,start)
     }
+}
+async function runBackgroundCheck(){
+    if(background||!backgroundAllowed())return
+    const controller=new AbortController()
+    background=controller
+    try{
+        await poll(false,controller.signal)
+        if(!controller.signal.aborted&&backgroundAllowed())await refreshStatuses(controller.signal)
+    }catch(e){
+        if(controller.signal.aborted)return
+        if(accessDenied(e))invalidateAccess()
+        else if(supportSyncAvailable.value)sync.value.inbox={state:'failed',completed:0,error:'support_sync_unavailable'}
+        else sync.value={}
+    }finally{if(background===controller)background=undefined}
 }
 let timer: number
 onMounted(() => {
-    run(async () => {
-        await load(props.initialFolder === 'unread' ? 'unread' : 'inbox')
-        if (props.account.enabled) {await poll(); await refreshStatuses()}
-    })
-    timer = window.setInterval(() => {
-        if (!busy.value && !loadingMessage.value && !blocked.value && !panel.value && !document.hidden && props.account.enabled)
-            Promise.all([poll(),refreshStatuses()]).catch(e => {
-                if (accessDenied(e)) invalidateAccess()
-                else if (supportSyncAvailable.value) sync.value.inbox = { state:'failed', completed:0, error:'support_sync_unavailable' }
-                else sync.value = {}
-            })
-    }, 15000)
+    // Render the initial list before any background request; do not hold busy
+    // while checking the sync task or reconciling receipt icons.
+    void run(() => load(props.initialFolder === 'unread' ? 'unread' : 'inbox'))
+        .then(()=>void runBackgroundCheck())
+    timer = window.setInterval(() => {void runBackgroundCheck()}, AUTO_POLL_MS)
     document.addEventListener('visibilitychange', forgetCachedOnHide)
     window.addEventListener('pagehide', forgetOnExit)
     window.addEventListener('pageshow', returnFromHistory)
@@ -662,6 +706,7 @@ onMounted(() => {
 watch([() => props.account.id, () => props.account.enabled, authId], ([id, enabled, actor], [oldId, oldEnabled, oldActor]) => {
     if (id === oldId && enabled === oldEnabled && actor === oldActor) return
     accountRevision++
+    cancelBackground()
     invalidateAccess()
     busy.value = false
     // No old row/cached attachment/order may survive an identity or account change.
