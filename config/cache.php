@@ -78,6 +78,12 @@ return [
             ],
         ],
 
+        'mail_hot' => [
+            'driver' => 'redis',
+            'connection' => 'mail_hot',
+            'lock_connection' => 'mail_hot',
+        ],
+
         'redis' => [
             'driver' => 'redis',
             'connection' => env('REDIS_CACHE_CONNECTION', 'cache'),
