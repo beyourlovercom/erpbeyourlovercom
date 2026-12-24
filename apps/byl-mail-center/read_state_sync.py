@@ -124,4 +124,3 @@ def apply(store, mailbox, message, client, guard, *, desired, historical=False):
         raise ReadConflict("provider_readback_mismatch")
     ensure_epoch(client, original)
     return {"seen": desired, "epoch": original.epoch, "uid": original.uid}
-

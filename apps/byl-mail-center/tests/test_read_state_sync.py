@@ -64,4 +64,3 @@ class TestReadSync(unittest.TestCase):
         c=Fake(True);self.assertTrue(observe(self.store,M,MID,c,self.guard))
         self.assertEqual(c.calls[0],("select","INBOX",True));self.assertFalse(any(x[0]=="STORE" for x in c.calls))
 if __name__=="__main__":unittest.main()
-
