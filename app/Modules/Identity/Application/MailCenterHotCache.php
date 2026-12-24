@@ -296,18 +296,29 @@ final class MailCenterHotCache
                     }
                 }
                 $n = 0;
+                $started = hrtime(true);
                 foreach ($ids as $id) {
-                    if ($n >= self::BATCH) {
+                    if ($n >= self::BATCH || (hrtime(true)-$started)/1e9 >= 120) {
                         break;
                     }
                     if ($this->get($actor, $mailbox, $id) !== null) {
                         continue;
                     }
+                    // A message-specific 503 must not starve every older message.
+                    // This marker only applies to warming, never to an interactive read.
+                    $cooldown = $this->key($actor, $mailbox, 'warm-retry:'.$id);
+                    if ($store->get($cooldown)) {
+                        continue;
+                    }
                     $response = $this->gateway->call($actor,'GET','/v1/mailboxes/'.$mailbox.'/messages/'.$id);
                     $n++;
                     $this->remember($actor,$mailbox,$id,$response);
-                    if (in_array($response['status'] ?? null,[403, 503],true)) {
+                    $status = $response['status'] ?? null;
+                    if (in_array($status,[401, 403, 429],true)) {
                         break;
+                    }
+                    if ($status !== 200 || $this->get($actor,$mailbox,$id) === null) {
+                        $store->put($cooldown,true,900);
                     }
                 }
 

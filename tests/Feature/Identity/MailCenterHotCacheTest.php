@@ -142,6 +142,35 @@ final class MailCenterHotCacheTest extends TestCase
         Http::assertSentCount(7);
     }
 
+    public function test_failed_warm_message_does_not_block_others_or_interactive_reads(): void
+    {
+        config(['byl_mail_center.pilot' => true, 'byl_mail_center.workspace_pilot' => true,
+            'byl_mail_center.endpoint' => 'http://127.0.0.1:19876', 'byl_mail_center.signing_key' => base64_encode(str_repeat('x', 32))]);
+        $failing = str_repeat('e',32);
+        $next = str_repeat('d',32);
+        foreach ([$failing,$next] as $id) {
+            DB::table('support_mail_index')->insert(['id'=>$id,'direction'=>'inbox','received_at'=>now()->subMinutes($id===$failing?5:10)->timestamp,'subject'=>'Fixture']);
+        }
+        $list = ['items'=>[], 'total'=>0, 'next'=>null];
+        Http::preventStrayRequests();
+        Http::fake(['*/v1/settings'=>Http::response(['mailboxes'=>[['id'=>$this->mailbox,'read'=>true]]]),
+            '*/folders/inbox/search'=>Http::response($list),'*/folders/all_mail/search'=>Http::response($list),
+            '*/messages/'.$failing=>Http::sequence()->push([],503)->push($this->response()['data'],200),
+            '*/messages/'.$next=>Http::response($this->response()['data']),
+            '*/messages/'.$this->id=>Http::response($this->response()['data'])]);
+        $c=app(MailCenterHotCache::class);
+        $this->assertSame(3,$c->warm());
+        $this->assertNull($c->get($this->vita,$this->mailbox,$failing));
+        $this->assertNotNull($c->get($this->vita,$this->mailbox,$next));
+        $this->assertNotNull($c->get($this->vita,$this->mailbox,$this->id));
+        $this->assertSame(0,$c->warm());
+        Http::assertSentCount(9);
+        $this->actingAs($this->vita)->getJson('/account/mailboxes/'.$this->mailbox.'/workspace/messages/'.$failing)->assertOk();
+        Http::assertSentCount(10);
+        $this->assertNotNull($c->get($this->vita,$this->mailbox,$failing));
+        $this->assertDatabaseCount('mail_center_read_marks',0);
+    }
+
     public function test_volatile_redis_contract_when_local_uat_service_is_present(): void
     {
         if (getenv('BYL_MAIL_REAL_TEST') !== '1') {
