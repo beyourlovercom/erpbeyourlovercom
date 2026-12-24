@@ -340,5 +340,11 @@
     "growth_bound": "One durable intent per authorized review publication, evidence sync or trash operation; no body, email or per-poll rows; receipt changes update existing intent.",
     "retention": "Keep operation ID, proof hashes, review version, state and provider receipt; preserve unknown/conflict evidence until reconciled.",
     "recovery": "Disable new mutations; query original operation receipt; never resend operation on missing/ambiguous result. Rollback application while retaining populated evidence."
+  },
+  "2026_12_24_181500_create_mail_center_read_sync_intents.php": {
+    "classification": "L2",
+    "growth_bound": "One current intent per exact authorized mailbox/message; monotonic generation, opaque identifiers only, no subject/body/attachments/credentials. Claim at most 16.",
+    "retention": "Retain current unresolved or latest verified read-generation, no automatic historical unread writes or replay.",
+    "recovery": "Disable sync, stop only dedicated worker operations; preserve populated evidence. Reconcile current exact UID/UIDVALIDITY/fingerprint and provider flags before retry. Down refuses populated records."
   }
 }

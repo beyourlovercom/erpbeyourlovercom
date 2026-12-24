@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'read_sync' => [
+        'enabled' => env('BYL_MAIL_READ_SYNC_ENABLED', false),
+        'historical_enabled' => env('BYL_MAIL_READ_SYNC_HISTORY_ENABLED', false),
+        'key' => env('BYL_MAIL_READ_SYNC_KEY', ''),
+    ],
     // Independent deployment gate. Never inherit enablement from authentication.
     'support_workspace' => env('BYL_MAIL_CENTER_SUPPORT_WORKSPACE', false),
     'support_read' => [
