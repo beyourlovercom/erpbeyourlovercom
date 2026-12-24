@@ -1005,18 +1005,21 @@ async function send() {
                                 class="search"
                                 @submit.prevent="
                                     run(async () => {
-                                        results = (await link('search', { query: term })).orders
+                                        const data = await link('search', { query: term })
+                                        if (!Array.isArray(data.orders)) throw Error('订单搜索结果未能确认，请重试')
+                                        results = data.orders
+                                        picked = []
                                     })
                                 "
                             >
-                                <input v-model.trim="term" required placeholder="前台订单号或客户名称" /><button>
+                                <input v-model.trim="term" type="search" required maxlength="100" aria-label="搜索关联订单" placeholder="邮箱、订单号（支持部分）、物流单号、客户名称" /><button :disabled="busy || !term.trim()">
                                     搜索
                                 </button>
                             </form>
                             <label v-for="o in results" :key="o.id" class="field"
                                 ><input type="checkbox" v-model="picked" :value="o.id" />{{ o.number }} ·
                                 {{ o.customer }} · {{ o.status }} · {{ o.date }}</label
-                            ><small v-if="!results.length">暂无候选</small>
+                            ><small v-if="!results.length">暂无候选，可输入邮箱、部分订单号或物流单号查找。</small>
                             <div class="modalfooter">
                                 <button :disabled="!picked.length" @click="run(() => change('add', picked))">
                                     保存关联 ({{ picked.length }})

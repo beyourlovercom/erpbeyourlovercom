@@ -180,7 +180,7 @@ final class SupportMailTriageTest extends TestCase
         $link = '/exmail/support-triage/'.$id.'/orders';
         $this->actingAs($vita->fresh())->postJson($link,['op'=>'list'])->assertOk()->assertJsonPath('revision',4);
         $this->postJson($link,['op'=>'add','ids'=>[1],'revision'=>3])->assertConflict();
-        $customer = DB::table('customers')->insertGetId(['name'=>'Synthetic buyer']);
+        $customer = DB::table('customers')->insertGetId(['name'=>'Synthetic buyer','email'=>'buyer.fixture@example.test']);
         $order = DB::table('orders')->insertGetId(['customer_id'=>$customer,'internal_order_number'=>'PRIVATE-1',
             'external_order_number'=>'STORE-1','source_type'=>'manual','order_kind'=>'customer',
             'order_date'=>'2026-12-15','order_status'=>'completed']);
@@ -195,6 +195,29 @@ final class SupportMailTriageTest extends TestCase
         $this->get('/orders/'.$order)->assertRedirect();
         $this->postJson($link,['op'=>'search','query'=>'Synthetic'])->assertOk()->assertJsonCount(1,'orders')
             ->assertJsonPath('orders.0.id',$order)->assertDontSee('PRIVATE');
+        DB::table('order_addresses')->insert(['order_id'=>$order,'recipient_name'=>'Fixture recipient','phone'=>'000',
+            'country'=>'US','province_state'=>'NY','city'=>'Fixture City','address_line_1'=>'Fixture address','email'=>'shipment.fixture@example.test']);
+        DB::table('shipments')->insert(['order_id'=>$order,'shipment_status'=>'shipped','tracking_number'=>'DIRECT-TRACK-1234']);
+        DB::table('shipment_attempts')->insert(['order_id'=>$order,'attempt_number'=>1,'shipment_status'=>'shipped',
+            'tracking_number'=>'PREVIOUS-TRACK-5678','snapshotted_at'=>now()]);
+        $child=DB::table('orders')->insertGetId(['customer_id'=>$customer,'internal_order_number'=>'PRIVATE-CHILD',
+            'external_order_number'=>'STORE-1-A','source_type'=>'manual','order_kind'=>'customer',
+            'fulfillment_parent_id'=>$order,'order_date'=>'2026-12-15','order_status'=>'completed']);
+        DB::table('shipments')->insert(['order_id'=>$child,'shipment_status'=>'shipped','tracking_number'=>'CHILD-TRACK-9012']);
+        DB::table('shipment_attempts')->insert(['order_id'=>$child,'attempt_number'=>1,'shipment_status'=>'shipped',
+            'tracking_number'=>'CHILD-OLD-3456','snapshotted_at'=>now()]);
+        DB::table('shipments')->insert(['order_id'=>$kol,'shipment_status'=>'shipped','tracking_number'=>'KOL-PRIVATE-9876']);
+        foreach (['buyer.fixture@example.test','SHIPMENT.FIXTURE@example.test','#STORE-1','ore-1','TRACK-1234',
+            'TRACK-5678','CHILD-TRACK-9012','CHILD-OLD-3456'] as $term) {
+            $this->postJson($link,['op'=>'search','query'=>$term])->assertOk()->assertJsonCount(1,'orders')
+                ->assertJsonPath('orders.0.id',$order)->assertJsonPath('orders.0.number','STORE-1')
+                ->assertJsonMissingPath('orders.0.email')->assertDontSee('buyer.fixture@example.test');
+        }
+        foreach (['%_!','KOL-PRIVATE-9876','PRIVATE-CHILD'] as $term) {
+            $this->postJson($link,['op'=>'search','query'=>$term])->assertOk()->assertJsonCount(0,'orders');
+        }
+        $this->assertDatabaseCount('mail_business_links',0);
+
         $this->postJson($link,['op'=>'add','ids'=>[$kol],'revision'=>4])->assertForbidden();
         $this->postJson($link,['op'=>'add','ids'=>[$order],'revision'=>4])->assertOk()->assertJsonPath('revision',5);
         $this->postJson($link,['op'=>'add','ids'=>[$order],'revision'=>5])->assertOk()->assertJsonCount(1,'orders');

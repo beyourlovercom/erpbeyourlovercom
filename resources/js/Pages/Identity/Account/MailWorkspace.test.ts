@@ -43,6 +43,34 @@ afterEach(() => {
 })
 
 describe('Mail Workspace performance and access scope', () => {
+    it('submits shared order search terms and does not retain hidden selections across searches', async () => {
+        transport.get.mockResolvedValue({data:{text:'Fixture',message_id:'opaque',attachments:[],linked_orders:[],unread:false}})
+        const w=current=view()
+        await flushPromises()
+        await rowButton(w,'Synthetic A').trigger('click')
+        await flushPromises()
+        await w.findAll('.exmail-reader-bar button').find(b=>b.text()==='连订单')!.trigger('click')
+        await flushPromises()
+        const input=w.get('input[aria-label="搜索关联订单"]')
+        expect(input.attributes('placeholder')).toContain('邮箱')
+        expect(input.attributes('placeholder')).toContain('物流单号')
+        const order={id:10,number:'STORE-10',customer:'Fixture',status:'completed',date:'2026-12-24',url:'/orders/10'}
+        transport.post.mockResolvedValueOnce({data:{orders:[order]}})
+        await input.setValue('buyer@example.test')
+        await w.get('.modalbody form.search').trigger('submit')
+        await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/messages/fixture-a/orders',{op:'search',query:'buyer@example.test'})
+        await w.get('.modalbody input[type="checkbox"]').setValue(true)
+        expect(w.get('.modalbody .modalfooter button').text()).toContain('1')
+        transport.post.mockResolvedValueOnce({data:{orders:[{...order,id:11,number:'STORE-11'}]}})
+        await input.setValue('ORE-11')
+        await w.get('.modalbody form.search').trigger('submit')
+        await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/messages/fixture-a/orders',{op:'search',query:'ORE-11'})
+        expect(w.get('.modalbody .modalfooter button').attributes('disabled')).toBeDefined()
+        expect(transport.post.mock.calls.filter(([url,request])=>String(url).endsWith('/orders')&&request.op==='add')).toHaveLength(0)
+    })
+
     it('marks only an opened received message and fetches unread before pagination', async () => {
         const unreadRows = rows.map(r => ({...r, unread:true, folder:'inbox' as const}))
         transport.get.mockResolvedValue({data:{text:'Fixture',message_id:'opaque',attachments:[],linked_orders:[],unread:true}})
