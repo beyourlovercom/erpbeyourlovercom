@@ -6,6 +6,7 @@ use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Finance\Application\WarehouseBillingCenter;
+use App\Modules\Identity\Application\MailCenterHotCache;
 use App\Modules\Inventory\Application\MorePlusInventorySyncService;
 use App\Modules\Inventory\Application\RestockGapCases;
 use App\Modules\Inventory\Application\RestockGapSource;
@@ -876,6 +877,18 @@ Artisan::command('logistics:speeda-readback-poll', function (): int {
 
 if (app()->environment('production') && config('speeda_outbound.readback_poll_enabled')) {
     Schedule::command('logistics:speeda-readback-poll')->everyTenMinutes()->name('speeda.readback.poll')->withoutOverlapping(3)->onOneServer();
+}
+
+// Fast Mode V2: bounded encrypted hot reads; no original mailbox writes.
+Artisan::command('mail:hot-cache-warm', function (): int {
+    $count = app(MailCenterHotCache::class)->warm();
+    $this->line(json_encode(['considered' => $count], JSON_THROW_ON_ERROR));
+
+    return 0;
+})->purpose('Warm recent authorized mail projections, without marking read');
+
+if (app()->environment('production') && config('byl_mail_center.hot_cache.enabled') && config('byl_mail_center.hot_cache.warm_enabled')) {
+    Schedule::command('mail:hot-cache-warm')->everyThreeMinutes()->name('mail.hot-cache.warm')->withoutOverlapping(3)->onOneServer()->runInBackground();
 }
 
 // Product review publication is never registered until the independent release switch is enabled.

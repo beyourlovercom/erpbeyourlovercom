@@ -168,6 +168,16 @@ return [
             'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
         ],
 
+        'mail_hot' => [
+            'host' => '127.0.0.1',
+            'port' => env('BYL_MAIL_HOT_REDIS_PORT', '6383'),
+            'password' => env('BYL_MAIL_HOT_REDIS_PASSWORD'),
+            'database' => '0',
+            'timeout' => 0.4,
+            'read_timeout' => 0.7,
+            'max_retries' => 0,
+        ],
+
         'cache' => [
             'url' => env('REDIS_URL'),
             'host' => env('REDIS_HOST', '127.0.0.1'),

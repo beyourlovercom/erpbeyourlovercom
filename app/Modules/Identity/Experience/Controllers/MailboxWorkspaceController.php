@@ -6,6 +6,7 @@ use App\Modules\Identity\Application\DealerAccountAccess;
 use App\Modules\Identity\Application\ExmailDirectory;
 use App\Modules\Identity\Application\MailCenterSettingsGateway;
 use App\Modules\Identity\Application\MailCenterReadState;
+use App\Modules\Identity\Application\MailCenterHotCache;
 use App\Modules\Identity\Application\MailCenterStatus;
 use App\Modules\Identity\Application\SupportTriageAccess;
 use App\Modules\Identity\Application\VitaSupportOutbox;
@@ -252,7 +253,11 @@ final class MailboxWorkspaceController
             if($data['status_filter']==='attachments')$payload['has_attachments']=true;
             else { if(in_array($data['status_filter'],['replied','forwarded','pending','failed'],true))$this->vitaOutbox->call($actor,$mailbox,'GET'); $ids=$status->filterIds($actor,$mailbox,$data['status_filter']);abort_if(count($ids)>100000,503);$payload['include_ids']=$ids; }
         }
-        return $this->respond($this->readProjection($this->call($request,$mailbox,'POST','folders/'.$folder.'/search',$payload),$mailbox,$folder,$actor));
+        $hot=app(MailCenterHotCache::class);
+        $cached=$hot->getList($actor,$mailbox,$folder,$payload);
+        if($cached!==null)$result=['status'=>200,'data'=>$cached];
+        else {$result=$this->call($request,$mailbox,'POST','folders/'.$folder.'/search',$payload);$hot->rememberList($actor,$mailbox,$folder,$payload,$result);}
+        return $this->respond($this->readProjection($result,$mailbox,$folder,$actor));
     }
 
     public function sync(Request $request, string $mailbox, string $folder): JsonResponse
@@ -270,9 +275,13 @@ final class MailboxWorkspaceController
     {
         $started=hrtime(true);
         $actor=$this->actor($request);
-        $result=$this->call($request,$mailbox,'GET','messages/'.$message);
+        $hot=app(MailCenterHotCache::class);
+        $cached=$hot->get($actor,$mailbox,$message);
+        if($cached!==null){$result=['status'=>200,'data'=>$cached];}
+        else{$result=$this->call($request,$mailbox,'GET','messages/'.$message);$hot->remember($actor,$mailbox,$message,$result);}
         $readFinished=hrtime(true);
         $timing='mail_gateway;dur='.number_format(($readFinished-$started)/1e6, 2, '.', '');
+        $timing.=$cached!==null?', mail_hot_cache;dur=0':'';
         if (isset($result['mail_service_ms'])) {
             $timing.=', mail_service;dur='.number_format($result['mail_service_ms'], 2, '.', '');
         }
@@ -307,7 +316,10 @@ final class MailboxWorkspaceController
     {
         $actor=$this->actor($request);
         $data=$request->validate(['read'=>'required|boolean']);
-        $check=$this->call($request,$mailbox,'GET','messages/'.$message);
+        $hot=app(MailCenterHotCache::class);
+        $cached=$hot->get($actor,$mailbox,$message);
+        $check=$cached!==null?['status'=>200,'data'=>$cached]:$this->call($request,$mailbox,'GET','messages/'.$message);
+        if($cached===null)$hot->remember($actor,$mailbox,$message,$check);
         if ($check['status'] !== 200) return $this->respond($check);
         $unread=app(MailCenterReadState::class)->mark($mailbox,$message,(int)$actor->getAuthIdentifier(),(bool)$data['read']);
         return $this->respond(['status'=>200,'data'=>['id'=>$message,'unread'=>$unread]]);
