@@ -42,6 +42,9 @@ type KolDetail = {
 const props = defineProps<{
   accountOnboarding?: { status: string; result_code: string|null } | null
   kol: KolDetail
+  historicalArchive?: Array<{id:number;date:string|null;order_number:string|null;tracking_number:string|null;sku:string|null;post_url:string|null;source_references:Array<{source:string;row:number}>;media_count:number;media?:Array<{sha256:string;available:boolean;url:string}>}>
+  canImportHistoricalMedia?: boolean
+  historicalIdentityLinks?: Array<{id:number;profile_url:string;wordpress_user_id:number|null;website_identity_status:string}>
   emailRecords?: Array<{id:string;type_label:string;recipient:string;subject:string;status:string;status_label:string;result_label:string|null;actor:string;time:string|null;due_at:string|null}>
   canOperate: boolean
   canCreateOrders?: boolean
@@ -58,6 +61,8 @@ const props = defineProps<{
   affiliateReady?: boolean
   kolCreateFailureReason?: string | null
 }>()
+
+const uploadHistoricalMedia = (event: Event) => { const input = event.target as HTMLInputElement; const file = input.files?.[0]; if (file) router.post('/kol/historical-archive/media',{ archive:file },{forceFormData:true,preserveScroll:true,onFinish:()=>{input.value=''}}) }
 
 const affiliateLink = computed(() => {
   const account = props.affiliateAccount
@@ -429,6 +434,29 @@ const breadcrumbs = [{ label: 'BYL ERP', href: '/dashboard' }, { label: '红人�
           </table>
         </div>
         <div v-else class="kol-history-empty">暂无历史合作记录</div>
+      </section>
+
+      <section class="kol-history-card" aria-labelledby="kol-archive-title">
+        <div class="kol-card-heading kol-card-heading--history"><h3 id="kol-archive-title">历史合作档案（原始发货与发帖）</h3><label v-if="canImportHistoricalMedia" class="kol-card-view-all">上传原图 ZIP <input type="file" accept=".zip,application/zip" @change="uploadHistoricalMedia"></label></div>
+        <p class="kol-history-note">历史来源证据，不计入新发货、带货业绩或佣金；记录日期不等同发帖日期。</p>
+        <div v-if="historicalIdentityLinks?.length" class="kol-history-note">
+          <p v-for="link in historicalIdentityLinks" :key="link.id">
+            <a :href="link.profile_url" target="_blank" rel="noopener noreferrer">{{ link.profile_url }}</a>
+            <template v-if="link.wordpress_user_id"> · <a :href="`https://www.beyourlover.com/wp-admin/user-edit.php?user_id=${link.wordpress_user_id}`" target="_blank" rel="noopener noreferrer">匹配官网账号 #{{ link.wordpress_user_id }}</a>（仅邮箱身份，不修改佣金绑定）</template>
+            <span v-else> · {{ link.website_identity_status === 'no_verified_email' ? '无有效邮箱，待补充' : '官网邮箱暂未匹配' }}</span>
+          </p>
+        </div>
+        <div v-if="historicalArchive?.length" class="kol-history-scroll">
+          <table class="kol-history-table">
+            <thead><tr><th>原始日期</th><th>订单号</th><th>物流单号</th><th>SKU</th><th>发帖记录</th><th>图片证据</th><th>来源</th></tr></thead>
+            <tbody><tr v-for="row in historicalArchive" :key="row.id">
+              <td>{{ row.date ?? '待核验' }}</td><td>{{ row.order_number ?? '—' }}</td><td>{{ row.tracking_number ?? '—' }}</td><td>{{ row.sku ?? '—' }}</td>
+              <td><a v-if="row.post_url" :href="row.post_url" target="_blank" rel="noopener noreferrer">原始发帖链接</a><span v-else>无链接</span></td>
+              <td><template v-if="row.media_count"><span v-for="(image,index) in row.media" :key="image.sha256 + index"><a v-if="image.available" :href="image.url" target="_blank" rel="noopener noreferrer">原图 {{ index+1 }}</a><span v-else>图{{ index+1 }}待转入</span>　</span></template><span v-else>—</span></td>
+              <td>{{ row.source_references.map(ref => ref.source + ' #' + ref.row).join('；') }}</td>
+            </tr></tbody>
+          </table>
+        </div><div v-else class="kol-history-empty">暂无历史档案</div>
       </section>
 
       <!-- Supplemental legacy facts · 信息无损保留 -->
