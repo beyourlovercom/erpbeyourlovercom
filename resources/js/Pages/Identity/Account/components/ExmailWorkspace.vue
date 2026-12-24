@@ -290,10 +290,9 @@ onBeforeUnmount(() => {
                                 </div>
                             </header>
                             <p v-if="loadingMessage" class="exmail-muted" role="status">{{ reader.body == null && !reader.bodyHtml ? '正在读取邮件…' : '正在确认最新内容…' }}</p>
+                            <p v-if="outbox" class="exmail-muted">SMTP 接受不代表对方收到；结果待核实时，请先核对发送记录，不要自动重发。</p>
                             <template v-if="loadingMessage && reader.body == null && !reader.bodyHtml"></template>
-                            <template v-else-if="outbox">
-                                <p class="exmail-muted">SMTP 接受不代表对方收到；结果待核实时，请先核对发送记录，不要自动重发。</p>
-                            </template>
+                            <template v-else-if="outbox && !showOutboxBody"></template>
                             <MailHtmlBody v-else-if="reader.bodyHtml" :key="reader.id" :html="reader.bodyHtml" :plain="reader.body" />
                             <p v-else-if="reader.body != null" class="exmail-body">{{ reader.body }}</p>
                             <p v-else class="exmail-muted">{{ bodyUnavailableText }}</p>
