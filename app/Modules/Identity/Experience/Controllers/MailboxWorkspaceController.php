@@ -35,6 +35,9 @@ final class MailboxWorkspaceController
             }
             return redirect('/exmail/support-triage')->header('Cache-Control', 'no-store, private');
         }
+        if (! $directory && GretaAndyReadController::allows($user)) {
+            return redirect()->route('mail.greta.andy-read')->header('Cache-Control','no-store, private');
+        }
         // The live alias overlay remains optional and must decide authorization itself.
         if (! $directory && Route::has('mail.exmail.andy-trial')
             && class_exists(GretaAliasController::class) && app(GretaAliasController::class)->canOpen($request)) {
