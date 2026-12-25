@@ -51,4 +51,10 @@ class WorkerTest(unittest.TestCase):
         with patch("read_sync_worker.check_archive",lambda *a:None):
             self.assertEqual(run_read_intents(self.store,M,"erp-18",self.guard,exchange,factory=lambda *a,**k:c),0)
         self.assertEqual(seen[0][0],"observe");self.assertTrue(seen[0][1]["seen"]);self.assertFalse(any(x[0]=="STORE" for x in c.calls))
+    def test_unknown_item_does_not_stop_remaining_independent_intents(self):
+        c=Client()
+        second=intent(message="c"*32,operation_id="00000000-0000-4000-8000-000000000003")
+        with patch("read_sync_worker.apply",side_effect=[TimeoutError(),{"seen":True,"epoch":1,"uid":21}]):
+            n,rows=self.run_worker(c,[intent(),second])
+        self.assertEqual(n,2);self.assertEqual([r["status"] for r in rows],["unknown","verified"])
 if __name__=="__main__":unittest.main()

@@ -81,7 +81,19 @@ final class VitaSupportOutbox
             }
             $this->captureReplyEvidence(fn () => app(SupportReplyReceipts::class)->observe($actor, $mailbox, $body['jobs']));
             $this->captureReplyEvidence(fn () => app(MailCenterStatus::class)->observe($actor,$mailbox,$body['jobs']));
+            // Optional bounded metadata-only recovery window from the pinned sender.
+            $evidence=$body['receipt_evidence']??null;
+            if(is_array($evidence)&&array_is_list($evidence)&&count($evidence)<=200){
+                $this->captureReplyEvidence(fn()=>app(MailCenterStatus::class)->observe($actor,$mailbox,$evidence));
+                $this->captureReplyEvidence(fn()=>app(SupportReplyReceipts::class)->observe($actor,$mailbox,$evidence));
+            }
+            if(($body['receipt_evidence_truncated']??false)===true){
+                \Illuminate\Support\Facades\Log::warning('Support receipt recovery window exceeded its bounded capacity.');
+            }
             if ($method === 'GET' && $job === null) {
+                $statuses=app(MailCenterStatus::class)->projectJobs($actor,$mailbox,array_column($rows,'id'));
+                foreach($rows as &$r) if(isset($statuses[$r['id']])) $r=array_merge($r,$statuses[$r['id']]);
+                unset($r);
                 return ['status' => 200, 'data' => ['items' => $rows, 'next' => null]];
             }
             if($method==='POST') {
@@ -112,7 +124,8 @@ final class VitaSupportOutbox
             }
             $this->captureReplyEvidence(fn () => app(SupportReplyReceipts::class)->observe($actor, $mailbox, [$result['data']]));
             $this->captureReplyEvidence(fn()=>app(MailCenterStatus::class)->observe($actor,$mailbox,[$result['data']]));
-            return ['status' => 200, 'data' => $row];
+            $statuses=app(MailCenterStatus::class)->projectJobs($actor,$mailbox,[$row['id']]);
+            return ['status' => 200, 'data' => array_merge($row,$statuses[$row['id']]??[])];
         } catch (Throwable) {
             return ['status' => 503, 'data' => []];
         }

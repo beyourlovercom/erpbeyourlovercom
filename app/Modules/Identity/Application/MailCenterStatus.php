@@ -46,16 +46,43 @@ final class MailCenterStatus
             'accepted_at'=>$state==='accepted'?$raw['accepted_at']:null,'created_at'=>now(),
         ]);
     }
+    /** Recover only the provider's exact idempotency hash, never a subject/recipient guess. */
+    private function recover(User $actor,string $mailbox,array $raw,string $state):void
+    {
+        $hash=$raw['request_hash']??null;
+        if(!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash)||!array_key_exists('reply_to',$raw))return;
+        $scope=$this->scope($actor,$mailbox);
+        $intent=DB::table('mail_center_action_intents')->where($scope)->where('request_hash',$hash)->where('created_at','>=',now()->subHours(48))->first();
+        if(!$intent||!in_array($intent->kind,['reply','forward'],true)||!$this->opaque($intent->source_message_id))return;
+        if(($intent->kind==='reply'&&$raw['reply_to']!==$intent->source_message_id)
+            ||($intent->kind==='forward'&&$raw['reply_to']!==null))return;
+        DB::table('mail_center_action_receipts')->insertOrIgnore($scope+[
+            'job_id'=>$raw['id'],'source_message_id'=>$intent->source_message_id,'kind'=>$intent->kind,
+            'state'=>$state,'accepted_at'=>$state==='accepted'?$raw['accepted_at']:null,'created_at'=>now(),
+        ]);
+    }
     public function observe(User $actor,string $mailbox,array $jobs):void
     {
         if(!$this->enabled($actor,$mailbox))return;
         foreach($jobs as $raw){
             if(!is_array($raw)||!$this->opaque($raw['id']??null))continue;
             $s=$this->state($raw);if(!$s)continue;
-            // Never downgrade a confirmed accepted receipt; unknown historical jobs cannot create records.
+            // Lost POST responses can be recovered by exact provider identity, never a resend.
+            $this->recover($actor,$mailbox,$raw,$s);
+            // Never downgrade a confirmed accepted receipt; uncorrelated jobs cannot create records.
             DB::table('mail_center_action_receipts')->where($this->scope($actor,$mailbox))->where('job_id',$raw['id'])
                 ->whereNull('accepted_at')->update(['state'=>$s,'accepted_at'=>$s==='accepted'?$raw['accepted_at']:null]);
         }
+    }
+    public function projectJobs(User $actor,string $mailbox,array $ids):array
+    {
+        if(!$this->enabled($actor,$mailbox))return [];
+        $ids=array_values(array_unique(array_filter($ids,fn($id)=>$this->opaque($id))));
+        if(!$ids)return [];
+        return DB::table('mail_center_action_receipts')->where($this->scope($actor,$mailbox))
+            ->whereIn('job_id',$ids)->whereIn('kind',['reply','forward'])->whereNotNull('accepted_at')->get()->mapWithKeys(fn($r)=>[
+                $r->job_id=>[$r->kind==='reply'?'reply_accepted_at':'forward_accepted_at'=>(int)$r->accepted_at],
+            ])->all();
     }
     public function star(User $actor,string $mailbox,string $id,bool $value):bool
     {

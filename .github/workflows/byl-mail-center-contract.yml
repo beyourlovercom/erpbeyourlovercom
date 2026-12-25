@@ -54,13 +54,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           php -l erp_contract.php
+          python -m py_compile ops/apply_vita_receipt_identity_overlay.py
           python -m unittest discover -s tests -v
       - name: Install ERP test dependencies
         run: composer install --no-interaction --prefer-dist --no-progress
       - name: Actual ERP session and independent loopback integration
         run: |
           export BYL_MAIL_TEST_PYTHON="$(command -v python)"
-          vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php tests/Feature/Identity/SupportMailTriageTest.php tests/Feature/Identity/VitaSupportOutboxTest.php tests/Feature/Identity/MailContactsTest.php --no-coverage
+          vendor/bin/phpunit tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/MailboxServiceLoopbackTest.php tests/Feature/Identity/SupportMailTriageTest.php tests/Feature/Identity/VitaSupportOutboxTest.php tests/Feature/Identity/MailContactsTest.php tests/Feature/Identity/MailCenterReadSyncIntentsTest.php tests/Feature/Identity/MailCenterHotCacheTest.php --no-coverage
 
   mail-reader-frontend:
     runs-on: ubuntu-24.04
