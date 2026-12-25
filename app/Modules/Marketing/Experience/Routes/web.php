@@ -21,6 +21,7 @@ Route::middleware(['web', 'auth', 'can:marketing.view'])->group(function (): voi
         Route::post('/import-drafts', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'importDrafts'])->name('marketing.reviews.import-drafts');
         Route::post('/{record}/review', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'review'])->whereNumber('record')->name('marketing.reviews.review');
         Route::post('/{record}/trash', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'destroy'])->whereNumber('record')->name('marketing.reviews.trash');
+        Route::post('/{record}/restore', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'restore'])->whereNumber('record')->middleware('can:sync.operate')->name('marketing.reviews.restore');
         Route::post('/{record}/sync-evidence', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'syncEvidence'])->whereNumber('record')->middleware('can:sync.operate')->name('marketing.reviews.sync-evidence');
     });
     Route::get('/marketing/blog-publishing', [BlogPublicationController::class, 'index'])->name('marketing.blog-publishing');

@@ -70,6 +70,11 @@ final class ProductReviewCenterController {
         $ok=$this->service->deleteReview($record,$data['reason'],$data['note'],$request->user());
         return $ok?back()->with('success','评价已归档，已发布评价已核实移入官网回收站。'):back()->withErrors(['delete'=>'官网回执未确认，ERP保留记录与删除待核状态；请勿重复删除。']);
     }
+    public function restore(Request $request,ProductReviewRecord $record): RedirectResponse {
+        $data=$request->validate(['note'=>['required','string','min:10','max:2000'],'confirmed'=>['required','accepted']]);
+        $ok=$this->service->restoreReview($record,$data['note'],$request->user());
+        return $ok?back()->with('success','原官网评价状态已核实恢复，原文、评分及 ID 保持不变。'):back()->withErrors(['restore'=>'官网恢复回执未确认，禁止重复提交；后台仅查询原回执。']);
+    }
     public function syncEvidence(Request $request, ProductReviewRecord $record): RedirectResponse {
         $request->validate(['confirmed'=>['required','accepted']]);
         $this->service->syncExistingEvidence($record,$request->user());
