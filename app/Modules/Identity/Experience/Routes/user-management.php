@@ -87,3 +87,12 @@ Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->group(funct
     Route::get('/user/create', fn () => redirect('/settings/users/create'));
     Route::get('/user/{user}/edit', fn (string $user) => redirect("/settings/users/{$user}/edit"));
 });
+
+Route::middleware(['web', 'auth'])->prefix('exmail')->name('exmail.')->controller(\App\Modules\Identity\Experience\Controllers\ExmailController::class)->group(function (): void {
+    Route::get('/', 'index')->name('index');
+    Route::get('/settings', 'settings')->name('settings');
+    Route::post('/settings/bindings', 'bind')->middleware('throttle:30,1')->name('bind');
+    Route::delete('/settings/bindings/{user}/{entry}', 'revoke')->whereNumber('user')->middleware('throttle:30,1')->name('revoke');
+    Route::get('/{entry}/data', 'data')->middleware('throttle:90,1')->name('data');
+    Route::get('/{entry}', 'workspace')->name('workspace');
+});
