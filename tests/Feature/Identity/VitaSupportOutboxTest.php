@@ -317,4 +317,61 @@ class VitaSupportOutboxTest extends TestCase
         $this->assertDatabaseCount('mail_center_stars',1);
     }
 
+    public function test_lost_post_receipt_recovers_exact_identity_without_resending():void
+    {
+        $source=str_repeat('d',32);$wrong=str_repeat('e',32);
+        $draft=$this->draft();$draft['reply_to']=$source;
+        $phase=0;
+        Http::fake(function(Request $x)use(&$phase,$source,$wrong,$draft){
+            if($x->method()==='POST')return Http::response([],503);
+            $receipt=['id'=>self::JOB,'state'=>'accepted','accepted_at'=>1797591900,'request_hash'=>hash('sha256',$draft['idempotency_key']),'reply_to'=>$phase===1?$wrong:$source];
+            return Http::response($this->attestation(['jobs'=>$phase===2?[$receipt]:[], 'receipt_evidence'=>$phase?[$receipt]:[]]));
+        });
+        $g=app(VitaSupportOutbox::class);$svc=app(\App\Modules\Identity\Application\MailCenterStatus::class);
+        $this->assertSame(503,$g->call($this->vita,self::BOX,'POST',null,$draft)['status']);
+        $phase=1;$g->call($this->vita,self::BOX,'GET');
+        $this->assertDatabaseCount('mail_center_action_receipts',0);
+        $phase=2;$sent=$g->call($this->vita,self::BOX,'GET');
+        $this->assertSame(1797591900,$sent['data']['items'][0]['reply_accepted_at']);
+        $this->assertArrayNotHasKey('request_hash',$sent['data']['items'][0]);
+        $this->assertArrayNotHasKey('reply_to',$sent['data']['items'][0]);
+        $this->assertSame(1797591900,$svc->project($this->vita,self::BOX,[$source])[$source]['reply_accepted_at']);
+        $g->call($this->vita,self::BOX,'GET');
+        $this->assertDatabaseCount('mail_center_action_receipts',1);
+        $this->assertCount(1,Http::recorded(fn(Request $x)=>$x->method()==='POST'));
+    }
+
+    public function test_support_admin_cannot_change_shared_read_state_and_vita_status_returns_unread():void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        $this->other->update(['permission_mode'=>'custom']);
+        $perm=\App\Models\Permission::query()->firstOrCreate(['key'=>'system.permissions.manage'],['label'=>'Manage permissions']);
+        $this->other->customPermissions()->attach($perm);
+        $admin=$this->other->fresh();
+        config(['byl_mail_center.support_read.admin_actor'=>'erp-'.$admin->id]);
+        $source=str_repeat('d',32);
+        \Illuminate\Support\Facades\DB::table('support_mail_index')->insert(['id'=>$source,'received_at'=>now()->timestamp,'direction'=>'inbox','subject'=>'Synthetic']);
+        Http::fake(fn(Request $x)=>Http::response($this->attestation()));
+        $base='/account/mailboxes/'.self::BOX.'/workspace';
+        $this->actingAs($admin)->postJson($base.'/messages/'.$source.'/read-state',['read'=>true])->assertForbidden();
+        $this->assertDatabaseCount('mail_center_read_marks',0);
+        $this->actingAs($this->vita)->postJson($base.'/statuses',['ids'=>[$source]])->assertOk()->assertJsonPath('items.'.$source.'.unread',true);
+        \Illuminate\Support\Facades\DB::table('mail_center_read_marks')->insert(['mailbox'=>self::BOX,'message'=>$source,'actor_id'=>$this->vita->id,'read_at'=>now()]);
+        $this->postJson($base.'/statuses',['ids'=>[$source]])->assertOk()->assertJsonPath('items.'.$source.'.unread',false);
+    }
+    public function test_forward_recovery_requires_exact_hash_and_confirmed_acceptance():void
+    {
+        $svc=app(\App\Modules\Identity\Application\MailCenterStatus::class);
+        $source=str_repeat('d',32);$key='synthetic-forward';$hash=hash('sha256',$key);
+        $this->assertTrue($svc->claim($this->vita,self::BOX,$key,$source,'forward'));
+        $base=['id'=>self::JOB,'state'=>'accepted','request_hash'=>$hash,'reply_to'=>null];
+        $svc->observe($this->other,self::BOX,[$base+['accepted_at'=>1797591900]]);
+        $svc->observe($this->vita,self::BOX,[array_replace($base,['request_hash'=>hash('sha256','wrong'),'accepted_at'=>1797591900])]);
+        $this->assertDatabaseCount('mail_center_action_receipts',0);
+        $svc->observe($this->vita,self::BOX,[$base]);
+        $this->assertSame([], $svc->projectJobs($this->vita,self::BOX,[self::JOB]));
+        $svc->observe($this->vita,self::BOX,[$base+['accepted_at'=>1797591900]]);
+        $this->assertSame([self::JOB=>['forward_accepted_at'=>1797591900]],$svc->projectJobs($this->vita,self::BOX,[self::JOB]));
+        $this->assertSame(1797591900,$svc->project($this->vita,self::BOX,[$source])[$source]['forward_accepted_at']);
+    }
 }

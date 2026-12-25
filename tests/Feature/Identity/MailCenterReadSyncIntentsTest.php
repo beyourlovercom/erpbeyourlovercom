@@ -97,4 +97,40 @@ final class MailCenterReadSyncIntentsTest extends TestCase
         $this->assertTrue($q->enqueue($this->mailbox, $this->message, $this->vita->id, true));
         $this->assertFalse($q->observe($this->mailbox, $this->message, 0, $row->operation_id, false, 8, 12));
     }
+    public function test_observation_window_keeps_recent_completed_including_old_backfill_origin(): void
+    {
+        $q=app(MailCenterReadSyncIntents::class);
+        $old=str_repeat('1',32);$recent=str_repeat('2',32);$new=str_repeat('3',32);
+        foreach([$old=>now()->subHours(49),$recent=>now()->subHours(47),$new=>now()] as $id=>$at){
+            DB::table('support_mail_index')->insert(['id'=>$id,'received_at'=>$at->timestamp,'direction'=>'inbox','subject'=>'fixture']);
+        }
+        $this->assertFalse($q->observe($this->mailbox,$old,0,null,true,1,2));
+        $this->assertTrue($q->observe($this->mailbox,$recent,0,null,true,1,2));
+        // Old completed records remain retained; a stale receipt cannot mutate them.
+        $this->assertDatabaseMissing('mail_center_read_sync_intents',['message'=>$old]);
+        DB::table('mail_center_read_marks')->insert(['mailbox'=>$this->mailbox,'message'=>$old,'actor_id'=>$this->vita->id,'read_at'=>now()->subDays(3)]);
+        $this->assertTrue($q->enqueue($this->mailbox,$old,$this->vita->id,true,true));
+        $claim=$q->claim($this->mailbox)[0];
+        $q->receipt($this->mailbox,$claim['operation_id'],1,$claim['lease_id'],['status'=>'verified','seen'=>true,'epoch'=>1,'uid'=>3]);
+        DB::table('mail_center_read_sync_intents')->where('message',$recent)->update(['historical'=>true]);
+        config(['byl_mail_center.read_sync.historical_enabled'=>false]);
+        $ids=array_column($q->observationCandidates($this->mailbox), 'message');
+        $this->assertContains($recent,$ids);
+        $this->assertContains($new,$ids);
+        $this->assertNotContains($old,$ids);
+        $this->assertFalse($q->observe($this->mailbox,$old,1,$claim['operation_id'],false,1,3));
+        $this->assertDatabaseHas('mail_center_read_marks',['message'=>$old]);
+        $this->assertSame([], $q->claim($this->mailbox));
+    }
+
+    public function test_new_explicit_read_is_prioritized_ahead_of_unknown_without_historical_backfill(): void
+    {
+        $q=app(MailCenterReadSyncIntents::class);$new=str_repeat('d',32);
+        config(['byl_mail_center.read_sync.historical_enabled'=>false]);
+        $q->enqueue($this->mailbox,$this->message,$this->vita->id,true);
+        $first=$q->claim($this->mailbox)[0];
+        $q->receipt($this->mailbox,$first['operation_id'],1,$first['lease_id'],['status'=>'unknown']);
+        $q->enqueue($this->mailbox,$new,$this->vita->id,true);
+        $this->assertSame($new,$q->claim($this->mailbox,1)[0]['message']);
+    }
 }

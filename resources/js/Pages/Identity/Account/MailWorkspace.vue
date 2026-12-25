@@ -61,6 +61,7 @@ type Sync = {
 const props = defineProps<{
     signatureEnabled?: boolean
     statusIconsEnabled?: boolean
+    readOnlySupport?: boolean
     initialFolder?: string
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean; support_sync?: boolean; send_address?: string }
     canOrders: boolean
@@ -153,7 +154,8 @@ const statusFilter = ref('')
 const statusFilters = [{id:'',label:'全部'},{id:'unread',label:'✉ 未读'},{id:'replied',label:'↩ 已回复'},{id:'attachments',label:'📎 有附件'},{id:'pending',label:'◷ 待确认'},{id:'failed',label:'! 失败'},{id:'forwarded',label:'↪ 已转发'},{id:'star',label:'★ 星标'},{id:'ticket',label:'▣ 工单'}]
 const canStatusFilter = computed(()=>statusIcons.value && ['inbox','all_mail','unread','sent'].includes(view.value))
 function statusFields(r:Row) {
-    return statusIcons.value && !r.state ? {replyAcceptedAt:r.reply_accepted_at,forwardAcceptedAt:r.forward_accepted_at,
+    if(statusIcons.value && r.state) return {replyAcceptedAt:r.reply_accepted_at,forwardAcceptedAt:r.forward_accepted_at}
+    return statusIcons.value ? {replyAcceptedAt:r.reply_accepted_at,forwardAcceptedAt:r.forward_accepted_at,
         sendPending:r.send_pending,sendFailed:r.send_failed,ticketLinked:r.ticket_linked,replyUnknown:r.reply_unknown} : {}
 }
 type StatusPatch = Partial<Pick<Row,'reply_accepted_at'|'forward_accepted_at'|'send_pending'|'send_failed'|'starred'|'ticket_linked'|'reply_unknown'|'unread'>>
@@ -165,10 +167,10 @@ function statusPatch(id:string,patch:StatusPatch) {
 let statusRefreshBusy=false
 async function refreshStatuses(signal?: AbortSignal) {
     if(!statusIcons.value||isOutboxView(view.value)||blocked.value||statusRefreshBusy||!rows.value.length)return
-    const scope=accountRevision,folder=view.value; statusRefreshBusy=true
+    const scope=accountRevision,folder=view.value,readRevision=readStateRevision; statusRefreshBusy=true
     try {
         const data=await post('/statuses',{ids:rows.value.map(r=>r.id)},signal)
-        if(signal?.aborted||scope!==accountRevision||blocked.value||folder!==view.value)return
+        if(signal?.aborted||scope!==accountRevision||blocked.value||folder!==view.value||readRevision!==readStateRevision)return
         const patches = data.items || {}
         const update = <T extends Row>(row: T): T => {
             const patch = patches[row.id] as StatusPatch | undefined
@@ -217,8 +219,8 @@ const methods = computed(() => ({
     tag: props.account.manage && !!selected.value, order: props.canOrders && !!selected.value,
     ticket: props.canLinkTickets === true && !!selected.value && (activeRow.value?.folder || view.value) === 'inbox',
     download: !!selected.value?.attachments?.length,
-    read: !!selected.value && !!selected.value.unread && (activeRow.value?.folder || view.value) !== 'sent',
-    unread: !!selected.value && selected.value.unread === false && (activeRow.value?.folder || view.value) !== 'sent',
+    read: !props.readOnlySupport && !!selected.value && !!selected.value.unread && (activeRow.value?.folder || view.value) !== 'sent',
+    unread: !props.readOnlySupport && !!selected.value && selected.value.unread === false && (activeRow.value?.folder || view.value) !== 'sent',
 }))
 const dates = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 const times = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -583,7 +585,7 @@ async function read(row: Row) {
         if(statusIcons.value)statusPatch(row.id,{reply_accepted_at:data.reply_accepted_at,forward_accepted_at:data.forward_accepted_at,send_pending:data.send_pending,send_failed:data.send_failed,starred:data.starred,ticket_linked:data.ticket_linked,reply_unknown:data.reply_unknown})
         loadingMessage.value = false
         observeRender(started, 'fresh')
-        if ((row.folder || view.value) !== 'sent' && data.unread === true) void setReadState(row.id, true)
+        if (!props.readOnlySupport && (row.folder || view.value) !== 'sent' && data.unread === true) void setReadState(row.id, true)
         else if ((row.folder || view.value) !== 'sent' && data.unread === false) rows.value = rows.value.map(r => r.id === row.id ? {...r, unread: false} : r)
         if (props.canOrders) {
             if (Array.isArray(data.linked_orders)) {orders.value = data.linked_orders;orderKnown.value=true}
@@ -622,6 +624,8 @@ function forgetCachedOnHide() {
         if (loadingMessage.value) closeReader()
     } else if (activeRow.value && !panel.value && !busy.value && !blocked.value) {
         void read(activeRow.value)
+    } else {
+        void runBackgroundCheck(true)
     }
 }
 function forgetOnExit() { cancelBackground(); closeReader(); readCache.clear() }
@@ -634,6 +638,8 @@ function returnFromHistory(event: PageTransitionEvent) {
 // Owner Fast Mode: three-minute check only; never cause a foreground load.
 const AUTO_POLL_MS=180_000
 let background: AbortController | undefined
+let listRefreshPending=false
+const recoverBackground=()=>{void runBackgroundCheck(true)}
 function cancelBackground(){background?.abort()}
 function backgroundAllowed(){
     return !busy.value && !loadingMessage.value && !blocked.value && !activeRow.value &&
@@ -642,17 +648,18 @@ function backgroundAllowed(){
 async function refreshFolderSilently(key:string,signal?:AbortSignal,manual=false){
     if(signal?.aborted||blocked.value||view.value!==key||activeRow.value||panel.value||
         history.value.length||q.value||appliedQuery.value||statusFilter.value||loadingMessage.value||
-        (!manual&&busy.value))return
+        (!manual&&busy.value))return false
     const scope=accountRevision,limit=pageSize.value,sort=selectedSort.value
-    const data=await post('/folders/'+key+'/search',{query:'',page:0,limit,sort},signal)
+    const data=await post('/folders/'+(key==='unread'?'all_mail':key)+'/search',{query:'',page:0,limit,sort,refresh:true,...(key==='unread'?{unread_only:true}:{})},signal)
     if(signal?.aborted||scope!==accountRevision||blocked.value||view.value!==key||
         activeRow.value||panel.value||history.value.length||q.value||appliedQuery.value||
-        statusFilter.value||loadingMessage.value||(!manual&&busy.value)||pageSize.value!==limit||selectedSort.value!==sort)return
+        statusFilter.value||loadingMessage.value||(!manual&&busy.value)||pageSize.value!==limit||selectedSort.value!==sort)return false
     if(!Array.isArray(data.items))throw new Error('mail_refresh_invalid')
     // Leave list/scroll/selection/cache in place; commit only actual changed rows.
     if(JSON.stringify(data.items)!==JSON.stringify(rows.value))rows.value=data.items
     next.value=data.next
     folderTotal.value=typeof data.total==='number'?data.total:null
+    return true
 }
 async function poll(start = false, signal?:AbortSignal) {
     if ((props.account.support_readonly && !supportSyncAvailable.value) || blocked.value) return
@@ -666,8 +673,9 @@ async function poll(start = false, signal?:AbortSignal) {
             (await (signal ? axios.get(base + '/sync/' + key,{signal}) : axios.get(base + '/sync/' + key))).data
         if (signal?.aborted||scope !== accountRevision || blocked.value) return
         sync.value[key] = result
+        if(signal && !start && old && result.completed > 0 && result.completed !== old.completed)listRefreshPending=true
         if (
-            ((!start && old && result.completed !== old.completed
+            (start || !signal) && ((!start && old && result.completed !== old.completed
                 && (!props.account.support_readonly || result.completed > 0))
                 || (start && supportSyncAvailable.value && result.state === 'idle')) &&
             view.value === key &&
@@ -678,18 +686,29 @@ async function poll(start = false, signal?:AbortSignal) {
             await refreshFolderSilently(key,signal,start)
     }
 }
-async function runBackgroundCheck(){
+async function runBackgroundCheck(force=false){
+    if(force)listRefreshPending=true
     if(background||!backgroundAllowed())return
     const controller=new AbortController()
     background=controller
     try{
-        await poll(false,controller.signal)
+        try{await poll(false,controller.signal)}
+        catch(e){
+            if(controller.signal.aborted)return
+            if(accessDenied(e)){invalidateAccess();return}
+            listRefreshPending=true
+            if(supportSyncAvailable.value)sync.value.inbox={state:'failed',completed:0,error:'support_sync_unavailable'}
+            else sync.value={}
+        }
+        if(listRefreshPending&&!controller.signal.aborted&&backgroundAllowed()&&(['inbox','all_mail','unread'].includes(view.value)||(!props.account.support_readonly&&view.value==='sent'))){
+            try{
+                if(await refreshFolderSilently(view.value,controller.signal))listRefreshPending=false
+            }catch(e){
+                if(accessDenied(e)){invalidateAccess();return}
+                // Retain existing rows and retry the list on next check even without another sync timestamp.
+            }
+        }
         if(!controller.signal.aborted&&backgroundAllowed())await refreshStatuses(controller.signal)
-    }catch(e){
-        if(controller.signal.aborted)return
-        if(accessDenied(e))invalidateAccess()
-        else if(supportSyncAvailable.value)sync.value.inbox={state:'failed',completed:0,error:'support_sync_unavailable'}
-        else sync.value={}
     }finally{if(background===controller)background=undefined}
 }
 let timer: number
@@ -700,6 +719,7 @@ onMounted(() => {
         .then(()=>void runBackgroundCheck())
     timer = window.setInterval(() => {void runBackgroundCheck()}, AUTO_POLL_MS)
     document.addEventListener('visibilitychange', forgetCachedOnHide)
+    window.addEventListener('online', recoverBackground)
     window.addEventListener('pagehide', forgetOnExit)
     window.addEventListener('pageshow', returnFromHistory)
 })
@@ -716,6 +736,7 @@ watch([() => props.account.id, () => props.account.enabled, authId], ([id, enabl
 onBeforeUnmount(() => {
     clearInterval(timer)
     document.removeEventListener('visibilitychange', forgetCachedOnHide)
+    window.removeEventListener('online', recoverBackground)
     window.removeEventListener('pagehide', forgetOnExit)
     window.removeEventListener('pageshow', returnFromHistory)
     forgetOnExit()

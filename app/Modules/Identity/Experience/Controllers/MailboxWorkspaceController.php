@@ -126,6 +126,7 @@ final class MailboxWorkspaceController
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','support_sync','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
             'signatureEnabled' => true,
+            'readOnlySupport' => $mailbox === SupportTriageAccess::mailbox() && !SupportTriageAccess::allows($request->user()),
             'statusIconsEnabled' => app(MailCenterStatus::class)->enabled($request->user(),$mailbox),
             'initialFolder' => $request->query('view') === 'unread' ? 'unread' : 'inbox',
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
@@ -233,6 +234,7 @@ final class MailboxWorkspaceController
             'limit'=>['required','integer','in:20,50,100,200'],
             'sort'=>['required','in:asc,desc'],
             'unread_only'=>['sometimes','boolean'],
+            'refresh'=>['sometimes','boolean'],
             'status_filter'=>['sometimes','in:replied,forwarded,pending,failed,attachments,star,ticket'],
         ]);
         $actor=$this->actor($request);
@@ -254,7 +256,7 @@ final class MailboxWorkspaceController
             else { if(in_array($data['status_filter'],['replied','forwarded','pending','failed'],true))$this->vitaOutbox->call($actor,$mailbox,'GET'); $ids=$status->filterIds($actor,$mailbox,$data['status_filter']);abort_if(count($ids)>100000,503);$payload['include_ids']=$ids; }
         }
         $hot=app(MailCenterHotCache::class);
-        $cached=$hot->getList($actor,$mailbox,$folder,$payload);
+        $cached=($data['refresh'] ?? false) ? null : $hot->getList($actor,$mailbox,$folder,$payload);
         if($cached!==null)$result=['status'=>200,'data'=>$cached];
         else {$result=$this->call($request,$mailbox,'POST','folders/'.$folder.'/search',$payload);$hot->rememberList($actor,$mailbox,$folder,$payload,$result);}
         return $this->respond($this->readProjection($result,$mailbox,$folder,$actor));
@@ -315,6 +317,7 @@ final class MailboxWorkspaceController
     public function markRead(Request $request, string $mailbox, string $message): JsonResponse
     {
         $actor=$this->actor($request);
+        abort_if($mailbox===SupportTriageAccess::mailbox() && !SupportTriageAccess::allows($actor),403);
         $data=$request->validate(['read'=>'required|boolean']);
         $hot=app(MailCenterHotCache::class);
         $cached=$hot->get($actor,$mailbox,$message);
@@ -342,7 +345,12 @@ final class MailboxWorkspaceController
         $actor=$this->actor($request);$svc=app(MailCenterStatus::class);abort_unless($svc->enabled($actor,$mailbox),403);
         $data=$request->validate(['ids'=>'present|array|max:200','ids.*'=>'required|string|regex:/^[a-f0-9]{32}$/D']);
         $out=$this->vitaOutbox->call($actor,$mailbox,'GET');
-        return $this->respond(['status'=>200,'data'=>['items'=>$svc->project($actor,$mailbox,$data['ids']),'receipt_available'=>$out['status']===200]]);
+        $items=$svc->project($actor,$mailbox,$data['ids']);
+        $read=app(MailCenterReadState::class)->readMap($mailbox,array_keys($items));
+        $inbox=\Illuminate\Support\Facades\DB::table('support_mail_index')->where('direction','inbox')->whereIn('id',array_keys($items))->pluck('id')->all();
+        foreach($items as $id=>&$item) if(in_array($id,$inbox,true)) $item['unread']=!isset($read[$id]);
+        unset($item);
+        return $this->respond(['status'=>200,'data'=>['items'=>$items,'receipt_available'=>$out['status']===200]]);
     }
 
     public function star(Request $request,string $mailbox,string $message):JsonResponse

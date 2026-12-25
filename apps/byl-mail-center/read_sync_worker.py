@@ -70,7 +70,7 @@ def run_read_intents(store, mailbox, actor, guard, exchange, factory=None, allow
             if not isinstance(ack,dict) or ack.get("accepted") is not True:
                 raise RuntimeError("read sync receipt was not accepted")
             count+=1
-            if receipt["status"]=="unknown":break
+            # One unavailable message must not consume the entire bounded batch.
         # Separate exact read-only observations; do not modify provider flags here.
         for item in observed:
             guard()

@@ -23,10 +23,10 @@ const rows = [
     { id: 'fixture-b', subject: 'Synthetic B', from: 'B@example.test', to: 'support@example.test', date_header: '2026-12-21T00:00:00Z', snippet: 'B', files: 0 },
 ]
 const body = (text: string) => ({ data: { text, message_id: 'opaque', attachments: [], linked_orders: [] } })
-const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false, supportSync = false, supportReadOnly = true, statusIconsEnabled=false) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
+const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false, supportSync = false, supportReadOnly = true, statusIconsEnabled=false, readOnlySupport=false) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
     account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: supportReadOnly, support_sync: supportSync,
         send_address: send ? 'vita@beyourlover.com' : undefined },
-    canOrders: true, canLinkTickets, signatureEnabled,statusIconsEnabled,
+    canOrders: true, canLinkTickets, signatureEnabled,statusIconsEnabled,readOnlySupport,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
     OrderQuickView: true,
@@ -773,5 +773,31 @@ describe('Fast Mode V1.0 background quiet refresh', () => {
         tick(); await flushPromises()
         expect(syncReads).toBe(2)
         expect(transport.get.mock.calls.some(([url])=>url.endsWith('/messages/fixture-a'))).toBe(true)
+    })
+    it('retries a failed fresh list on the next check without another sync change and recovers connectivity', async()=>{
+        const intervals=vi.spyOn(window,'setInterval')
+        let completed=1
+        transport.get.mockImplementation(()=>Promise.resolve({data:{state:'idle',completed}}))
+        const w=current=view(false,false,rows,false,true)
+        await flushPromises()
+        const tick=intervals.mock.calls.find(c=>c[1]===180_000)?.[0] as ()=>void
+        completed=2
+        transport.post.mockRejectedValueOnce(new Error('fixture network interruption'))
+        tick();await flushPromises()
+        expect(rowButton(w,'Synthetic A')).toBeTruthy()
+        expect(w.text()).not.toContain('暂时无法获取 Support 同步状态')
+        transport.post.mockResolvedValueOnce({data:{items:[rows[1]],total:1}})
+        tick();await flushPromises()
+        expect(rowButton(w,'Synthetic A')).toBeUndefined()
+        transport.post.mockResolvedValueOnce({data:{items:rows,total:2}})
+        window.dispatchEvent(new Event('online'));await flushPromises()
+        expect(rowButton(w,'Synthetic A')).toBeTruthy()
+        expect(transport.post.mock.calls.filter(([url,p])=>url.endsWith('/folders/inbox/search')&&p.refresh===true)).toHaveLength(3)
+    })
+    it('read-only Support administrator does not mark shared mail upon opening',async()=>{
+        transport.get.mockResolvedValue({data:{text:'Fixture',message_id:'opaque',attachments:[],linked_orders:[],unread:true}})
+        const w=current=view(false,false,rows.map(r=>({...r,unread:true})),false,false,true,false,true)
+        await flushPromises();await rowButton(w,'Synthetic A').trigger('click');await flushPromises()
+        expect(transport.post.mock.calls.some(([url])=>url.endsWith('/read-state'))).toBe(false)
     })
 })

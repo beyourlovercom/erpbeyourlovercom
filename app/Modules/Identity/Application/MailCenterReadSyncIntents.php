@@ -61,7 +61,7 @@ final class MailCenterReadSyncIntents
         return DB::transaction(function () use ($mailbox, $limit) {
             $rows = DB::table(self::TABLE)->where('mailbox', $mailbox)->where(function ($q) {
                 $q->whereIn('status', ['pending', 'unknown'])->orWhere(fn ($q) => $q->where('status', 'leased')->where('lease_until', '<=', now()));
-            })->when(config('byl_mail_center.read_sync.historical_enabled') !== true, fn ($q) => $q->where('historical', false))->orderBy('updated_at')->limit(max(1, min(16, $limit)))->lockForUpdate()->get();
+            })->when(config('byl_mail_center.read_sync.historical_enabled') !== true, fn ($q) => $q->where('historical', false))->orderByRaw("CASE WHEN status = 'pending' THEN 0 ELSE 1 END")->orderBy('updated_at')->orderBy('operation_id')->limit(max(1, min(16, $limit)))->lockForUpdate()->get();
             $out = [];
             foreach ($rows as $r) {
                 if (! $this->allowed($mailbox, (int) $r->actor_id)) {
@@ -113,21 +113,25 @@ final class MailCenterReadSyncIntents
             return [];
         }
         $limit = max(1, min(4, $limit));
+        $cutoff = now()->subHours(48)->timestamp;
         $existing = DB::table(self::TABLE)->where('mailbox', $mailbox)->where('status', 'completed')
-            ->orderBy('verified_at')->limit(max(1, intdiv($limit, 2)))->get(['message', 'generation', 'operation_id']);
-        $out = $existing->map(fn ($x) => ['message' => $x->message, 'generation' => (int) $x->generation, 'operation_id' => $x->operation_id])->all();
+            ->whereExists(fn ($q) => $q->selectRaw('1')->from('support_mail_index')->whereColumn('id', self::TABLE.'.message')->where('direction', 'inbox')->where('received_at', '>=', $cutoff))
+            ->orderBy('verified_at')->orderBy('message')->limit($limit)->get(['message', 'generation', 'operation_id']);
+        $existing = $existing->map(fn ($x) => ['message' => $x->message, 'generation' => (int) $x->generation, 'operation_id' => $x->operation_id])->all();
+        $out = array_slice($existing, 0, intdiv($limit, 2));
+        $reserved = count($out);
         $remaining = $limit - count($out);
         if ($remaining > 0) {
-            $new = DB::table('support_mail_index')->where('direction', 'inbox')->where('received_at', '>=', now()->subDays(2)->timestamp)
+            $new = DB::table('support_mail_index')->where('direction', 'inbox')->where('received_at', '>=', $cutoff)
                 ->whereNotExists(fn ($q) => $q->selectRaw('1')->from(self::TABLE)->where('mailbox', $mailbox)->whereColumn('message', 'support_mail_index.id'))
                 ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('mail_center_read_marks')->where('mailbox', $mailbox)->whereColumn('message', 'support_mail_index.id'))
-                ->orderByDesc('received_at')->limit($remaining)->pluck('id');
+                ->orderByDesc('received_at')->orderBy('id')->limit($remaining)->pluck('id');
             foreach ($new as $id) {
                 $out[] = ['message' => $id, 'generation' => 0, 'operation_id' => null];
             }
         }
 
-        return $out;
+        return array_merge($out, array_slice($existing, $reserved, $limit - count($out)));
     }
 
     public function observe(string $mailbox, string $message, int $generation, ?string $operation, bool $seen, int $epoch, int $uid): bool
@@ -141,6 +145,9 @@ final class MailCenterReadSyncIntents
             $q = DB::table(self::TABLE)->where('mailbox', $mailbox)->where('message', $message);
             $row = $q->lockForUpdate()->first();
             $marks = DB::table('mail_center_read_marks')->where('mailbox', $mailbox)->where('message', $message);
+            if (! DB::table('support_mail_index')->where('id', $message)->where('direction', 'inbox')->where('received_at', '>=', now()->subHours(48)->timestamp)->exists()) {
+                return false;
+            }
             if ($row) {
                 if ($row->status !== 'completed' || (int) $row->generation !== $generation || $row->operation_id !== $operation) {
                     return false;
@@ -152,7 +159,7 @@ final class MailCenterReadSyncIntents
                 }
                 $q->update(['desired' => $seen, 'provider_seen' => $seen, 'verified_at' => now(), 'updated_at' => now()]);
             } else {
-                if ($generation !== 0 || $operation !== null || $marks->exists() || ! DB::table('support_mail_index')->where('id', $message)->where('direction', 'inbox')->exists()) {
+                if ($generation !== 0 || $operation !== null || $marks->exists()) {
                     return false;
                 }
                 DB::table(self::TABLE)->insert(['mailbox' => $mailbox, 'message' => $message, 'operation_id' => (string) Str::uuid(), 'generation' => 0,
