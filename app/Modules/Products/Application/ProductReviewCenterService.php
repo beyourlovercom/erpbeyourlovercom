@@ -91,7 +91,11 @@ final class ProductReviewCenterService {
         $mapping=$this->mapping((int)$data['product_id']);
         [$reference,$system,$account,$canonical]=$this->sourceIdentity($data,$mapping->connection_key);
         $timezone=(string)($data['review_timezone']??'UTC');
-        try{$date=Carbon::parse($data['reviewed_at'],$timezone)->utc();}catch(\Throwable){throw ValidationException::withMessages(['reviewed_at'=>'原评价时间或时区无效']);}
+        $rawDate=$data['reviewed_at']??null;
+        if(!is_string($rawDate)||!preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?$/D',$rawDate))throw ValidationException::withMessages(['reviewed_at'=>'必须提供原评价的明确日期，不使用当前时间']);
+        $parsed=date_parse($rawDate);
+        if($parsed['error_count']||$parsed['warning_count']||!checkdate($parsed['month'],$parsed['day'],$parsed['year']))throw ValidationException::withMessages(['reviewed_at'=>'原评价日期无效']);
+        try{new \DateTimeZone($timezone);$date=Carbon::parse($rawDate,$timezone)->utc();}catch(\Throwable){throw ValidationException::withMessages(['reviewed_at'=>'原评价时间或时区无效']);}
         if($date->isFuture())throw ValidationException::withMessages(['reviewed_at'=>'原评价时间不能晚于当前时间']);
         $key=$canonical??hash('sha256','manual-provisional|'.$mapping->connection_key.'|'.$mapping->reference.'|'.$reference);
         $hashData=[$data['original_content'],(int)$data['rating'],$date->toIso8601String(),$this->alias($data['reviewer_name']??''),$this->digest($data['reviewer_email']??null),$data['original_title']??null,$data['source_product_url']??null,$data['source_picture_urls']??[]];
@@ -125,7 +129,7 @@ final class ProductReviewCenterService {
             $r=ProductReviewRecord::query()->lockForUpdate()->findOrFail($record->id);
             if(ProductReviewOperations::active((int)$r->id))throw ValidationException::withMessages(['decision'=>'存在未确认官网操作，先核对回执']);
             if ($r->deletion_status!=='active'||$r->audit_status==='conflict') throw ValidationException::withMessages(['decision'=>'网站原文已变更，先核对冲突']);
-            if ($decision==='verified_source' && (str_starts_with($r->source_reference,'legacy-csv:')||$r->rating<1||$r->rating>5||!$r->reviewed_at||trim(strip_tags($r->original_content))==='')) throw ValidationException::withMessages(['decision'=>'有效星级、时间和原文必须完整']);
+            if ($decision==='verified_source' && (str_starts_with($r->source_reference,'legacy-csv:')||$r->rating<1||$r->rating>5||!$r->reviewed_at||$r->reviewed_at->isFuture()||$r->original_hash!==$r->observed_hash||mb_strlen(trim($note))<10||trim(strip_tags($r->original_content))==='')) throw ValidationException::withMessages(['decision'=>'有效星级、时间和原文必须完整']);
             if ($orderId!==null && ($decision!=='verified_source' || !$actor->can('orders.view') || !$this->orderMatches($r,$orderId))) throw ValidationException::withMessages(['order_id'=>'未获得同一来源、同一买家、同一商品的实际已付款订单证据']);
             $before=$r->audit_status;
             $r->update(['audit_status'=>$decision,'audit_note'=>$note,'audited_by'=>$actor->id,'audited_at'=>now(),'verified_order_id'=>$orderId]);
@@ -182,7 +186,14 @@ final class ProductReviewCenterService {
                 if($r->deletion_status!=='active')throw ValidationException::withMessages(['delete'=>'上次同步待核，禁止重复删除']);
                 $mapping=$this->mapping((int)$r->product_id);
                 if($mapping->connection_key!==$r->connection_key||(int)$mapping->reference!==(int)$r->remote_product_id||$r->original_hash!==$r->observed_hash)throw ValidationException::withMessages(['delete'=>'网站评价或商品身份存在冲突，先核对']);
-                return ['product_id'=>(int)$r->remote_product_id,'content_sha256'=>hash('sha256',$r->original_content),'reason'=>$reason,'evidence_sha256'=>hash('sha256',$note)];
+                $prior=match($r->remote_status){'approved'=>'approved','pending','hold'=>'pending',default=>null};
+                if(!$prior||!$r->reviewed_at||!$r->rating)throw ValidationException::withMessages(['delete'=>'缺少原始审核状态、评分或日期，先只读核对']);
+                $cycles=\App\Modules\Products\Infrastructure\Models\ProductReviewOperation::query()->where('product_review_record_id',$r->id)->where('status','completed')->whereIn('kind',['trash','restore'])->get();
+                $restores=$cycles->where('kind','restore');$used=$cycles->where('kind','trash')->pluck('facts.prior_restore_operation_id')->filter()->all();
+                $tips=$restores->reject(fn($op)=>in_array($op->id,$used,true))->values();
+                if($restores->isNotEmpty()&&$tips->count()!==1)throw ValidationException::withMessages(['delete'=>'回收恢复生命周期冲突，先核对']);
+                $last=$tips->first();
+                return ['product_id'=>(int)$r->remote_product_id,'content_sha256'=>hash('sha256',$r->original_content),'reason'=>$reason,'evidence_sha256'=>hash('sha256',$note),'rating'=>(int)$r->rating,'reviewed_at'=>$r->reviewed_at->toIso8601String(),'expected_previous_status'=>$prior,'prior_restore_operation_id'=>$last?->id];
             },null,['reason'=>$reason,'note'=>$note]);
             return $intent!==null&&$ops->perform($intent);
         }
@@ -197,6 +208,33 @@ final class ProductReviewCenterService {
             $this->audit($r,$actor,'review_trashed',['reason'=>$reason,'note'=>$note,'remote_review_id'=>null]);
             return true;
         });
+    }
+    public function restoreReview(ProductReviewRecord $record,string $note,User $actor):bool {
+        if(!$actor->can('sync.operate')||!($actor->can('marketing.operate')||$actor->can('products.operate')))abort(403);
+        if(!config('services.woocommerce.review_delete_enabled',false))throw ValidationException::withMessages(['restore'=>'官网回收及恢复开关尚未授权启用']);
+        if(mb_strlen(trim($note))<10)throw ValidationException::withMessages(['restore'=>'请记录恢复依据']);
+        $ops=app(ProductReviewOperations::class);
+        $record=$record->fresh();
+        if($record->deletion_status==='active'&&!ProductReviewOperations::active((int)$record->id)){
+            // A second click after success is harmless; never restore a different generation.
+            return \App\Modules\Products\Infrastructure\Models\ProductReviewOperation::query()->where('product_review_record_id',$record->id)->where('status','completed')->where('kind','restore')->exists();
+        }
+        $intent=$ops->begin((int)$record->id,'restore',$actor,function(ProductReviewRecord $r)use($note){
+            $mapping=$this->mapping((int)$r->product_id);
+            if($r->deletion_status!=='deleted'||$r->remote_status!=='trash'||!$r->remote_review_id||!$r->reviewed_at||$r->audit_status==='conflict'||$r->original_hash!==$r->observed_hash
+                ||$mapping->connection_key!==$r->connection_key||(int)$mapping->reference!==(int)$r->remote_product_id)throw ValidationException::withMessages(['restore'=>'仅能恢复身份一致、未冲突的官网回收记录']);
+            $query=\App\Modules\Products\Infrastructure\Models\ProductReviewOperation::query()->where('product_review_record_id',$r->id)->where('status','completed');
+            $used=(clone $query)->where('kind','restore')->get()->pluck('facts.trash_operation_id')->filter()->all();
+            $trash=(clone $query)->where('kind','trash')->get()->filter(fn($op)=>array_key_exists('expected_previous_status',$op->facts)&&!in_array($op->id,$used,true))->values();
+            if($trash->count()!==1)throw ValidationException::withMessages(['restore'=>'不存在唯一当前回收操作及原审核状态凭据']);
+            $trash=$trash->first();$facts=$trash->facts;$receipt=$trash->receipt;
+            $status=$facts['expected_previous_status'];
+            if(!in_array($status,['approved','pending'],true)||($receipt['expected_previous_status']??null)!==$status||($receipt['status']??null)!=='trash'||(int)($receipt['id']??0)!==(int)$r->remote_review_id
+                ||($facts['content_sha256']??null)!==hash('sha256',$r->original_content)||($facts['rating']??null)!==(int)$r->rating||($facts['reviewed_at']??null)!==$r->reviewed_at->toIso8601String()
+                ||($facts['product_id']??null)!==(int)$r->remote_product_id||($facts['source_key']??null)!==$r->source_key)throw ValidationException::withMessages(['restore'=>'回收凭据不完整或原评价已变化，须人工复核']);
+            return ['product_id'=>(int)$r->remote_product_id,'content_sha256'=>hash('sha256',$r->original_content),'rating'=>(int)$r->rating,'reviewed_at'=>$r->reviewed_at->toIso8601String(),'reason'=>'restore_'.$status,'evidence_sha256'=>hash('sha256',$note),'expected_previous_status'=>$status,'trash_operation_id'=>$trash->id];
+        },null,['note'=>$note]);
+        return $intent!==null&&$ops->perform($intent);
     }
     private function orderMatches(ProductReviewRecord $record,int $orderId): bool {
         if (!$record->reviewer_email_digest||!$record->reviewed_at) return false;

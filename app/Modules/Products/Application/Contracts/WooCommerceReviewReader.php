@@ -7,4 +7,5 @@ interface WooCommerceReviewReader {
     public function publishSourceReview(array $payload):array;
     public function reviewOperationReceipt(string $operationId): array;
     public function trashReview(int $remoteReviewId,array $payload):array;
+    public function restoreReview(int $remoteReviewId,array $payload):array;
 }

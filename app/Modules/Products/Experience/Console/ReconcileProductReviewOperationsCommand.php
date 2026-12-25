@@ -8,7 +8,10 @@ final class ReconcileProductReviewOperationsCommand extends Command {
     public function handle(ProductReviewOperations $operations):int {
         $n=0;
         if(config('services.woocommerce.review_evidence_write',false))$n+=$operations->reconcilePending(50,'evidence');
-        if(config('services.woocommerce.review_delete_enabled',false))$n+=$operations->reconcilePending(50,'trash');
+        if(config('services.woocommerce.review_delete_enabled',false)){
+            $n+=$operations->reconcilePending(50,'trash');
+            $n+=$operations->reconcilePending(50,'restore');
+        }
         $this->info('Reconciled '.$n.' verified review operation receipts.');
         return self::SUCCESS;
     }

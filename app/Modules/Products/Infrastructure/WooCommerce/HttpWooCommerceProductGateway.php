@@ -159,6 +159,14 @@ final class HttpWooCommerceProductGateway implements WooCommerceProductGateway, 
         if(!is_array($data)||(int)($data['id']??0)!==$remoteReviewId||($data['product_id']??null)!==$payload['product_id']||($data['content_sha256']??null)!==$payload['content_sha256']||($data['status']??null)!=='trash')throw new RuntimeException('Review deletion readback unverified.');
         return $data;
     }
+    public function restoreReview(int $remoteReviewId,array $payload): array
+    {
+        $this->assertConfigured();
+        if(!config('services.woocommerce.review_delete_enabled',false)||$remoteReviewId<1)throw new RuntimeException('Review restoration disabled.');
+        $data=$this->client()->post($this->baseUrl().'/wp-json/wc/v3/byl-review-restore/'.$remoteReviewId,$payload)->throw()->json();
+        if(!is_array($data)||(int)($data['id']??0)!==$remoteReviewId||($data['status']??null)!==$payload['expected_previous_status'])throw new RuntimeException('Review restoration readback unverified.');
+        return $data;
+    }
     private function client(): PendingRequest
     {
         return Http::acceptJson()->withHeaders(['User-Agent' => 'Mozilla/5.0 (compatible; BYL-ERP-WooCommerce-Inbound/1.0; +https://www.beyourlover.com/)'])->withBasicAuth((string) config('services.woocommerce.consumer_key'), (string) config('services.woocommerce.consumer_secret'))->timeout(max(1, (int) config('services.woocommerce.timeout', 15)));

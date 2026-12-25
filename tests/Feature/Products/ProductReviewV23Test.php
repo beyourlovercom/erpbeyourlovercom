@@ -32,7 +32,7 @@ final class ProductReviewV23Test extends TestCase {
  }
  public function test_trash_exact_identity_disabled_then_verified_never_hard_delete():void{
   $p=$this->product('rosey',25447);$u=$this->user();
-  Http::fake(['https://shop.test/wp-json/wc/v3/products/reviews*'=>Http::response([['id'=>101,'product_id'=>25447,'review'=>'Original','rating'=>1,'reviewer'=>'Alice','reviewer_email'=>'a@example.test','date_created_gmt'=>'2025-01-02T10:30:00','status'=>'approved']]),'https://shop.test/wp-json/wc/v3/byl-review-trash/101'=>fn($r)=>Http::response(array_merge(array_intersect_key($r->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key'])),['id'=>101,'product_id'=>$r['product_id'],'content_sha256'=>$r['content_sha256'],'status'=>'trash']))]);
+  Http::fake(['https://shop.test/wp-json/wc/v3/products/reviews*'=>Http::response([['id'=>101,'product_id'=>25447,'review'=>'Original','rating'=>1,'reviewer'=>'Alice','reviewer_email'=>'a@example.test','date_created_gmt'=>'2025-01-02T10:30:00','status'=>'approved']]),'https://shop.test/wp-json/wc/v3/byl-review-trash/101'=>fn($r)=>Http::response(array_merge(array_intersect_key($r->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key','expected_previous_status','prior_restore_operation_id','rating','reviewed_at','evidence_sha256'])),['id'=>101,'product_id'=>$r['product_id'],'content_sha256'=>$r['content_sha256'],'status'=>'trash']))]);
   $this->actingAs($u)->post('/marketing/reviews/pull',['product_id'=>$p->id,'page'=>1])->assertSessionHasNoErrors();$r=ProductReviewRecord::firstOrFail();
   $this->post('/marketing/reviews/'.$r->id.'/trash',['reason'=>'duplicate','note'=>'Verified duplicate copy evidence','confirmed'=>true])->assertSessionHasErrors('delete');Http::assertSentCount(1);
   config(['services.woocommerce.review_delete_enabled'=>true]);
@@ -69,7 +69,7 @@ final class ProductReviewV23Test extends TestCase {
   Http::fake(function($request)use(&$receipt){
    if(str_contains($request->url(),'products/reviews'))return Http::response([['id'=>105,'product_id'=>25505,'review'=>'Original','rating'=>1,'reviewer'=>'A','date_created_gmt'=>'2025-01-02T10:30:00','status'=>'approved']]);
    if($request->method()==='POST'){
-    $receipt=array_intersect_key($request->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key','product_id','content_sha256']))+['id'=>105,'status'=>'trash'];
+    $receipt=array_intersect_key($request->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key','product_id','content_sha256','expected_previous_status','prior_restore_operation_id','rating','reviewed_at','evidence_sha256']))+['id'=>105,'status'=>'trash'];
     return Http::response([],503);
    }
    return Http::response($receipt);
@@ -83,5 +83,76 @@ final class ProductReviewV23Test extends TestCase {
   $this->post('/marketing/reviews/'.$r->id.'/trash',$params)->assertSessionHasNoErrors();
   $this->assertSame('deleted',$r->fresh()->deletion_status);$this->assertSame('Original',$r->fresh()->original_content);
   $this->assertSame(1,collect(Http::recorded())->filter(fn($pair)=>$pair[0]->method()==='POST')->count());Http::assertSentCount(3);
+ }
+ public function test_restore_exact_receipt_lost_response_and_repeat_cycles():void{
+  $p=$this->product('restore-test',25506);$u=$this->user();$receipt=null;$lost=true;
+  Http::fake(function($req)use(&$receipt,&$lost){
+   if(str_contains($req->url(),'products/reviews'))return Http::response([['id'=>106,'product_id'=>25506,'review'=>'Original one star','rating'=>1,'reviewer'=>'A','date_created_gmt'=>'2025-01-02T10:30:00','status'=>'approved']]);
+   if($req->method()==='POST'){
+    $receipt=array_intersect_key($req->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key','product_id','content_sha256','expected_previous_status','prior_restore_operation_id','trash_operation_id','rating','reviewed_at','evidence_sha256']))+['id'=>106,'status'=>str_contains($req->url(),'restore')?$req['expected_previous_status']:'trash'];
+    if(str_contains($req->url(),'restore')&&$lost){$lost=false;return Http::response([],503);}
+    return Http::response($receipt);
+   }
+   return Http::response($receipt);
+  });
+  $this->actingAs($u)->post('/marketing/reviews/pull',['product_id'=>$p->id,'page'=>1])->assertSessionHasNoErrors();
+  $r=ProductReviewRecord::firstOrFail();$trash=['reason'=>'duplicate','note'=>'Original duplicate evidence checked','confirmed'=>true];$restore=['note'=>'Reviewed original evidence preserve original','confirmed'=>true];
+  $this->post('/marketing/reviews/'.$r->id.'/restore',$restore)->assertSessionHasErrors('restore');Http::assertSentCount(1);
+  config(['services.woocommerce.review_delete_enabled'=>true]);
+  $this->post('/marketing/reviews/'.$r->id.'/trash',$trash)->assertSessionHasNoErrors();
+  $this->assertSame('deleted',$r->fresh()->deletion_status);$op=\App\Modules\Products\Infrastructure\Models\ProductReviewOperation::where('kind','trash')->firstOrFail();
+  $this->post('/marketing/reviews/'.$r->id.'/restore',$restore)->assertSessionHasErrors('restore');
+  $this->assertSame('unknown',$r->fresh()->deletion_status);$this->assertSame('trash',$r->fresh()->remote_status);
+  $this->post('/marketing/reviews/'.$r->id.'/trash',$trash)->assertSessionHasErrors('operation');
+  $this->post('/marketing/reviews/'.$r->id.'/restore',$restore)->assertSessionHasNoErrors();
+  $this->assertSame('active',$r->fresh()->deletion_status);$this->assertSame('approved',$r->fresh()->remote_status);$this->assertSame(106,(int)$r->fresh()->remote_review_id);$this->assertSame('Original one star',$r->fresh()->original_content);$this->assertSame(1,$r->fresh()->rating);$this->assertNull($r->fresh()->deleted_at);
+  $this->post('/marketing/reviews/'.$r->id.'/restore',$restore)->assertSessionHasNoErrors();Http::assertSentCount(4);
+  Http::assertSent(fn($req)=>$req->method()==='POST'&&str_contains($req->url(),'restore')&&$req['trash_operation_id']===$op->id&&$req['expected_previous_status']==='approved');
+  $this->post('/marketing/reviews/'.$r->id.'/trash',$trash)->assertSessionHasNoErrors();
+  $this->post('/marketing/reviews/'.$r->id.'/restore',$restore)->assertSessionHasNoErrors();
+  $this->assertSame('active',$r->fresh()->deletion_status);$this->assertDatabaseCount('product_review_operations',4);$this->assertDatabaseCount('product_review_records',1);
+  Http::assertSentCount(6);
+ }
+ public function test_pending_restore_never_approves_and_legacy_trash_never_guesses():void{
+  $p=$this->product('restore-pending',25507);$u=$this->user();$receipt=null;$correct=false;
+  Http::fake(function($req)use(&$receipt,&$correct){
+   if(str_contains($req->url(),'products/reviews'))return Http::response([['id'=>107,'product_id'=>25507,'review'=>'Original pending','rating'=>2,'reviewer'=>'A','date_created_gmt'=>'2025-01-02T10:30:00','status'=>'hold']]);
+   if($req->method()==='POST'){
+    $receipt=array_intersect_key($req->data(),array_flip(['operation_id','operation_kind','review_version','request_sha256','source_key','canonical_source_key','product_id','content_sha256','expected_previous_status','prior_restore_operation_id','trash_operation_id','rating','reviewed_at','evidence_sha256']))+['id'=>107,'status'=>str_contains($req->url(),'restore')?'pending':'trash'];
+    if(str_contains($req->url(),'restore'))return Http::response(array_replace($receipt,['status'=>'approved']));
+    return Http::response($receipt);
+   }
+   return Http::response($correct?$receipt:array_replace($receipt,['status'=>'approved']));
+  });
+  $this->actingAs($u)->post('/marketing/reviews/pull',['product_id'=>$p->id,'page'=>1])->assertSessionHasNoErrors();
+  $r=ProductReviewRecord::firstOrFail();config(['services.woocommerce.review_delete_enabled'=>true]);
+  $trash=['reason'=>'duplicate','note'=>'Original duplicate evidence checked','confirmed'=>true];$restore=['note'=>'Reviewed original evidence preserve original','confirmed'=>true];
+  // A historical unproven archive is never guessed back into publication.
+  $r->update(['deletion_status'=>'deleted','remote_status'=>'trash','deleted_at'=>now()]);
+  $this->post('/marketing/reviews/'.$r->id.'/restore',$restore)->assertSessionHasErrors('restore');Http::assertSentCount(1);
+  $r->update(['deletion_status'=>'active','remote_status'=>'hold','deleted_at'=>null]);
+  $this->post('/marketing/reviews/'.$r->id.'/trash',$trash)->assertSessionHasNoErrors();
+  $this->post('/marketing/reviews/'.$r->id.'/restore',$restore)->assertSessionHasErrors('restore');
+  $this->assertSame('unknown',$r->fresh()->deletion_status);$this->assertSame('trash',$r->fresh()->remote_status);
+  $this->post('/marketing/reviews/'.$r->id.'/restore',$restore)->assertSessionHasErrors('restore');
+  $correct=true;$op=\App\Modules\Products\Infrastructure\Models\ProductReviewOperation::where('kind','restore')->firstOrFail();$op->forceFill(['updated_at'=>now()->subMinutes(6)])->save();
+  $ops=app(\App\Modules\Products\Application\ProductReviewOperations::class);
+  $this->assertSame(1,$ops->reconcilePending(50,'restore'));
+  $this->assertSame('active',$r->fresh()->deletion_status);$this->assertSame('pending',$r->fresh()->remote_status);$this->assertSame(2,$r->fresh()->rating);$this->assertSame('Original pending',$r->fresh()->original_content);
+  $this->assertSame(2,collect(Http::recorded())->filter(fn($pair)=>$pair[0]->method()==='POST')->count());
+  Http::assertSentCount(5);$this->assertDatabaseCount('product_review_records',1);
+ }
+ public function test_source_draft_requires_explicit_original_date_and_conflict_blocks_audit():void{
+  $p=$this->product('source-date',25508);$u=$this->user();Http::fake();
+  $data=['product_id'=>$p->id,'source_system'=>'source-platform','source_account'=>'account-A','source_reference'=>'source-88','reviewer_name'=>'Alice','original_content'=>'Original source text','rating'=>1,'reviewed_at'=>'now','review_timezone'=>'UTC','republish_consent'=>true];
+  $center=app(\App\Modules\Products\Application\ProductReviewCenterService::class);
+  try{$center->draft($data,$u);$this->fail('Relative date accepted');}catch(\Illuminate\Validation\ValidationException $e){$this->assertArrayHasKey('reviewed_at',$e->errors());}
+  $this->assertDatabaseCount('product_review_records',0);
+  $data['reviewed_at']='2025-02-30';
+  try{$center->draft($data,$u);$this->fail('Invalid date normalized');}catch(\Illuminate\Validation\ValidationException $e){$this->assertArrayHasKey('reviewed_at',$e->errors());}
+  $data['reviewed_at']='2025-02-28';
+  $r=$center->draft($data,$u);$r->update(['observed_hash'=>str_repeat('b',64)]);
+  $this->actingAs($u)->post('/marketing/reviews/'.$r->id.'/review',['decision'=>'verified_source','note'=>'Original source verified evidence'])->assertSessionHasErrors('decision');
+  $this->assertSame('pending',$r->fresh()->audit_status);$this->assertSame('Original source text',$r->fresh()->original_content);Http::assertNothingSent();
  }
 }

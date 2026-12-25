@@ -57,6 +57,7 @@ Route::middleware(['web','auth','can:products.operate'])->prefix('products/revie
         Route::get('/template', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'template'])->name('products.review-center.template');
         Route::post('/import-drafts', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'importDrafts'])->name('products.review-center.import-drafts');
     Route::post('/{record}/trash', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'destroy'])->whereNumber('record')->name('products.review-center.trash');
+    Route::post('/{record}/restore', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'restore'])->whereNumber('record')->middleware('can:sync.operate')->name('products.review-center.restore');
         Route::post('/{record}/sync-evidence', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'syncEvidence'])->whereNumber('record')->middleware('can:sync.operate')->name('products.review-center.sync-evidence');
     Route::post('/{record}/review', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'review'])->whereNumber('record')->name('products.review-center.review');
 });

@@ -13,7 +13,7 @@ use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 /**
- * A durable, non-PII intent receipt shared by publish/evidence/trash.
+ * A durable, non-PII intent receipt shared by publish/evidence/trash/restore.
  * Remote mutations happen ONLY after the initiating transaction commits.
  * An unknown or interrupted intent is queried, never re-sent.
  */
@@ -39,7 +39,7 @@ final class ProductReviewOperations {
     }
     /** @return array{operation:ProductReviewOperation,payload:?array}|null */
     public function begin(int $reviewId,string $kind,User $actor,callable $prepare,?int $jobId=null,array $auditFacts=[]):?array {
-        if(!in_array($kind,['publish','evidence','trash'],true))throw new RuntimeException('Invalid operation');
+        if(!in_array($kind,['publish','evidence','trash','restore'],true))throw new RuntimeException('Invalid operation');
         return DB::transaction(function()use($reviewId,$kind,$actor,$prepare,$jobId,$auditFacts){
             $review=ProductReviewRecord::query()->lockForUpdate()->findOrFail($reviewId);
             $job=$jobId?ProductReviewPublication::query()->lockForUpdate()->findOrFail($jobId):null;
@@ -69,7 +69,7 @@ final class ProductReviewOperations {
             $payload['operation_id']=$id;
             $hash=hash('sha256',json_encode($payload,JSON_THROW_ON_ERROR));
             $payload['request_sha256']=$hash;
-            $facts=array_intersect_key($payload,array_flip(['product_id','source_key','canonical_source_key','content_sha256','source_sha256','order_id','reason','evidence_sha256']));
+            $facts=array_intersect_key($payload,array_flip(['product_id','source_key','canonical_source_key','content_sha256','source_sha256','order_id','reason','evidence_sha256','expected_previous_status','trash_operation_id','prior_restore_operation_id','rating','reviewed_at']));
             $facts['remote_review_id']=$review->remote_review_id?(int)$review->remote_review_id:null;
             $op=ProductReviewOperation::create(['id'=>$id,'product_review_record_id'=>$reviewId,'publication_id'=>$jobId,'actor_id'=>$actor->id,'kind'=>$kind,'status'=>'inflight','review_version'=>$version,'request_sha256'=>$hash,'semantic_sha256'=>$semantic,'facts'=>$facts]);
             if($job)$job->update(['status'=>'processing']);
@@ -86,6 +86,7 @@ final class ProductReviewOperations {
                 'publish'=>$this->gateway->publishSourceReview($payload),
                 'evidence'=>$this->gateway->syncReviewEvidence((int)$op->facts['remote_review_id'],$payload),
                 'trash'=>$this->gateway->trashReview((int)$op->facts['remote_review_id'],$payload),
+                'restore'=>$this->gateway->restoreReview((int)$op->facts['remote_review_id'],$payload),
             };
             if(isset($intent['expected_remote_id'])&&(int)($response['id']??0)!==(int)$intent['expected_remote_id'])throw new RuntimeException('Pulled remote ID differs from receipt');
             return $this->complete($op,$response);
@@ -94,11 +95,13 @@ final class ProductReviewOperations {
     private function complete(ProductReviewOperation $op,array $response):bool {
         foreach(['operation_id'=>$op->id,'operation_kind'=>$op->kind,'review_version'=>$op->review_version,'request_sha256'=>$op->request_sha256] as $k=>$val)
             if(($response[$k]??null)!==$val)throw new RuntimeException('Operation receipt identity mismatch');
-        foreach(array_intersect_key($op->facts,array_flip(['product_id','source_key','canonical_source_key','content_sha256','source_sha256','order_id'])) as $k=>$val)
+        $proofKeys=['product_id','source_key','canonical_source_key','content_sha256','source_sha256','order_id'];
+        if(array_key_exists('expected_previous_status',$op->facts))$proofKeys=array_merge($proofKeys,['expected_previous_status','trash_operation_id','prior_restore_operation_id','rating','reviewed_at','evidence_sha256']);
+        foreach(array_intersect_key($op->facts,array_flip($proofKeys)) as $k=>$val)
             if(($response[$k]??null)!==$val)throw new RuntimeException('Operation receipt proof mismatch');
         $remote=(int)($response['id']??0);
         if($remote<1||($op->facts['remote_review_id']!==null&&$remote!==(int)$op->facts['remote_review_id']))throw new RuntimeException('Remote id mismatch');
-        if(($op->kind==='publish'&&($response['status']??null)!=='approved')||($op->kind==='trash'&&($response['status']??null)!=='trash')||($op->kind==='evidence'&&($response['evidence_verified']??false)!==true))throw new RuntimeException('Remote result not verified');
+        if(($op->kind==='publish'&&($response['status']??null)!=='approved')||($op->kind==='trash'&&($response['status']??null)!=='trash')||($op->kind==='restore'&&($response['status']??null)!==($op->facts['expected_previous_status']??null))||($op->kind==='evidence'&&($response['evidence_verified']??false)!==true))throw new RuntimeException('Remote result not verified');
         $published=null;
         if($op->kind==='publish'&&isset($response['published_at'])){
             if(!is_string($response['published_at'])||!preg_match('/T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$/D',$response['published_at']))throw new RuntimeException('Publication timestamp missing timezone');
@@ -111,13 +114,18 @@ final class ProductReviewOperations {
             if($locked->status==='completed')return true;
             if($locked->status==='conflict')return false;
             $priorDeletion=$locked->kind==='trash'&&$review->deletion_status==='unknown'&&$review->deletion_reason===($locked->facts['reason']??null)?'active':null;
-            $receipt=['id'=>$remote,'status'=>$response['status']??null,'actual_published_at'=>$published?->toIso8601String(),'operation_id'=>$locked->id,'request_sha256'=>$locked->request_sha256];
-            if(!hash_equals($locked->review_version,$this->version($review,$priorDeletion))||
+            if($locked->kind==='restore'&&$review->deletion_status==='unknown'&&$review->remote_status==='trash')$priorDeletion='deleted';
+            $receipt=['id'=>$remote,'status'=>$response['status']??null,'actual_published_at'=>$published?->toIso8601String(),'operation_id'=>$locked->id,'request_sha256'=>$locked->request_sha256]+array_intersect_key($response,array_flip(['expected_previous_status','trash_operation_id','prior_restore_operation_id','rating','reviewed_at','evidence_sha256']));
+            $factConflict=(isset($locked->facts['content_sha256'])&&!hash_equals($locked->facts['content_sha256'],hash('sha256',$review->original_content)))
+                ||(isset($locked->facts['rating'])&&(int)$review->rating!==$locked->facts['rating'])
+                ||(isset($locked->facts['reviewed_at'])&&$review->reviewed_at?->toIso8601String()!==$locked->facts['reviewed_at']);
+            if($factConflict||!hash_equals($locked->review_version,$this->version($review,$priorDeletion))||
                 ($review->remote_review_id&&(int)$review->remote_review_id!==$remote)||
                 ProductReviewRecord::query()->where('connection_key',$review->connection_key)->where('remote_review_id',$remote)->where('id','!=',$review->id)->exists()){
                 $locked->update(['status'=>'conflict','receipt'=>$receipt]);
                 if($locked->publication_id)ProductReviewPublication::query()->whereKey($locked->publication_id)->update(['status'=>'unknown','error_code'=>'OPERATION_CONFLICT']);
                 if($locked->kind==='trash'&&$review->deletion_status==='active')$review->update(['deletion_status'=>'unknown','deletion_reason'=>$locked->facts['reason']]);
+                if($locked->kind==='restore'&&$review->deletion_status==='deleted')$review->update(['deletion_status'=>'unknown']);
                 $this->audit($locked,'operation_conflict');return false;
             }
             if($locked->kind==='publish'){
@@ -125,6 +133,8 @@ final class ProductReviewOperations {
                 ProductReviewPublication::query()->whereKey($locked->publication_id)->update(['status'=>'completed','remote_review_id'=>$remote,'completed_at'=>now(),'error_code'=>null]);
             }elseif($locked->kind==='evidence'){
                 $review->update(['evidence_synced_at'=>now()]);
+            }elseif($locked->kind==='restore'){
+                $review->update(['deletion_status'=>'active','deleted_at'=>null,'deletion_reason'=>null,'remote_status'=>$response['status']]);
             }else{
                 ProductReviewPublication::query()->where('product_review_record_id',$review->id)->where('status','planned')->update(['status'=>'cancelled','error_code'=>'REVIEW_DELETED']);
                 $review->update(['deletion_status'=>'deleted','deleted_at'=>now(),'deletion_reason'=>$locked->facts['reason'],'remote_status'=>'trash']);
@@ -143,6 +153,7 @@ final class ProductReviewOperations {
             $locked->update(['status'=>'unknown']);$locked->touch();
             if($locked->publication_id)ProductReviewPublication::query()->whereKey($locked->publication_id)->update(['status'=>'unknown','error_code'=>'RECONCILE_BEFORE_RETRY']);
             if($locked->kind==='trash'&&$r->deletion_status==='active')$r->update(['deletion_status'=>'unknown','deletion_reason'=>$locked->facts['reason']]);
+            if($locked->kind==='restore'&&$r->deletion_status==='deleted')$r->update(['deletion_status'=>'unknown']);
             if($first)$this->audit($locked,'operation_unknown');
         });
     }
