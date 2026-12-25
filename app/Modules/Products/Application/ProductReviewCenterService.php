@@ -177,7 +177,10 @@ final class ProductReviewCenterService {
         if(!($actor->can('marketing.operate')||$actor->can('products.operate')))abort(403);
         if(!in_array($reason,['duplicate','spam','privacy_request','wrong_product','source_invalid','policy_violation'],true)||mb_strlen(trim($note))<10)throw ValidationException::withMessages(['reason'=>'请记录真实删除依据，不按评分删除正常评价']);
         $record=$record->fresh();
-        if($record->deletion_status==='deleted')return true;
+        if($record->deletion_status==='deleted'){
+            if(ProductReviewOperations::active((int)$record->id))throw ValidationException::withMessages(['operation'=>'存在未确认官网操作，先核对回执']);
+            return true;
+        }
         if($record->remote_review_id){
             if(!$actor->can('sync.operate'))abort(403);
             if(!config('services.woocommerce.review_delete_enabled',false))throw ValidationException::withMessages(['delete'=>'官网删除开关尚未授权启用']);
@@ -217,7 +220,9 @@ final class ProductReviewCenterService {
         $record=$record->fresh();
         if($record->deletion_status==='active'&&!ProductReviewOperations::active((int)$record->id)){
             // A second click after success is harmless; never restore a different generation.
-            return \App\Modules\Products\Infrastructure\Models\ProductReviewOperation::query()->where('product_review_record_id',$record->id)->where('status','completed')->where('kind','restore')->exists();
+            $prior=\App\Modules\Products\Infrastructure\Models\ProductReviewOperation::query()->where('product_review_record_id',$record->id)->where('status','completed')->where('kind','restore')->get();
+            if($prior->contains(fn($op)=>($op->receipt['status']??null)===$record->remote_status&&(int)($op->receipt['id']??0)===(int)$record->remote_review_id))return true;
+            throw ValidationException::withMessages(['restore'=>'当前评价未在已确认的官网回收站中']);
         }
         $intent=$ops->begin((int)$record->id,'restore',$actor,function(ProductReviewRecord $r)use($note){
             $mapping=$this->mapping((int)$r->product_id);
