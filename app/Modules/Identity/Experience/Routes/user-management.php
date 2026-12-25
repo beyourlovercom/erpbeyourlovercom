@@ -15,6 +15,27 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/_erp2/identity', OriginalErpIdentityController::class)
         ->name('erp2.original.identity');
 
+    // Restore the existing production-only Greta sender overlay without altering its ACL.
+    if (class_exists(\App\Modules\Identity\Experience\Controllers\GretaAliasController::class)) {
+        Route::prefix('/exmail/greta')->controller(\App\Modules\Identity\Experience\Controllers\GretaAliasController::class)
+            ->middleware('throttle:60,1,greta-alias')->group(function (): void {
+                Route::get('/', 'page')->name('mail.greta.alias');
+                Route::get('/inbox/{before?}', 'inbox')->where('before','[a-f0-9]{32}');
+                Route::get('/messages/{message}', 'detail')->where('message','[a-f0-9]{32}');
+                Route::get('/messages/{message}/attachments/{part}', 'attachment')->where(['message'=>'[a-f0-9]{32}','part'=>'[0-9]{1,6}']);
+                Route::get('/sent/{job?}', 'sent')->where('job','[a-f0-9]{32}');
+                Route::get('/send-status/{job}', 'composeStatus')->where('job','[a-f0-9]{32}');
+                Route::post('/send', 'compose')->middleware('throttle:10,1,greta-send');
+            });
+    }
+    // Read-only delegation: never routes to the owner actor or mutation endpoints.
+    Route::prefix('/exmail/greta/andy-read')->controller(\App\Modules\Identity\Experience\Controllers\GretaAndyReadController::class)
+        ->middleware('throttle:60,1,greta-andy-read')->group(function (): void {
+            Route::get('/', 'page')->name('mail.greta.andy-read');
+            Route::get('/{folder}/{message}/attachments/{part}', 'attachment')->where(['folder'=>'inbox|sent','message'=>'[a-f0-9]{32}','part'=>'[0-9]{1,6}']);
+            Route::get('/{folder}/messages/{message}', 'message')->where(['folder'=>'inbox|sent','message'=>'[a-f0-9]{32}']);
+            Route::get('/{folder}/{before?}', 'folder')->where(['folder'=>'inbox|sent','before'=>'[a-f0-9]{32}']);
+        });
     Route::get('/mail', [MailboxWorkspaceController::class, 'home'])->middleware('throttle:30,1,mail-index')->name('mail.index');
     Route::get('/mail/workspace', [MailboxWorkspaceController::class, 'home'])->middleware('throttle:30,1,mail-index')->name('mail.workspace');
     Route::get('/mail/workspace/{mailbox}', [MailboxWorkspaceController::class, 'index'])
