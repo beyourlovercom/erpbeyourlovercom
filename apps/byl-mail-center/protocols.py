@@ -368,11 +368,39 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
         except Exception:
             pass
 
+def readable_mail_text(text, html_source=False):
+    """Normalize only derived display; never rewrite source MIME."""
+    text = text[:250000].replace("\r\n", "\n").replace("\r", "\n")
+    # Some providers put escaped HTML whitespace and quote markers in a
+    # text/plain part. Require repeated line-position evidence, not a lone
+    # literal &nbsp; or &gt; in genuine plain text / code.
+    marker = r"&(?:amp;)?(?:gt|#62|#x3e);"
+    blank = r"&(?:amp;)?(?:nbsp|#160|#xa0);"
+    quoted_lines = len(re.findall(r"(?im)^[ \t]*" + marker, text))
+    encoded_blank_lines = len(re.findall(r"(?im)^[ \t]*(?:" + blank + r"[ \t]*)+$", text))
+    if not html_source and not (quoted_lines >= 2 or encoded_blank_lines >= 2):
+        return text
+    text = re.sub(blank, " ", text, flags=re.I).replace("\u00a0", " ")
+    text = re.sub(r"(?im)^([ \t]*(?:(?:>|" + marker + r")[ \t]*)+)",
+                  lambda m: re.sub(marker, ">", m[0], flags=re.I), text)
+    kept = []
+    for line in text.split("\n"):
+        line = line.rstrip(" \t")
+        blank_quote = re.fullmatch(r"[ \t]*(?:>[ \t]*)*", line) is not None
+        if blank_quote and kept and re.fullmatch(r"[ \t]*(?:>[ \t]*)*", kept[-1]) is not None:
+            # Keep the deepest separator, rather than emitting repeated > lines.
+            if line.count(">") > kept[-1].count(">"):
+                kept[-1] = line
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip("\n")
+
 def message_preview(raw):
     """Return inert plain text and attachment descriptors. Never render HTML or remote content."""
     parsed = parse_message(raw)
     plain = parsed.get_body(preferencelist=("plain",))
     text = ""
+    html_source = False
     if plain:
         try:
             text = plain.get_content()
@@ -403,6 +431,7 @@ def message_preview(raw):
                 parser.feed(html.get_content()[:500000])
                 parser.close()
                 text = "".join(chunks).strip()
+                html_source = True
             except (ValueError, LookupError, UnicodeError, AssertionError):
                 text = ""
     attachments = []
@@ -414,7 +443,7 @@ def message_preview(raw):
             attachments.append({"part": i, "name": name or "attachment", "type": part.get_content_type()})
     return {"date_header":str(parsed.get("Date",""))[:128], "subject": str(parsed.get("Subject", ""))[:1000], "from": str(parsed.get("From", ""))[:2000],
             "to": str(parsed.get("To", ""))[:2000], "message_id": exact_mid(parsed.get("Message-ID")),
-            "text": text[:250000], "html_not_rendered": bool(parsed.get_body(preferencelist=("html",))),
+            "text": readable_mail_text(text, html_source)[:250000], "html_not_rendered": bool(parsed.get_body(preferencelist=("html",))),
             "attachments": attachments}
 
 def message_detail(raw, *, allow_inline_images=True):
