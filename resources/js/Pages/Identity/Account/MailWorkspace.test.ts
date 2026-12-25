@@ -612,6 +612,15 @@ describe('Vita forward with a saved contact', () => {
         await w.findAll('.send-confirm button').find(b=>b.text()==='确认发送')!.trigger('click')
         await flushPromises()
         expect(transport.post.mock.calls.at(-1)![1].message.to).toEqual(['factory@example.test'])
+        const sent=transport.post.mock.calls.at(-1)![1]
+        expect(sent.message.body_html).toContain('Forwarded message')
+        expect(sent.message.body_html).toContain('Subject: Synthetic B')
+        expect(sent.message.body_html).toContain('Original plain body')
+        expect(sent.message.body_html).not.toContain('&gt; Original plain body')
+        expect(sent.message.body).toContain('> Original plain body')
+        expect(sent.message.attachments).toEqual([])
+        expect(sent.reply_to).toBeUndefined()
+
     })
 })
 

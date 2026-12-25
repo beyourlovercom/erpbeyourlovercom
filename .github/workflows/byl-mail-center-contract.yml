@@ -76,7 +76,7 @@ jobs:
         run: npm ci
       - name: Mail reader regression and type contract
         run: |
-          npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/GretaAliasWorkspace.test.ts resources/js/Pages/Identity/Account/components/MailSignatureSettings.test.ts resources/js/Pages/Identity/Account/components/MailFrequentContacts.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts resources/js/Pages/Identity/Account/components/mailHtmlBody.test.ts resources/js/Pages/Identity/Account/components/MailReplyQuote.test.ts resources/js/Components/Orders/OrderQuickView.test.ts
+          npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/mailOutgoingHtml.test.ts resources/js/Pages/Identity/Account/GretaAliasWorkspace.test.ts resources/js/Pages/Identity/Account/components/MailSignatureSettings.test.ts resources/js/Pages/Identity/Account/components/MailFrequentContacts.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts resources/js/Pages/Identity/Account/components/mailHtmlBody.test.ts resources/js/Pages/Identity/Account/components/MailReplyQuote.test.ts resources/js/Components/Orders/OrderQuickView.test.ts
           npm run typecheck
       - name: Install isolated Chromium browser
         run: npx playwright install --with-deps chromium
