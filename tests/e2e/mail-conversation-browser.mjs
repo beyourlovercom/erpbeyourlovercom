@@ -10,7 +10,7 @@ try{
  await server.listen();browser=await chromium.launch({headless:true})
  for(const width of [1440,390]){
   const page=await browser.newPage({viewport:{width,height:844}})
-  await page.goto('http://127.0.0.1:4182/tests/e2e/fixtures/mail-conversation-flow.html')
+  await page.goto('http://127.0.0.1:4182/tests/e2e/fixtures/mail-conversation-flow.html'+(process.env.MAIL_CONVERSATION_ARTIFACT_DIR?'?preview=1':''))
   const cards=page.locator('.conversation-card')
   await cards.first().getByText('Confirmed sent body',{exact:true}).waitFor()
   assert.equal(await cards.count(),3)

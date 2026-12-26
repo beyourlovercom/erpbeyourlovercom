@@ -26,7 +26,7 @@ function attachment(id:string,part:number){return /^[a-f0-9]{32}$/.test(id)&&Num
             <button type="button" class="conversation-toggle" :aria-expanded="opened.includes(row.id)" @click="toggle(row.id)">
                 <span>{{ opened.includes(row.id)?'▾':'▸' }} {{ row.folder==='sent'?'已发送':'来信' }} · {{ bodies[row.id]?.subject || row.subject || '（无主题）' }}</span>
                 <time>{{ date(row) }}</time>
-                <small v-if="row.from||row.to">{{ row.folder==='sent'?'收件人：'+(row.to||bodies[row.id]?.to||''):(row.from||bodies[row.id]?.from||'') }}</small>
+                <small v-if="row.from||row.to||bodies[row.id]?.from||bodies[row.id]?.to">{{ row.folder==='sent'?'收件人：'+(row.to||bodies[row.id]?.to||''):(row.from||bodies[row.id]?.from||'') }}</small>
             </button>
             <button v-if="row.folder==='inbox'&&canReply" type="button" class="exmail-button" @click="emit('reply',row.id)">回复此封</button>
         </div>
