@@ -130,6 +130,7 @@ final class MailboxWorkspaceController
             'canOrders' => $request->user()->can('orders.view'),
             'signatureEnabled' => true,
             'conversationEnabled' => config('byl_mail_center.conversation_enabled') === true,
+            'customerCommunicationEnabled' => config('byl_mail_center.customer_communication_enabled')===true && config('byl_mail_center.conversation_enabled')===true,
             'readOnlySupport' => $mailbox === SupportTriageAccess::mailbox() && !SupportTriageAccess::allows($request->user()),
             'statusIconsEnabled' => app(MailCenterStatus::class)->enabled($request->user(),$mailbox),
             'initialFolder' => $request->query('view') === 'unread' ? 'unread' : 'inbox',
@@ -340,6 +341,16 @@ final class MailboxWorkspaceController
         }
         return $this->respond($this->gateway->call($actor,$request->isMethod('POST') ? 'POST' : 'GET',
             '/v1/mailboxes/'.$mailbox.'/sync/'.$folder));
+    }
+
+    public function customerCommunication(Request $request,string $mailbox,string $message):JsonResponse
+    {
+        $actor=$this->actor($request);
+        abort_unless(config('byl_mail_center.conversation_enabled')===true&&config('byl_mail_center.customer_communication_enabled')===true,409);
+        $data=$request->validate(['kind'=>['required','in:archive,receipt'],'address'=>['nullable','string','max:254'],
+            'page'=>['required','integer','min:0','max:50'],'order_id'=>['nullable','integer','min:1']]);
+        $result=app(\App\Modules\Identity\Application\MailCustomerCommunication::class)->query($actor,$mailbox,$message,$data);
+        return $this->respond($this->readProjection($result,$mailbox,'all_mail',$actor));
     }
 
     /** Read-only, exact RFC-header conversation. Existing mail and sending ACLs remain separate. */

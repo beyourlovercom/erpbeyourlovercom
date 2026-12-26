@@ -1,0 +1,25 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:system-ui;background:#f4f5f8;margin:0;padding:12px}#fixture{max-width:760px;margin:auto;background:white;padding:14px;border-radius:8px;box-sizing:border-box}.exmail-button{border:1px solid #ccd2dd;background:white;border-radius:5px;padding:7px 9px;color:#30415d;cursor:pointer;white-space:normal;overflow-wrap:anywhere}.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.tabs [aria-pressed=true]{background:#6456a3;color:#fff;border-color:#6456a3}.context{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:8px 0}.context select{padding:7px;border:1px solid #d0d5dd;border-radius:5px}.notice{font-size:.82rem;color:#667085}</style>
+<div id="fixture"></div>
+<script type="module">
+import {createApp,ref,h,computed} from 'vue'
+import MailConversation from '../../../resources/js/Pages/Identity/Account/components/MailConversation.vue'
+const a='1'.repeat(32),b='2'.repeat(32),j='3'.repeat(32),c='4'.repeat(32)
+const orders=[{id:11,number:'ORDER-1001'},{id:22,number:'ORDER-1002'}]
+const entries=[
+{id:a,folder:'inbox',subject:'Order 1001 – shipping question',from:'customer@example.test',sort_at:1797984000,unread:false,orders:[orders[0]]},
+{id:b,folder:'inbox',subject:'Order 1002 – delivery update',from:'customer@example.test',sort_at:1798156800,unread:true,files:1,orders:[orders[1]]},
+{id:'reply:'+j,job_id:j,folder:'sent',subject:'Re: Order 1002 – delivery update',to:'customer@example.test',sort_at:1798160000,accepted_at:1798160000,orders:[orders[1]]},
+{id:c,folder:'sent',subject:'Re: Order 1001 – shipping question',to:'customer@example.test',sort_at:1798070400,orders:[orders[0]]}
+]
+createApp({setup(){
+ const mode=ref('customer'),order=ref(''),bodies=ref({}),chosen=ref('')
+ const visible=computed(()=>mode.value==='thread'?entries.filter(r=>r.id===a||r.id===c):order.value?entries.filter(r=>r.orders.some(x=>String(x.id)===order.value)):entries)
+ function load(id){bodies.value={...bodies.value,[id]:id===a?{text:'Could you update me on the shipping status?'}:id===b?{text:'Thank you. I have another order to check.',attachments:[{part:3,name:'delivery-document.pdf'}]}:id===c?{text:'Your order is being prepared.'}:{text:'Thank you for your message. Here is the latest delivery update.',to:'customer@example.test'}}}
+ return()=>h('div',[
+ h('div',{class:'tabs'},[h('button',{class:'exmail-button','aria-pressed':mode.value==='thread',onClick:()=>{mode.value='thread'}},'邮件会话（回复链）'),h('button',{class:'exmail-button','aria-pressed':mode.value==='customer',onClick:()=>{mode.value='customer'}},'客户沟通（按邮箱）')]),
+ ...(mode.value==='customer'?[h('div',{class:'context'},[h('strong','customer@example.test'),h('label',['已关联订单 ',h('select',{'aria-label':'客户沟通订单筛选',value:order.value,onChange:e=>order.value=e.target.value},[h('option',{value:''},'全部订单'),...orders.map(o=>h('option',{value:String(o.id)},o.number))])])]),h('p',{class:'notice'},'同一完整邮箱的已同步来信和可核实已发送邮件；不同订单分别标记。')]:[]),
+ h(MailConversation,{anchor:mode.value+':'+order.value,entries:visible.value,bodies:bodies.value,busyIds:[],errors:{},base:'/account/mailboxes/synthetic/workspace',canReply:true,complete:true,hasMore:false,loading:false,heading:mode.value==='customer'?'客户往来':'邮件会话',ariaLabel:mode.value==='customer'?'客户往来邮件':'邮件会话',onExpand:load,onReply:id=>chosen.value=id}),h('output',{'aria-label':'模拟回复选择'},chosen.value)
+ ])
+}}).mount('#fixture')
+</script></html>

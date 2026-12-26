@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import MailHtmlBody from './MailHtmlBody.vue'
 import type {ConversationCard,ConversationBody} from './mailConversationTypes'
-const props=defineProps<{anchor:string;entries:ConversationCard[];bodies:Record<string,ConversationBody>;busyIds:string[];errors:Record<string,string>;base:string;canReply:boolean;complete:boolean;hasMore:boolean;loading:boolean}>()
+const props=withDefaults(defineProps<{heading?:string;ariaLabel?:string;defaultExpand?:boolean;anchor:string;entries:ConversationCard[];bodies:Record<string,ConversationBody>;busyIds:string[];errors:Record<string,string>;base:string;canReply:boolean;complete:boolean;hasMore:boolean;loading:boolean}>(),{heading:'邮件会话',ariaLabel:'邮件会话',defaultExpand:true})
 const emit=defineEmits<{expand:[id:string];reply:[id:string];more:[]}>()
 const opened=ref<string[]>([])
 let previousLatest=''
@@ -11,7 +11,7 @@ watch(()=>props.anchor,()=>{opened.value=[];previousLatest=''},{immediate:true})
 watch(()=>sorted.value.map(r=>r.id).join(','),()=>{
     const latest=sorted.value[0]
     opened.value=opened.value.filter(id=>sorted.value.some(r=>r.id===id))
-    if(latest&&latest.id!==previousLatest){opened.value=[latest.id,...opened.value.filter(id=>id!==latest.id&&id!==previousLatest)];emit('expand',latest.id);previousLatest=latest.id}
+    if(props.defaultExpand&&latest&&latest.id!==previousLatest){opened.value=[latest.id,...opened.value.filter(id=>id!==latest.id&&id!==previousLatest)];emit('expand',latest.id);previousLatest=latest.id}
 },{immediate:true})
 function toggle(id:string){if(opened.value.includes(id)){opened.value=opened.value.filter(x=>x!==id);return}opened.value=[...opened.value,id];emit('expand',id)}
 function retry(id:string){emit('expand',id)}
@@ -19,8 +19,8 @@ function date(row:ConversationCard){const ms=row.sort_at?row.sort_at*1000:Date.p
 function attachment(id:string,part:number){return /^[a-f0-9]{32}$/.test(id)&&Number.isInteger(part)&&part>=0?props.base+'/messages/'+id+'/attachments/'+part:undefined}
 </script>
 <template>
-<section class="mail-conversation" aria-label="邮件会话">
-    <header class="conversation-heading"><strong>邮件会话 · {{ entries.length }} 封{{ hasMore?'（还有更多）':'' }}</strong><small v-if="!complete">仅显示当前已同步、可核实的邮件；历史或部分关系未完整确认。</small></header>
+<section class="mail-conversation" :aria-label="ariaLabel">
+    <header class="conversation-heading"><strong>{{ heading }} · {{ entries.length }} 封{{ hasMore?'（还有更多）':'' }}</strong><small v-if="!complete">仅显示当前已同步、可核实的邮件；历史或部分关系未完整确认。</small></header>
     <article v-for="row in sorted" :key="row.id" class="conversation-card" :class="{'conversation-sent':row.folder==='sent'}">
         <div class="conversation-row">
             <button type="button" class="conversation-toggle" :aria-expanded="opened.includes(row.id)" @click="toggle(row.id)">
@@ -32,7 +32,8 @@ function attachment(id:string,part:number){return /^[a-f0-9]{32}$/.test(id)&&Num
         </div>
         <div class="conversation-badges">
             <span v-if="row.unread===true">✉ 未读</span><span v-else-if="row.unread===false&&row.folder==='inbox'">▱ 已读</span>
-            <span v-if="row.files">📎 {{ row.files }} 个附件</span><span v-if="row.reply_accepted_at||row.accepted_at">↩ {{ row.job_id?'已发送 · SMTP 接受':'已回复' }}</span>
+            <span v-if="row.files">📎 {{ row.files }} 个附件</span><span v-if="row.reply_accepted_at||row.accepted_at">↩ {{ row.folder==='sent'&&row.accepted_at?'已发送 · SMTP 接受':'已回复' }}</span>
+            <span v-for="order in row.orders" :key="order.id">订单 {{ order.number }}</span><span v-if="row.relation?.includes('order')">订单关联</span><span v-if="row.relation?.includes('support_ticket')">工单关联</span><span v-if="row.origin==='search'">当前搜索命中</span>
             <span v-if="row.forward_accepted_at">↪ 已转发</span><span v-if="row.send_pending">◷ 待确认</span><span v-if="row.send_failed">! 发送失败</span>
         </div>
         <div v-if="opened.includes(row.id)" class="conversation-body">

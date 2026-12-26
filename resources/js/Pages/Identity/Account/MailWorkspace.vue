@@ -63,6 +63,7 @@ type Sync = {
 }
 const props = defineProps<{
     conversationEnabled?: boolean
+    customerCommunicationEnabled?: boolean
     signatureEnabled?: boolean
     statusIconsEnabled?: boolean
     readOnlySupport?: boolean
@@ -241,7 +242,7 @@ const methods = computed(() => ({
     bulkUnread: statusIcons.value && ['inbox','all_mail','unread'].includes(view.value),
     sync: props.account.enabled && (!props.account.support_readonly || supportSyncAvailable.value) && !supportSyncActive.value,
     compose: sendMode.value.write,
-    reply: sendMode.value.write && (!!selected.value?.message_id || (conversationMode.value&&conversationCards.value.some(r=>r.folder==='inbox'))),
+    reply: sendMode.value.write && (showCustomer.value?!!selected.value?.message_id&&(activeRow.value?.folder||view.value)!=='sent':(!!selected.value?.message_id || (conversationMode.value&&conversationCards.value.some(r=>r.folder==='inbox')))),
     forward: sendMode.value.forward && !!selected.value,
     tag: props.account.manage && !!selected.value, order: props.canOrders && !!selected.value,
     ticket: props.canLinkTickets === true && !!selected.value && (activeRow.value?.folder || view.value) === 'inbox',
@@ -344,7 +345,7 @@ function toolbarAction(action: ExmailAction) {
     if (action.kind === 'read' && methods.value.read) return run(() => setReadState(action.messageId!, true))
     if (action.kind === 'unread' && methods.value.unread) return run(() => setReadState(action.messageId!, false))
     if (action.kind === 'reply' && methods.value.reply) {
-        if(conversationMode.value)return run(()=>replyConversation())
+        if(conversationMode.value&&!showCustomer.value)return run(()=>replyConversation())
         compose('回复')
     }
     if (action.kind === 'forward' && methods.value.forward) compose('转发')
@@ -370,6 +371,7 @@ function openRow(id: string) {
     if (!row) return
     gretaShareStatus.value = ''
     if (isOutboxView(view.value)) {
+        clearConversation()
         if (sendMode.value.vita) {
             const scope = accountRevision, revision = ++readRevision
             openedOutbox.value = undefined
@@ -611,11 +613,21 @@ const conversationBodies=ref<Record<string,ConversationBody & Partial<Detail>>>(
 const conversationErrors=ref<Record<string,string>>({}),conversationBusyIds=ref<string[]>([])
 const conversationNext=ref<number|null>(null),conversationComplete=ref(false)
 const conversationLoading=ref(false),conversationError=ref('')
+const showCustomer=ref(false),customerChoices=ref<string[]>([]),customerAddress=ref(''),customerOrder=ref<number|null>(null)
+const customerCards=ref<ConversationCard[]>([]),customerMemberIds=ref<string[]>([]),customerAllMemberIds=ref<string[]>([]),customerOrders=ref<{id:number;number:string}[]>([])
+const customerNext=ref<number|null>(null),customerLoading=ref(false),customerComplete=ref(false),customerError=ref(''),customerSenderRecent=ref(false)
+const relatedUnavailable=ref<string[]>([])
+const customerAnchor=computed(()=>activeRow.value&&selected.value?.id===activeRow.value.id?{id:activeRow.value.id,kind:'archive'}:
+    openedOutbox.value?.state==='accepted'&&sendMode.value.vita?{id:openedOutbox.value.id,kind:'receipt'}:null)
 const conversationMode=computed(()=>props.conversationEnabled&&conversationCards.value.length>1)
+const readerContextMode=computed(()=>conversationMode.value||showCustomer.value)
+let customerAbort:AbortController|undefined
 let conversationRevision=0,conversationAbort:AbortController|undefined
 const detailControllers=new Map<string,AbortController>()
 function clearConversation(){
     conversationRevision++
+    customerAbort?.abort();customerAbort=undefined
+    showCustomer.value=false;customerChoices.value=[];customerAddress.value='';customerOrder.value=null;customerCards.value=[];customerMemberIds.value=[];customerAllMemberIds.value=[];customerOrders.value=[];customerNext.value=null;customerLoading.value=false;customerComplete.value=false;customerError.value='';customerSenderRecent.value=false;relatedUnavailable.value=[]
     conversationAbort?.abort();conversationAbort=undefined
     for(const ctrl of detailControllers.values())ctrl.abort()
     detailControllers.clear();conversationCards.value=[];conversationMembers.value=[];conversationLoadedIds.value=[];conversationRelated.value=[];conversationBodies.value={}
@@ -623,7 +635,70 @@ function clearConversation(){
     conversationLoading.value=false;conversationError.value=''
 }
 const relatedSearchRows=computed(()=>props.conversationEnabled&&appliedQuery.value.trim()&&selected.value
-    ? rows.value.filter(r=>!r.state&&r.id!==selected.value?.id&&!conversationMembers.value.includes(r.id)&&!conversationRelated.value.some(c=>c.id===r.id)):[])
+    ? rows.value.filter(r=>!r.state&&r.id!==selected.value?.id&&!(showCustomer.value?customerAllMemberIds.value:conversationMembers.value).includes(r.id)&&!conversationRelated.value.some(c=>c.id===r.id)):[])
+const relatedCards=computed<ConversationCard[]>(()=>[
+    ...conversationRelated.value.map(r=>({...r,folder:r.folder||'inbox'} as ConversationCard)),
+    ...relatedSearchRows.value.map(r=>({...r,folder:r.folder||'inbox',origin:'search' as const}))
+].filter(r=>!relatedUnavailable.value.includes(r.id)&&(!showCustomer.value||!customerAllMemberIds.value.includes(r.id))))
+function findContextCard(id:string){return conversationCards.value.find(r=>r.id===id)||customerCards.value.find(r=>r.id===id)||relatedCards.value.find(r=>r.id===id)}
+async function openCustomer(){
+    if(!props.customerCommunicationEnabled||!customerAnchor.value||panel.value||blocked.value)return
+    showCustomer.value=true
+    if(customerAddress.value)await loadCustomer(customerAddress.value)
+    else if(!customerChoices.value.length)await loadCustomer()
+}
+function showConversation(){
+    customerAbort?.abort();customerAbort=undefined;customerLoading.value=false;showCustomer.value=false
+}
+async function chooseCustomer(address:string){
+    if(!customerChoices.value.includes(address))return
+    customerOrder.value=null;customerAddress.value=address;customerCards.value=[];customerMemberIds.value=[];customerAllMemberIds.value=[];customerOrders.value=[];customerNext.value=null
+    await loadCustomer(address)
+}
+async function loadCustomer(address?:string,append=false){
+    const anchor=customerAnchor.value
+    if(!props.customerCommunicationEnabled||!anchor||blocked.value||!showCustomer.value||panel.value)return
+    if(append&&customerNext.value===null)return
+    customerAbort?.abort();const ctrl=new AbortController();customerAbort=ctrl
+    const revision=conversationRevision,scope=accountRevision
+    const current=()=>!ctrl.signal.aborted&&scope===accountRevision&&revision===conversationRevision&&!blocked.value&&showCustomer.value&&customerAnchor.value?.id===anchor.id
+    customerLoading.value=true;customerError.value=''
+    try{
+        const data=await post('/messages/'+anchor.id+'/customer-communication',{kind:anchor.kind,page:append?customerNext.value:0,
+            ...(address?{address}:{}),...(customerOrder.value!==null?{order_id:customerOrder.value}:{})},ctrl.signal)
+        if(!current())return
+        if(!Array.isArray(data.choices)||data.choices.some((v:unknown)=>typeof v!=='string'||!v.includes('@'))||data.choices.length>20
+            ||!Array.isArray(data.items)||!Array.isArray(data.outgoing)||!validUnreadIds(data.member_ids)||!validUnreadIds(data.all_member_ids)
+            ||data.member_ids.some((id:string)=>!data.all_member_ids.includes(id))||data.items.some((r:ConversationCard)=>!data.member_ids.includes(r.id))
+            ||data.outgoing.some((r:ConversationCard)=>!r.job_id||r.id!=='reply:'+r.job_id||!r.accepted_at))
+            throw Error('客户身份或邮件列表未核实')
+        customerChoices.value=data.choices
+        if(!address){
+            if(data.choices.length===1){customerAddress.value=data.choices[0];await loadCustomer(customerAddress.value)}
+            return
+        }
+        if(data.address!==address||!data.choices.includes(address))throw Error('客户邮箱不一致')
+        const next=new Map<string,ConversationCard>()
+        if(append)for(const c of customerCards.value)if(data.member_ids.includes(c.id)||data.outgoing.some((r:ConversationCard)=>r.id===c.id))next.set(c.id,c)
+        for(const c of [...data.items,...data.outgoing] as ConversationCard[])next.set(c.id,c)
+        customerCards.value=[...next.values()];customerMemberIds.value=data.member_ids;customerAllMemberIds.value=data.all_member_ids
+        customerAddress.value=address;customerNext.value=typeof data.next==='number'?data.next:null
+        customerOrders.value=Array.isArray(data.order_options)?data.order_options:[]
+        customerComplete.value=data.complete===true;customerSenderRecent.value=data.sender_recent_only===true
+        if(selected.value&&data.member_ids.includes(selected.value.id))conversationBodies.value={...conversationBodies.value,[selected.value.id]:selected.value}
+        if(openedOutbox.value&&next.has('reply:'+openedOutbox.value.id))conversationBodies.value={...conversationBodies.value,['reply:'+openedOutbox.value.id]:{text:openedOutbox.value.text??undefined,body_html:openedOutbox.value.body_html??undefined,from:openedOutbox.value.from,to:openedOutbox.value.to,subject:openedOutbox.value.subject,attachments:[]}}
+    }catch(e){
+        if(!current())return
+        if(axios.isAxiosError(e)&&e.response?.status===404){closeReader();readCache.clear();notice.value='原邮件已不可用。';return}
+        if(axios.isAxiosError(e)&&[401,403,419].includes(e.response?.status??0)){invalidateAccess();return}
+        customerError.value='客户沟通记录暂未核实，请稍后重试。'
+    }finally{if(current())customerLoading.value=false}
+}
+async function setCustomerOrder(id:string){
+    customerOrder.value=id?Number(id):null
+    customerCards.value=[];customerMemberIds.value=[];customerNext.value=null
+    if(customerAddress.value)await loadCustomer(customerAddress.value)
+}
 async function loadConversation(anchor:string,append=false){
     if(!props.conversationEnabled||blocked.value||activeRow.value?.id!==anchor)return
     if(append&&conversationNext.value===null)return
@@ -651,7 +726,7 @@ async function loadConversation(anchor:string,append=false){
         if(!append)conversationRelated.value=Array.isArray(data.related)?data.related.filter((r:Row)=>/^[a-f0-9]{32}$/.test(r.id)&&!data.member_ids.includes(r.id)):[]
         conversationNext.value=typeof data.next==='number'?data.next:null
         conversationComplete.value=data.complete===true
-        const retained=new Set(conversationCards.value.map(c=>c.id))
+        const retained=new Set([...conversationCards.value,...customerCards.value,...relatedCards.value].map(c=>c.id))
         conversationBodies.value=Object.fromEntries(Object.entries(conversationBodies.value).filter(([id])=>retained.has(id)))
         if(selected.value?.id===anchor)conversationBodies.value={...conversationBodies.value,[anchor]:selected.value}
     }catch(e){
@@ -668,13 +743,13 @@ async function refreshConversation(){
     if(activeRow.value?.id===anchor&&!blocked.value)await loadConversation(anchor)
 }
 async function expandConversation(id:string):Promise<(ConversationBody & Partial<Detail>)|undefined>{
-    const row=conversationCards.value.find(c=>c.id===id)
+    const row=findContextCard(id)
     if(!row||blocked.value)return
     if(conversationBodies.value[id])return conversationBodies.value[id]
     if(detailControllers.has(id))return
     const ctrl=new AbortController();detailControllers.set(id,ctrl)
-    const scope=accountRevision,revision=conversationRevision,anchor=activeRow.value?.id
-    const current=()=>!ctrl.signal.aborted&&scope===accountRevision&&revision===conversationRevision&&!blocked.value&&activeRow.value?.id===anchor&&conversationCards.value.some(c=>c.id===id)
+    const scope=accountRevision,revision=conversationRevision,anchor=activeRow.value?.id??openedOutbox.value?.id
+    const current=()=>!ctrl.signal.aborted&&scope===accountRevision&&revision===conversationRevision&&!blocked.value&&(activeRow.value?.id??openedOutbox.value?.id)===anchor&&!!findContextCard(id)
     conversationBusyIds.value=[...conversationBusyIds.value,id]
     conversationErrors.value={...conversationErrors.value,[id]:''}
     try{
@@ -693,7 +768,7 @@ async function expandConversation(id:string):Promise<(ConversationBody & Partial
                 // sender body is no longer retained. Do not fabricate text.
                 conversationBodies.value={...conversationBodies.value,[id]:{}}
             }else{
-                conversationCards.value=conversationCards.value.filter(c=>c.id!==id)
+                conversationCards.value=conversationCards.value.filter(c=>c.id!==id);customerCards.value=customerCards.value.filter(c=>c.id!==id);relatedUnavailable.value=[...relatedUnavailable.value,id]
                 const next={...conversationBodies.value};delete next[id];conversationBodies.value=next
             }
         }else conversationErrors.value={...conversationErrors.value,[id]:'正文暂不可用，请重试。'}
@@ -704,7 +779,8 @@ async function expandConversation(id:string):Promise<(ConversationBody & Partial
 }
 async function replyConversation(id?:string){
     if(!sendMode.value.write||panel.value||blocked.value)return
-    const candidates=conversationCards.value.filter(c=>c.folder==='inbox'&&(id?id===c.id:conversationLoadedIds.value.includes(c.id)))
+    const candidateSet=id?[findContextCard(id)].filter((r):r is ConversationCard=>!!r):conversationCards.value
+    const candidates=candidateSet.filter(c=>c.folder==='inbox'&&(id?id===c.id:conversationLoadedIds.value.includes(c.id)))
         .sort((a,b)=>(b.sort_at||Date.parse(b.date_header||'')/1000||0)-(a.sort_at||Date.parse(a.date_header||'')/1000||0)||b.id.localeCompare(a.id))
     for(const candidate of candidates){
         let body:(ConversationBody & Partial<Detail>)|undefined=conversationBodies.value[candidate.id]
@@ -713,6 +789,7 @@ async function replyConversation(id?:string){
         if(!body){error.value='来信暂未成功读取，请重试。';return}
         if(!body.message_id||replyRecipient(body as Detail,'inbox',sendMode.value.vita).warning)continue
         if(selected.value?.id!==candidate.id){
+            if(isOutboxView(view.value))await load('inbox')
             // Only this deliberate reply choice opens/marks that exact incoming
             // message. Other expanded cards remain at their own true read state.
             await read({...candidate,...body,id:candidate.id,folder:'inbox',files:candidate.files||0,snippet:'',subject:candidate.subject||'',from:candidate.from||'',to:candidate.to||'',date_header:candidate.date_header||''} as Row)
@@ -1324,7 +1401,7 @@ async function send() {
       :subtitle="account.support_readonly ? (supportSyncAvailable ? 'Support 邮件 · 每 5 分钟自动同步' : 'Support 邮件 · 同步状态暂不可用') : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
       :folders="folderOptions"
       :folder="view" :rows="viewRows" :active-id="activeRow?.id ?? viewMessage?.id" :message="viewMessage"
-      :conversation-mode="conversationMode" :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
+      :conversation-mode="readerContextMode" :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
       :search="q"  :search-placeholder="view === 'vita_sent' ? '搜索已发送邮件' : view === 'outbox' ? '搜索当前发送记录' : sendMode.vita && view === 'sent' ? '搜索 Support 历史已发送' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="!isOutboxView(view)" :sort-direction="selectedSort" :total-count="view === 'vita_sent' && folderTotal !== null ? filtered.length : folderTotal"
       :folder-link-selected="canOpenSupportAllMail && view === 'unread'" :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
       :notice="notice" :status-icons="statusIcons" :show-outbox-body="sendMode.vita && view === 'vita_sent'" :can-select="view !== 'vita_sent'" :can-previous="!!history.length" :can-next="!!next"
@@ -1387,12 +1464,44 @@ async function send() {
         <button v-if="!account.support_readonly" class="exmail-button" type="button" :disabled="!account.manage || busy" @click="open('管理标签')">管理标签</button>
         <button class="exmail-button" type="button" :disabled="busy" @click="run(async()=>{if(view==='unread')await refreshUnreadPage(undefined,true);else await load(view)})">刷新</button>
       </template>
+      <template #reader-context-tabs>
+        <div v-if="customerCommunicationEnabled&&customerAnchor" class="mail-status-filters" role="group" aria-label="邮件阅读模式">
+          <button type="button" class="exmail-button" :aria-pressed="!showCustomer" :disabled="busy||!!panel" @click="showConversation">{{activeRow?'邮件会话（回复链）':'原邮件'}}</button>
+          <button type="button" class="exmail-button" :aria-pressed="showCustomer" :disabled="busy||!!panel" @click="openCustomer">客户沟通（按邮箱）</button>
+        </div>
+      </template>
       <template #reader-conversation>
+        <section v-if="showCustomer" aria-label="客户沟通记录">
+          <p>同一完整客户邮箱的来信和已发送邮件；不同订单可同时存在，不等同于同一回复链。仅限已同步及可核实的发件记录。</p>
+          <p v-if="customerLoading" role="status">正在读取客户沟通记录…</p>
+          <p v-if="customerError" role="alert">{{customerError}} <button class="exmail-button" @click="loadCustomer(customerAddress||undefined)">重试</button></p>
+          <div v-if="customerChoices.length>1" class="mail-status-filters" role="group" aria-label="选择明确客户邮箱">
+             <span>选择客户：</span><button v-for="address in customerChoices" :key="address" type="button" class="exmail-button" :aria-pressed="customerAddress===address" :disabled="customerLoading" @click="chooseCustomer(address)">{{address}}</button>
+          </div>
+          <p v-if="!customerLoading&&!customerError&&!customerChoices.length">原邮件没有可核实的外部联系人邮箱。</p>
+          <template v-if="customerAddress">
+            <strong>{{customerAddress}}</strong>
+            <label v-if="customerOrders.length" class="tag-filter">已关联订单
+               <select aria-label="客户沟通订单筛选" :disabled="customerLoading" :value="customerOrder??''" @change="setCustomerOrder(($event.target as HTMLSelectElement).value)">
+                 <option value="">全部订单</option><option v-for="order in customerOrders" :key="order.id" :value="order.id">{{order.number}}</option>
+               </select>
+            </label>
+            <small v-if="customerSenderRecent">独立发件通道仅展示最近可核实的已发送回执；不补同步历史。</small>
+            <MailConversation v-if="customerCards.length" :anchor="customerAnchor?.id+':'+customerAddress+':'+(customerOrder??'')" :entries="customerCards" :bodies="conversationBodies"
+                 :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel" :complete="customerComplete"
+                 heading="客户往来" aria-label="客户往来邮件" :has-more="customerNext!==null" :loading="customerLoading"
+                 @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" @more="loadCustomer(customerAddress,true)" />
+            <p v-else-if="!customerLoading">当前已同步范围没有匹配邮件，或暂未完整核实。</p>
+            <button type="button" class="exmail-button" :disabled="customerLoading||!!panel" @click="loadCustomer(customerAddress)">刷新客户沟通</button>
+          </template>
+        </section>
+        <template v-else>
         <MailConversation v-if="activeRow" :anchor="activeRow.id" :entries="conversationCards" :bodies="conversationBodies"
           :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel"
           :complete="conversationComplete" :has-more="conversationNext!==null" :loading="conversationLoading"
           @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" @more="activeRow&&loadConversation(activeRow.id,true)" />
         <button type="button" class="exmail-button" :disabled="busy||conversationLoading||!!panel" @click="run(refreshConversation)">刷新会话</button>
+        </template>
       </template>
       <template #reader-extra>
         <div v-if="selected && !loadingMessage" class="reader-extra">
@@ -1400,14 +1509,14 @@ async function send() {
           <p v-if="conversationError" role="status">{{ conversationError }} <button class="exmail-button" type="button" @click="loadConversation(selected.id)">重新读取会话</button></p>
           <p v-else-if="conversationLoading&&!conversationMode" role="status">正在读取邮件会话…</p>
           <p v-else-if="conversationEnabled&&conversationCards.length&&!conversationComplete&&!conversationMode">仅当前已同步的可核实邮件，可能还有历史邮件未同步。</p>
-          <details v-if="conversationRelated.length" class="more-actions" open>
-            <summary>已关联订单或工单的其他邮件（{{ conversationRelated.length }} 封，不属于本会话）</summary>
-            <button v-for="row in conversationRelated" :key="row.id" type="button" class="exmail-button" @click="run(()=>read(row))">{{row.relation.includes('order')?'订单 · ':''}}{{row.relation.includes('support_ticket')?'工单 · ':''}}{{ row.subject || '（无主题）' }} · {{ row.date_header }}</button>
-          </details>
-          <details v-if="relatedSearchRows.length" class="more-actions" open>
-            <summary>当前搜索的其他邮件（{{ relatedSearchRows.length }} 封，未确认为同一会话）</summary>
-            <button v-for="row in relatedSearchRows" :key="row.id" type="button" class="exmail-button" @click="run(()=>read(row))">{{ row.subject || '（无主题）' }} · {{ row.date_header }}</button>
-          </details>
+          <section v-if="relatedCards.length" aria-label="其他相关邮件">
+            <p v-if="relatedCards.filter(r=>r.relation?.length).length">已关联订单或工单的其他邮件（{{ relatedCards.filter(r=>r.relation?.length).length }} 封，不属于本会话）</p>
+            <p v-if="relatedCards.filter(r=>r.origin==='search').length">当前搜索的其他邮件（{{ relatedCards.filter(r=>r.origin==='search').length }} 封，未确认为同一会话）</p>
+            <MailConversation :anchor="selected.id+':related'" :entries="relatedCards" :bodies="conversationBodies"
+              :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel"
+              heading="相关邮件（单独辅助区）" aria-label="相关邮件卡片" :default-expand="false" :complete="true" :has-more="false" :loading="false"
+              @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" />
+          </section>
           <SupportTicketSuggestion v-if="canSuggestTickets && panel !== '关联工单' && !ticketAssociation?.tickets.length && !ticketAssociation?.restricted && (activeRow?.folder || view) === 'inbox'" :message-id="selected.id" :initial-snapshot="ticketAssociation" @association="updateTicketAssociation"/>
           <small v-if="orderNotice" role="status">{{ orderNotice }}</small>
           <details v-if="canShareWithGreta && (activeRow?.folder || view) === 'inbox' && selected.message_id" :key="'greta-'+selected.id" class="more-actions">

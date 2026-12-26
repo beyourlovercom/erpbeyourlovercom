@@ -220,6 +220,8 @@ final class VitaSupportOutbox
 
         return ['id' => $row['id'], 'state' => $state, 'failure_reason' => $reason, 'smtp_code' => $smtpCode, 'from' => self::ADDRESS, 'to' => implode(', ', $to), 'snippet' => '',
             'subject' => is_string($row['subject'] ?? null) ? mb_substr($row['subject'], 0, 250) : '',
+            'recipient_addresses'=>array_values($to),
+            'source_message_id'=>is_string($row['reply_to']??null)&&preg_match('/^[a-f0-9]{32}$/D',$row['reply_to'])?$row['reply_to']:null,
             'accepted_at' => $state==='accepted'&&is_int($row['accepted_at']??null)&&$row['accepted_at']>0&&$row['accepted_at']<=4102444800?$row['accepted_at']:null,
             'body_html' => $state === 'accepted' && is_string($row['body_html'] ?? null) && strlen($row['body_html']) <= 250000 ? $row['body_html'] : null,
             'text' => $state === 'accepted' && is_string($row['text'] ?? null) ? mb_substr($row['text'], 0, 250000) : null,
