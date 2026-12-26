@@ -238,12 +238,20 @@ final class MailboxWorkspaceController
             'limit'=>['required','integer','in:20,50,100,200'],
             'sort'=>['required','in:asc,desc'],
             'unread_only'=>['sometimes','boolean'],
+            'capture_unread_session'=>['sometimes','boolean'],
+            'unread_session_ids'=>['sometimes','array','max:1000'],
+            'unread_session_ids.*'=>['required','string','distinct','regex:/^[a-f0-9]{32}$/D'],
             'refresh'=>['sometimes','boolean'],
             'status_filter'=>['sometimes','in:replied,forwarded,pending,failed,attachments,star,ticket'],
         ]);
         $actor=$this->actor($request);
         $payload=['query'=>$data['query'] ?? '', 'page'=>(int)$data['page'], 'limit'=>(int)$data['limit'], 'sort'=>$data['sort']];
-        if ($data['unread_only'] ?? false) {
+        $capture=(bool)($data['capture_unread_session']??false);
+        $fixed=array_key_exists('unread_session_ids',$data);
+        $unread=(bool)($data['unread_only']??false);
+        abort_if(($capture&&(!$unread||$fixed||$payload['query']!==''||$payload['page']!==0||isset($data['status_filter'])))
+            ||($fixed&&$unread),422);
+        if ($unread || $fixed) {
             abort_unless($folder === 'all_mail', 422);
             // Authenticate the mailbox before reading any of its local state.
             $actor=$this->actor($request);
@@ -252,18 +260,74 @@ final class MailboxWorkspaceController
             $row=collect($settings['data']['mailboxes'] ?? [])->firstWhere('id',$mailbox);
             abort_unless(($row['read'] ?? false) === true,403);
             // The signed downstream request still enforces the existing mailbox read ACL.
-            $payload['read_ids']=app(MailCenterReadState::class)->readIds($mailbox);
+            // For the frozen identity set, only inbox direction is filtered;
+            // current read marks are projected independently below.
+            $payload['read_ids']=$fixed?[]:app(MailCenterReadState::class)->readIds($mailbox);
+            if($fixed)$payload['include_ids']=$data['unread_session_ids'];
         }
+        if($capture)return $this->captureUnreadSession($request,$mailbox,$payload,$actor);
         if(isset($data['status_filter'])){
             $status=app(MailCenterStatus::class);abort_unless($status->enabled($actor,$mailbox),403);
             if($data['status_filter']==='attachments')$payload['has_attachments']=true;
-            else { if(in_array($data['status_filter'],['replied','forwarded','pending','failed'],true))$this->vitaOutbox->call($actor,$mailbox,'GET'); $ids=$status->filterIds($actor,$mailbox,$data['status_filter']);abort_if(count($ids)>100000,503);$payload['include_ids']=$ids; }
+            else { if(in_array($data['status_filter'],['replied','forwarded','pending','failed'],true))$this->vitaOutbox->call($actor,$mailbox,'GET'); $ids=$status->filterIds($actor,$mailbox,$data['status_filter']);abort_if(count($ids)>100000,503);$payload['include_ids']=$fixed?array_values(array_intersect($payload['include_ids'],$ids)):$ids; }
         }
         $hot=app(MailCenterHotCache::class);
-        $cached=($data['refresh'] ?? false) ? null : $hot->getList($actor,$mailbox,$folder,$payload);
+        $cached=($fixed||($data['refresh'] ?? false)) ? null : $hot->getList($actor,$mailbox,$folder,$payload);
         if($cached!==null)$result=['status'=>200,'data'=>$cached];
-        else {$result=$this->call($request,$mailbox,'POST','folders/'.$folder.'/search',$payload);$hot->rememberList($actor,$mailbox,$folder,$payload,$result);}
+        else {$result=$this->call($request,$mailbox,'POST','folders/'.$folder.'/search',$payload);if(!$fixed)$hot->rememberList($actor,$mailbox,$folder,$payload,$result);}
+        if($fixed&&$result['status']===200){
+            $response=$result['data']??[];
+            $allowed=array_fill_keys($payload['include_ids'],true);$seen=[];
+            if(!is_int($response['total']??null)||$response['total']<0||$response['total']>count($allowed)
+                ||!is_array($response['items']??null)||!array_is_list($response['items']))return $this->respond(['status'=>503,'data'=>[]]);
+            $expected=max(0,min($payload['limit'],$response['total']-$payload['page']*$payload['limit']));
+            $expectedNext=($payload['page']+1)*$payload['limit']<$response['total']?$payload['page']+1:null;
+            if(count($response['items'])!==$expected||!array_key_exists('next',$response)||$response['next']!==$expectedNext)
+                return $this->respond(['status'=>503,'data'=>[]]);
+            foreach($response['items'] as $row){
+                if(!is_array($row)||!is_string($row['id']??null)||!isset($allowed[$row['id']])
+                    ||isset($seen[$row['id']])||($row['folder']??null)!=='inbox')
+                    return $this->respond(['status'=>503,'data'=>[]]);
+                $seen[$row['id']]=true;
+            }
+        }
         return $this->respond($this->readProjection($result,$mailbox,$folder,$actor));
+    }
+
+    /**
+     * Capture the canonical inbox's unread membership at entry, using the same
+     * read-state exclusion set for every bounded provider page. No mail content
+     * or snapshot is written to storage. A changing/incomplete provider result
+     * is rejected, never silently treated as a complete snapshot.
+     */
+    private function captureUnreadSession(Request $request,string $mailbox,array $payload,User $actor):JsonResponse
+    {
+        $limit=$payload['limit'];$ids=[];$first=[];$total=null;$page=0;
+        do {
+            $result=$this->call($request,$mailbox,'POST','folders/all_mail/search',
+                array_replace($payload,['page'=>$page,'limit'=>200]));
+            if($result['status']!==200)return $this->respond($result);
+            $data=$result['data']??[];
+            if(!is_int($data['total']??null)||$data['total']<0||$data['total']>1000
+                ||!is_array($data['items']??null)||!array_is_list($data['items'])
+                ||($total!==null&&$total!==$data['total']))return $this->respond(['status'=>503,'data'=>[]]);
+            $total=$data['total'];
+            $expected=max(0,min(200,$total-$page*200));
+            $expectedNext=($page+1)*200<$total?$page+1:null;
+            if(count($data['items'])!==$expected||!array_key_exists('next',$data)||$data['next']!==$expectedNext)
+                return $this->respond(['status'=>503,'data'=>[]]);
+            foreach($data['items'] as $row){
+                if(!is_array($row)||!is_string($row['id']??null)||!preg_match('/^[a-f0-9]{32}$/D',$row['id'])
+                    ||($row['folder']??null)!=='inbox'||isset($ids[$row['id']]))
+                    return $this->respond(['status'=>503,'data'=>[]]);
+                $ids[$row['id']]=true;
+            }
+            if($page===0)$first=array_slice($data['items'],0,$limit);
+            $page++;
+        }while($expectedNext!==null);
+        if(count($ids)!==$total)return $this->respond(['status'=>503,'data'=>[]]);
+        return $this->respond($this->readProjection(['status'=>200,'data'=>['items'=>$first,'total'=>$total,
+            'next'=>$limit<$total?1:null,'unread_session_ids'=>array_keys($ids)]],$mailbox,'all_mail',$actor));
     }
 
     public function sync(Request $request, string $mailbox, string $folder): JsonResponse

@@ -457,4 +457,91 @@ class VitaSupportOutboxTest extends TestCase
         $this->assertCount(1,Http::recorded(fn(Request $x)=>$x->method()==='POST'));
     }
 
+    public function test_unread_session_captures_canonical_ids_and_keeps_read_badges_current():void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        $a=str_repeat('1',32);$b=str_repeat('2',32);$new=str_repeat('3',32);
+        $inbox=[$a,$b];$calls=[];
+        Http::fake(function(Request $x)use(&$inbox,&$calls){
+            if(str_ends_with($x->url(),'/v1/settings'))return Http::response(['mailboxes'=>[['id'=>self::BOX,'enabled'=>true,'read'=>true]]]);
+            if(str_contains($x->url(),'/messages/'))return Http::response(['id'=>basename($x->url()),'text'=>'Synthetic']);
+            if(str_ends_with($x->url(),'/folders/all_mail/search')){
+                $calls[]=$x->data();
+                $ids=array_values(array_diff($inbox,$x['read_ids']??[]));
+                if(isset($x['include_ids']))$ids=array_values(array_intersect($ids,$x['include_ids']));
+                return Http::response(['items'=>array_map(fn($id)=>['id'=>$id,'folder'=>'inbox','subject'=>'Synthetic'],array_slice($ids,$x['page']*$x['limit'],$x['limit'])),
+                    'total'=>count($ids),'next'=>($x['page']+1)*$x['limit']<count($ids)?$x['page']+1:null]);
+            }
+            return Http::response($this->attestation());
+        });
+        $base='/account/mailboxes/'.self::BOX.'/workspace';
+        $search=['query'=>'','page'=>0,'limit'=>20,'sort'=>'desc'];
+        $this->actingAs($this->vita)->postJson($base.'/folders/all_mail/search',$search+['unread_only'=>true,'capture_unread_session'=>true])
+            ->assertOk()->assertJsonPath('unread_session_ids',[$a,$b])->assertJsonPath('items.0.unread',true)->assertJsonPath('total',2);
+        self::assertSame(200,$calls[0]['limit']);
+        $this->postJson($base.'/messages/'.$a.'/read-state',['read'=>true])->assertOk()->assertJsonPath('unread',false);
+        $this->assertDatabaseHas('mail_center_read_marks',['mailbox'=>self::BOX,'message'=>$a]);
+        $inbox=[$new,$a,$b];
+        $this->postJson($base.'/folders/all_mail/search',$search+['unread_session_ids'=>[$a,$b],'refresh'=>true])
+            ->assertOk()->assertJsonPath('total',2)->assertJsonPath('items.0.id',$a)->assertJsonPath('items.0.unread',false)
+            ->assertJsonPath('items.1.id',$b)->assertJsonPath('items.1.unread',true);
+        self::assertSame([],end($calls)['read_ids']);self::assertSame([$a,$b],end($calls)['include_ids']);
+        $this->postJson($base.'/folders/all_mail/search',$search+['unread_only'=>true,'capture_unread_session'=>true])
+            ->assertOk()->assertJsonPath('unread_session_ids',[$new,$b]);
+        $this->actingAs($this->other)->postJson($base.'/folders/all_mail/search',$search+['unread_session_ids'=>[$a]])->assertStatus(409);
+    }
+
+    public function test_unread_capture_multiple_pages_and_rejects_inconsistent_or_excessive_membership():void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        $ids=array_map(fn($i)=>str_pad(dechex($i),32,'0',STR_PAD_LEFT),range(1,201));
+        $mode='ok';$calls=[];
+        Http::fake(function(Request $x)use($ids,&$mode,&$calls){
+            if(str_ends_with($x->url(),'/v1/settings'))return Http::response(['mailboxes'=>[['id'=>self::BOX,'read'=>true,'enabled'=>true]]]);
+            if(str_ends_with($x->url(),'/folders/all_mail/search')){
+                $calls[]=$x->data();$slice=array_slice($ids,$x['page']*200,200);
+                if($mode==='duplicate'&&$x['page']===1)$slice=[$ids[0]];
+                return Http::response(['items'=>array_map(fn($id)=>['id'=>$id,'folder'=>'inbox'],$slice),
+                    'total'=>$mode==='too_many'?1001:($mode==='drift'&&$x['page']===1?202:201),'next'=>$x['page']===0?1:null]);
+            }
+            return Http::response($this->attestation());
+        });
+        $url='/account/mailboxes/'.self::BOX.'/workspace/folders/all_mail/search';
+        $search=['query'=>'','page'=>0,'limit'=>20,'sort'=>'desc','unread_only'=>true,'capture_unread_session'=>true];
+        $this->actingAs($this->vita)->postJson($url,$search)->assertOk()->assertJsonCount(201,'unread_session_ids')
+            ->assertJsonCount(20,'items')->assertJsonPath('next',1)->assertJsonPath('total',201);
+        self::assertCount(2,$calls);self::assertSame($calls[0]['read_ids'],$calls[1]['read_ids']);
+        $mode='drift';$this->postJson($url,$search)->assertStatus(503);
+        $mode='duplicate';$this->postJson($url,$search)->assertStatus(503);
+        $mode='too_many';$before=count($calls);$this->postJson($url,$search)->assertStatus(503);
+        self::assertCount($before+1,$calls);
+    }
+
+    public function test_unread_session_filters_intersect_membership_and_reject_ghost_rows():void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        $a=str_repeat('a',32);$b=str_repeat('b',32);$c=str_repeat('c',32);$ghost=false;$sent=false;$last=[];
+        $svc=app(\App\Modules\Identity\Application\MailCenterStatus::class);
+        $svc->star($this->vita,self::BOX,$a,true);$svc->star($this->vita,self::BOX,$c,true);
+        Http::fake(function(Request $x)use($a,$b,$c,&$ghost,&$sent,&$last){
+            if(str_ends_with($x->url(),'/v1/settings'))return Http::response(['mailboxes'=>[['id'=>self::BOX,'read'=>true,'enabled'=>true]]]);
+            if(str_ends_with($x->url(),'/folders/all_mail/search')){
+                $last=$x->data();$ids=$ghost?[$c]:($x['include_ids']??[]);
+                return Http::response(['items'=>array_map(fn($id)=>['id'=>$id,'folder'=>$sent?'sent':'inbox'],$ids),'total'=>count($ids),'next'=>null]);
+            }
+            return Http::response($this->attestation());
+        });
+        $base='/account/mailboxes/'.self::BOX.'/workspace/folders';
+        $search=['query'=>'part','page'=>0,'limit'=>50,'sort'=>'asc'];
+        $this->actingAs($this->vita)->postJson($base.'/all_mail/search',$search+['unread_session_ids'=>[$a,$b],'status_filter'=>'star'])
+            ->assertOk()->assertJsonPath('items.0.id',$a)->assertJsonPath('total',1);
+        self::assertSame([$a],$last['include_ids']);self::assertSame('part',$last['query']);self::assertSame('asc',$last['sort']);
+        $this->postJson($base.'/all_mail/search',$search+['unread_session_ids'=>[]])->assertOk()->assertJsonPath('total',0);
+        $ghost=true;$this->postJson($base.'/all_mail/search',$search+['unread_session_ids'=>[$a,$b]])->assertStatus(503);
+        $ghost=false;$sent=true;$this->postJson($base.'/all_mail/search',$search+['unread_session_ids'=>[$a,$b]])->assertStatus(503);
+        $this->postJson($base.'/inbox/search',$search+['unread_session_ids'=>[$a]])->assertStatus(422);
+        $this->postJson($base.'/all_mail/search',$search+['unread_session_ids'=>[$a,$a]])->assertStatus(422);
+        $this->postJson($base.'/all_mail/search',$search+['unread_session_ids'=>[$a],'unread_only'=>true])->assertStatus(422);
+    }
+
 }

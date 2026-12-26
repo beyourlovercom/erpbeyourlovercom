@@ -83,21 +83,21 @@ describe('Mail Workspace performance and access scope', () => {
     })
 
     it('marks only an opened received message and fetches unread before pagination', async () => {
-        const unreadRows = rows.map(r => ({...r, unread:true, folder:'inbox' as const}))
+        const unreadRows = rows.map((r,i) => ({...r,id:String(i+1).repeat(32), unread:true, folder:'inbox' as const}))
         transport.get.mockResolvedValue({data:{text:'Fixture',message_id:'opaque',attachments:[],linked_orders:[],unread:true}})
         const w=current=view(false,false,unreadRows)
         await flushPromises()
         expect(transport.post.mock.calls.some(([url])=>url.endsWith('/read-state'))).toBe(false)
-        transport.post.mockResolvedValueOnce({data:{id:'fixture-a',unread:false}})
+        transport.post.mockResolvedValueOnce({data:{id:unreadRows[0].id,unread:false}})
         await rowButton(w,'Synthetic A').trigger('click')
         await flushPromises()
-        expect(transport.post).toHaveBeenCalledWith(base+'/messages/fixture-a/read-state',{read:true})
+        expect(transport.post).toHaveBeenCalledWith(base+'/messages/'+unreadRows[0].id+'/read-state',{read:true})
         expect(w.findAll('.exmail-message-row.read')).toHaveLength(1)
         expect(w.findAll('.exmail-message-row.unread')).toHaveLength(1)
-        transport.post.mockResolvedValueOnce({data:{items:[unreadRows[1]],total:1,next:null}})
+        transport.post.mockResolvedValueOnce({data:{items:[unreadRows[1]],total:1,next:null,unread_session_ids:[unreadRows[1].id]}})
         await w.findAll('button.exmail-tab').find(b=>b.text()==='未读')!.trigger('click')
         await flushPromises()
-        expect(transport.post).toHaveBeenCalledWith(base+'/folders/all_mail/search',{query:'',page:0,limit:20,sort:'desc',unread_only:true})
+        expect(transport.post).toHaveBeenCalledWith(base+'/folders/all_mail/search',{query:'',page:0,limit:20,sort:'desc',unread_only:true,capture_unread_session:true})
         expect(w.findAll('.exmail-message-row')).toHaveLength(1)
     })
 
@@ -922,5 +922,127 @@ describe('Vita operation-scoped uncertainty recovery',()=>{
         expect(w.text()).toContain('请检查填写内容')
         expect(w.text()).not.toContain('待核实或失败的发送操作')
         expect(t.sentPayloads).toHaveLength(0)
+    })
+})
+
+describe('Unread handling session identity freeze',()=>{
+    type FixtureRow=typeof rows[number]&{folder:'inbox';unread:boolean}
+    const make=(i:number):FixtureRow=>({id:i.toString(16).padStart(32,'0'),subject:'Unread '+i,from:'fixture@example.test',to:'support@example.test',date_header:'2026-12-26T00:00:00Z',snippet:'fixture',files:0,folder:'inbox',unread:true})
+    const tab=(w:ReturnType<typeof view>,name:string)=>w.findAll('button.exmail-tab').find(b=>b.text()===name)!
+    const refresh=(w:ReturnType<typeof view>)=>w.findAll('button').find(b=>b.text()==='刷新')!
+    function fixture(count=2){
+        let archive=Array.from({length:count},(_,i)=>make(i+1));let denied=false
+        const listCalls:Record<string,unknown>[]=[]
+        transport.get.mockImplementation((url:string)=>{
+            if(url.includes('/messages/')){
+                const id=url.split('/').at(-1), row=archive.find(r=>r.id===id)
+                if(!row)return Promise.reject({response:{status:404}})
+                return Promise.resolve({data:{...row,text:'Body '+row.subject,message_id:'opaque',attachments:[],linked_orders:[],reply_target:'fixture@example.test'}})
+            }
+            return Promise.resolve({data:{state:'idle',completed:0}})
+        })
+        transport.post.mockImplementation((url:string,data:any)=>{
+            if(url.endsWith('/read-state')){
+                const id=url.split('/').at(-2)!;archive=archive.map(r=>r.id===id?{...r,unread:!data.read}:r)
+                return Promise.resolve({data:{id,unread:!data.read}})
+            }
+            if(url.endsWith('/bulk-read-state')){
+                archive=archive.map(r=>data.ids.includes(r.id)?{...r,unread:!data.read}:r)
+                return Promise.resolve({data:{items:Object.fromEntries(data.ids.map((id:string)=>[id,!data.read])),skipped:0}})
+            }
+            if(url.endsWith('/statuses'))return Promise.resolve({data:{items:Object.fromEntries(archive.map(r=>[r.id,{unread:r.unread}]))}})
+            if(url.includes('/folders/')){
+                listCalls.push(data)
+                if(denied)return Promise.reject({response:{status:403}})
+                let matched=archive.filter(r=>data.capture_unread_session?r.unread:data.unread_session_ids?data.unread_session_ids.includes(r.id):true)
+                if(data.query)matched=matched.filter(r=>r.subject.toLowerCase().includes(data.query.toLowerCase()))
+                if(data.sort==='asc')matched=[...matched].reverse()
+                const items=matched.slice(data.page*data.limit,(data.page+1)*data.limit)
+                return Promise.resolve({data:{items,total:matched.length,next:(data.page+1)*data.limit<matched.length?data.page+1:null,
+                    ...(data.capture_unread_session?{unread_session_ids:matched.map(r=>r.id)}:{})}})
+            }
+            return Promise.resolve({data:{}})
+        })
+        return {rows:archive,listCalls,add:(i:number)=>{archive=[make(i),...archive]},remove:(i:number)=>{archive=archive.filter(r=>r.id!==make(i).id)},deny:()=>{denied=true}}
+    }
+    it('auto-read and manual refresh retain entry rows and active reader; re-entry admits new mail',async()=>{
+        const f=fixture();const w=current=view(true,false,f.rows,false,false,true,true);await flushPromises()
+        await tab(w,'未读').trigger('click');await flushPromises()
+        expect(w.text()).toContain('本次未读处理清单（2 封）已固定')
+        await rowButton(w,'Unread 1').trigger('click');await flushPromises()
+        expect(w.findAll('.exmail-message-row')).toHaveLength(2)
+        expect(w.findAll('.exmail-message-row.read')).toHaveLength(1)
+        expect(w.text()).toContain('Body Unread 1')
+        expect(f.listCalls.filter(x=>x.capture_unread_session)).toHaveLength(1)
+        f.add(3)
+        await refresh(w).trigger('click');await flushPromises()
+        expect(w.findAll('.exmail-message-row')).toHaveLength(2)
+        expect(w.text()).not.toContain('Unread 3')
+        expect(w.text()).toContain('Body Unread 1')
+        expect(f.listCalls.at(-1)).toMatchObject({unread_session_ids:f.rows.map(x=>x.id),refresh:true,page:0})
+        await tab(w,'收件箱').trigger('click');await flushPromises()
+        await tab(w,'未读').trigger('click');await flushPromises()
+        expect(w.findAll('.exmail-message-row')).toHaveLength(2)
+        expect(rowButton(w,'Unread 3')).toBeDefined()
+        expect(rowButton(w,'Unread 1')).toBeUndefined()
+        expect(f.listCalls.filter(x=>x.capture_unread_session)).toHaveLength(2)
+    })
+    it('bulk mark read and sort retain the same two IDs and update true badges',async()=>{
+        const f=fixture();const w=current=view(true,false,f.rows,false,false,true,true);await flushPromises()
+        await tab(w,'未读').trigger('click');await flushPromises()
+        await w.get('input[aria-label="选择本页邮件"]').setValue(true)
+        await w.findAll('button').find(b=>b.text()==='标为已读')!.trigger('click');await flushPromises()
+        expect(transport.post).toHaveBeenCalledWith(base+'/bulk-read-state',{ids:f.rows.map(r=>r.id),read:true})
+        expect(w.findAll('.exmail-message-row.read')).toHaveLength(2)
+        await w.get('button[aria-label="按时间升序"]').trigger('click');await flushPromises()
+        expect(f.listCalls.at(-1)).toMatchObject({sort:'asc',unread_session_ids:f.rows.map(r=>r.id)})
+        expect(w.findAll('.exmail-message-row.read')).toHaveLength(2)
+    })
+    it('pagination and search stay on snapshot even after page-one messages were marked read',async()=>{
+        const f=fixture(23);const w=current=view(true,false,f.rows,false,false,true,true);await flushPromises()
+        await tab(w,'未读').trigger('click');await flushPromises()
+        await rowButton(w,'Unread 1').trigger('click');await flushPromises()
+        expect(w.findAll('.exmail-message-row')).toHaveLength(20)
+        f.add(24)
+        await w.findAll('button').find(b=>b.text()==='下一页')!.trigger('click');await flushPromises()
+        expect(f.listCalls.at(-1)).toMatchObject({page:1,unread_session_ids:f.rows.map(r=>r.id)})
+        expect(w.findAll('.exmail-message-row')).toHaveLength(3)
+        expect(rowButton(w,'Unread 21')).toBeDefined()
+        expect(rowButton(w,'Unread 24')).toBeUndefined()
+        await w.findAll('button').find(b=>b.text()==='上一页')!.trigger('click');await flushPromises()
+        expect(w.findAll('.exmail-message-row')).toHaveLength(20)
+        expect(rowButton(w,'Unread 1')).toBeDefined()
+        const input=w.get('input[aria-label="搜索邮件"]')
+        await input.setValue('Unread 24')
+        await w.findAll('button').find(b=>b.text()==='搜索')!.trigger('click');await flushPromises()
+        expect(f.listCalls.at(-1)).toMatchObject({query:'Unread 24',unread_session_ids:f.rows.map(r=>r.id)})
+        expect(w.findAll('.exmail-message-row')).toHaveLength(0)
+    })
+    it('silent refresh keeps membership and does not disturb an open reply draft',async()=>{
+        const f=fixture();const w=current=view(true,false,f.rows,false,false,true,true);await flushPromises()
+        await tab(w,'未读').trigger('click');await flushPromises()
+        f.add(3)
+        window.dispatchEvent(new Event('online'));await flushPromises()
+        expect(f.listCalls.at(-1)).toMatchObject({refresh:true,unread_session_ids:f.rows.map(r=>r.id)})
+        expect(w.findAll('.exmail-message-row')).toHaveLength(2)
+        await rowButton(w,'Unread 1').trigger('click');await flushPromises()
+        await w.findAll('.exmail-reader-bar button').find(b=>b.text()==='回复')!.trigger('click');await flushPromises()
+        await w.get('.modal textarea').setValue('Draft survives')
+        const before=f.listCalls.length
+        window.dispatchEvent(new Event('online'));await flushPromises()
+        expect(f.listCalls).toHaveLength(before)
+        expect(w.get('.modal textarea').element).toHaveProperty('value','Draft survives')
+    })
+    it('authoritative deletion and revocation remove ghost data rather than pinning content',async()=>{
+        const f=fixture();const w=current=view(true,false,f.rows,false,false,true,true);await flushPromises()
+        await tab(w,'未读').trigger('click');await flushPromises()
+        await rowButton(w,'Unread 1').trigger('click');await flushPromises()
+        f.remove(1)
+        await refresh(w).trigger('click');await flushPromises()
+        expect(w.findAll('.exmail-message-row')).toHaveLength(1)
+        expect(w.text()).not.toContain('Body Unread 1')
+        f.deny();await refresh(w).trigger('click');await flushPromises()
+        expect(w.findAll('.exmail-message-row')).toHaveLength(0)
+        expect(w.text()).not.toContain('本次未读处理清单')
     })
 })
