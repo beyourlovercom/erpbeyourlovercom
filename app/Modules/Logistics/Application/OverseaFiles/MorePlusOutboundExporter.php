@@ -33,6 +33,8 @@ final class MorePlusOutboundExporter
     {
         $rows = [];
         foreach ($shipments as $shipment) {
+            $this->validateShipment($shipment);
+            $this->references->reserveWarehouse($shipment->order);
             foreach ($this->rows($shipment) as $row) {
                 $rows[] = $row;
             }

@@ -228,6 +228,11 @@ final class HualeiGateway
             if ($factory->prepare($orderId, $declarations, $dutyType, $pieces) !== $payload) {
                 throw new RuntimeException('SPEEDA_ORDER_CHANGED');
             }
+            try {
+                app(WarehouseOrderReference::class)->reserveWarehouse($order, $payload['order_customerinvoicecode']);
+            } catch (\DomainException $e) {
+                throw new RuntimeException('SPEEDA_REFERENCE_INVALID', 0, $e);
+            }
             $state = WarehouseDispatchState::create([
                 'shipment_id' => $shipment->id, 'order_id' => $order->id, 'warehouse_id' => $shipment->warehouse_id,
                 'provider' => 'speeda', 'status' => 'in_flight', 'last_checked_at' => now(),

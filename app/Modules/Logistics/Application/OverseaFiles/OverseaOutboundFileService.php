@@ -34,8 +34,13 @@ final class OverseaOutboundFileService
                 || filled($shipment->tracking_number)), 409, '子订单已有实际物流，请使用专用补发流程。');
         $base = trim((string) $this->references()->warehouse($order));
         abort_if($base === '', 422, '订单缺少仓库参考单号。');
-        $reference = $this->wms->uniqueUsSmReference($base);
-        $suffix = substr($reference, -13);
+        $this->wms->validateShipment('us-3sm', $shipment);
+        try {
+            $reference = $this->references()->reserveWarehouse($order, $base);
+        } catch (\DomainException $e) {
+            abort(422, $e->getMessage());
+        }
+        $suffix = substr(hash('sha256', $reference), 0, 13);
 
         return [
             'filename' => sprintf('007-us-3sm-%d-%s.xlsx', $order->id, $suffix),
@@ -78,6 +83,8 @@ final class OverseaOutboundFileService
                     'ca' => $this->canada->validateShipment($shipment),
                     default => abort(404, '未知海外仓。'),
                 };
+                $warehouseKey === 'ca' ? $this->references()->reserveCanada($shipment->order)
+                    : $this->references()->reserveWarehouse($shipment->order);
                 $ready->push($shipment);
             } catch (HttpExceptionInterface|\DomainException|\InvalidArgumentException $error) {
                 if ($error instanceof HttpExceptionInterface

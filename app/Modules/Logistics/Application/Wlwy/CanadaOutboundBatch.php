@@ -165,7 +165,6 @@ final class CanadaOutboundBatch
             || $order->fulfillment_role !== 'original' || $order->order_kind?->value !== 'fulfillment_derived'
             || FulfillmentOriginalIdentity::generation($suffix) === null
             || strcasecmp((string) $order->erp_order_id, (string) $parent->erp_order_id.$suffix) !== 0
-            || strcasecmp($this->refs->canada($order), $this->refs->canada($parent).$suffix) !== 0
             || $parent->originalFulfillmentChildren()->where('fulfillment_suffix', $suffix)->count() !== 1) {
             throw new RuntimeException('CA_SPLIT_IDENTITY_INVALID');
         }
@@ -235,7 +234,7 @@ final class CanadaOutboundBatch
             }
         }
 
-        return ['customer_code' => $customer, 'ref_no' => $this->refs->canada($order),
+        return ['customer_code' => $customer, 'ref_no' => $this->canadaReference($order),
             'from_warehouse_code' => 'CA02', 'consignment_type' => 'S',
             'logistics_service_info' => ['logistics_product_code' => 'CAPOST'],
             'oconsignment_desc' => $desc, 'oconsignment_sku' => array_map(
@@ -254,6 +253,15 @@ final class CanadaOutboundBatch
             // Supplemental diagnostics may not interrupt independent batch processing.
             report($error);
             return [];
+        }
+    }
+
+    private function canadaReference(Order $order): string
+    {
+        try {
+            return $this->refs->canada($order);
+        } catch (\DomainException $e) {
+            throw new RuntimeException('CA_REFERENCE_INVALID', 0, $e);
         }
     }
 
@@ -281,7 +289,7 @@ final class CanadaOutboundBatch
                     'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_SPLIT_IDENTITY_INVALID', 'CA_SPLIT_PARENT_ALREADY_SUBMITTED', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
                     'CA_HOLD_MISSING', 'CA_HOLD_MISMATCH', 'CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT',
                     'CA_CUSTOMER_NOT_CONFIGURED', 'CA_ADDRESS_INCOMPLETE', 'CA_FINAL_SKU_INVALID',
-                    'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG',
+                    'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG', 'CA_REFERENCE_INVALID',
                 ], true) ? $error->getMessage() : 'CA_PRECHECK_FAILED';
                 $rows[] = ['order_id' => $id, 'order_no' => $o?->erp_order_id ?? (string) $id, 'ready' => false, 'blockers' => [$code],
                     'stock_details' => $this->stockDetails($o, $code)];
@@ -375,6 +383,13 @@ final class CanadaOutboundBatch
                             if (! hash_equals($claim['payload_hash'], hash('sha256', json_encode($body, JSON_THROW_ON_ERROR)))) {
                                 throw new RuntimeException('CA_ORDER_CHANGED');
                             }
+                            if (! $dry) {
+                                try {
+                                    $this->refs->reserveCanada($locked, $row['reference']);
+                                } catch (\DomainException $e) {
+                                    throw new RuntimeException('CA_REFERENCE_INVALID', 0, $e);
+                                }
+                            }
                             if (! $dry && ! $this->reservations->activeForOrder($orderId)) {
                                 $operator = User::findOrFail($actor);
                                 $this->stock->sync($locked, (int) $locked->shipment->warehouse_id, $operator, 'CA', true);
@@ -398,7 +413,7 @@ final class CanadaOutboundBatch
                             'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_SPLIT_IDENTITY_INVALID', 'CA_SPLIT_PARENT_ALREADY_SUBMITTED', 'CA_HOLD_MISSING', 'CA_HOLD_MISMATCH',
                             'CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
                             'CA_CUSTOMER_NOT_CONFIGURED', 'CA_ADDRESS_INCOMPLETE', 'CA_FINAL_SKU_INVALID',
-                            'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG', 'CA_PRECHECK_FAILED'], true)) {
+                            'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG', 'CA_REFERENCE_INVALID', 'CA_PRECHECK_FAILED'], true)) {
                             throw $error;
                         }
                         $excluded[] = ['order_id' => $claim['order_id'], 'order_no' => $claim['order_no'],

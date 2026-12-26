@@ -39,6 +39,8 @@ final class CanadaOutboundExporter
     {
         $rows = [];
         foreach ($shipments as $shipment) {
+            $this->validateShipment($shipment);
+            $this->references->reserveCanada($shipment->order);
             $rows[] = $this->row($shipment);
         }
 

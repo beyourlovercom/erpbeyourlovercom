@@ -44,12 +44,14 @@ final class Wms64OutboundExporter
             if ($warehouseKey === 'us-3sm') {
                 $order = $shipment->order;
                 abort_unless($order, 422, '仓库导出找不到订单。');
-                $reference = $this->uniqueUsSmReference($this->references->warehouse($order));
+                $reference = $this->references->reserveWarehouse($order);
                 $row = $this->row($warehouseKey, $shipment, $reference);
                 $row[4] = $reference;
                 $rows[] = $row;
             } else {
-                $rows[] = $this->row($warehouseKey, $shipment);
+                $this->validateShipment($warehouseKey, $shipment);
+                $reference = $this->references->reserveWarehouse($shipment->order);
+                $rows[] = $this->row($warehouseKey, $shipment, $reference);
             }
         }
 
@@ -57,8 +59,8 @@ final class Wms64OutboundExporter
     }
 
     /**
-     * Staff-controlled single-order manual OMS import. Each download has
-     * a new provider identity; all historical OMS orders remain untouched.
+     * Staff-controlled single-order manual OMS import. Ordinary repeated downloads
+     * retain one provider identity. Explicit reship remains independent.
      */
     public function exportManualUsSmOrder(Shipment $shipment, string $providerReference): string
     {
