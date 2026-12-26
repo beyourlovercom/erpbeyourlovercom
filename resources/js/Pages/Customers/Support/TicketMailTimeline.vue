@@ -10,8 +10,8 @@ function timestamp(value: number) {
 }
 const records=computed(()=>[
     ...props.timeline.entries.map(entry=>({key:'mail:'+entry.id,when:entry.receivedAt,kind:entry.direction==='sent'?'sent':'inbox',
-        text:entry.subject?.trim()||'（无主题）',actor:entry.actorId})),
-    ...props.notes.map(note=>({key:'note:'+note.id,when:note.recordedAt??0,kind:'note',text:note.body,actor:note.recorded_by}))
+        text:entry.subject?.trim()||'（无主题）',actor:entry.actorId,url:entry.url})),
+    ...props.notes.map(note=>({key:'note:'+note.id,when:note.recordedAt??0,kind:'note',text:note.body,actor:note.recorded_by,url:undefined}))
 ].sort((a,b)=>b.when-a.when||a.key.localeCompare(b.key)))
 const waiting=computed(()=>{
     if(['resolved','closed'].includes(props.ticketStatus))return '工单已结案'
@@ -36,7 +36,7 @@ const waiting=computed(()=>{
     <ol v-else class="mail-timeline">
       <li v-for="entry in records" :key="entry.key">
         <span><strong>{{ entry.kind==='note'?'内部备注':entry.kind==='sent'?'Vita 回复 · 发信服务已接收':'客户来信' }}</strong><template v-if="entry.kind==='note'"> · 员工 #{{entry.actor}}</template><time v-if="timestamp(entry.when)" :datetime="timestamp(entry.when)?.iso"> · {{ timestamp(entry.when)?.label }}</time></span>
-        <p :class="{note:entry.kind==='note'}"><template v-if="entry.kind==='sent'">回复关联原邮件：</template>{{entry.text}}</p>
+        <p :class="{note:entry.kind==='note'}"><template v-if="entry.kind==='sent'">回复关联原邮件：</template>{{entry.text}} <a v-if="entry.url" :href="entry.url" target="_blank" rel="noopener">查看原邮件 ↗</a></p>
       </li>
     </ol>
   </article>

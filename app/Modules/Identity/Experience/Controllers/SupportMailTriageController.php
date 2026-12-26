@@ -147,14 +147,16 @@ final class SupportMailTriageController
                 $data=$service->search($actor,$mailbox,$message,$input['query']);
             } else {
                 $input=$request->validate([
-                    'revision'=>'required|integer|min:0','order_id'=>'required|integer|min:1',
-                    'order_number'=>'required|string|max:100',
+                    'revision'=>'required|integer|min:0','order_id'=>'nullable|integer|min:1',
+                    'order_number'=>'nullable|string|max:100','without_order'=>'sometimes|boolean',
                     'subject'=>'required|string|max:120',
                     'issue'=>['required',Rule::in(array_keys(SupportMailManualTicket::ISSUES))],
                     'priority'=>['required',Rule::in(CustomerSupportTicketController::PRIORITIES)],
                     'note'=>'nullable|string|max:4000','allow_existing'=>'required|boolean',
                     'customer_id'=>'prohibited',
                 ]);
+                $without = (bool)($input['without_order'] ?? false);
+                abort_if($without ? (!empty($input['order_id']) || !empty($input['order_number'])) : (empty($input['order_id']) || empty($input['order_number'])),422,'请确认所选订单或明确选择暂不关联。');
                 $data=$service->create($actor,$mailbox,$message,$input);
             }
             return response()->json($data)->header('Cache-Control','private, no-store');
@@ -199,6 +201,7 @@ final class SupportMailTriageController
                 $manualEnabled=app(SupportMailTimeline::class)->availableTo($actor) && $actor->hasPermission('customers.operate');
                 $payload['manualLinksEnabled']=$manualEnabled;
                 $payload['manualCreateEnabled']=SupportMailManualTicket::allowed($actor,$mailbox);
+                if ($input['op'] === 'list') $payload['boundOrders']=app(SupportMailManualTicket::class)->boundOrders($actor,$mailbox,$message);
                 $enabled=app(SupportMailThreadProjection::class)->enabled() && app(SupportMailTimeline::class)->availableTo($actor);
                 $payload['suggestionsEnabled']=$enabled;
                 $payload['canManageTickets']=$enabled && $actor->hasPermission('customers.operate');

@@ -43,6 +43,16 @@ afterEach(() => {
 })
 
 describe('Mail Workspace performance and access scope', () => {
+    it('opens a linked mail outside the current list through the exact authorized endpoint', async()=>{
+        const mid='a'.repeat(32)
+        transport.post.mockResolvedValueOnce({data:{items:rows,total:rows.length}})
+        transport.get.mockResolvedValue({data:{...rows[0],id:mid,text:'Linked body',message_id:'opaque',attachments:[],linked_orders:[],unread:false}})
+        const w=current=mount(MailWorkspace,{props:{account:{id:'fixture',address:'support@example.test',send:false,manage:false,sync_days:2,enabled:true,support_readonly:true},canOrders:true,initialMessage:mid},global:{stubs:{AuthenticatedLayout:{template:'<main><slot /></main>'},OrderQuickView:true}}})
+        await flushPromises()
+        expect(transport.get).toHaveBeenCalledWith(base+'/messages/'+mid,expect.anything())
+        expect(w.text()).toContain('Linked body')
+    })
+
     it('submits shared order search terms and does not retain hidden selections across searches', async () => {
         transport.get.mockResolvedValue({data:{text:'Fixture',message_id:'opaque',attachments:[],linked_orders:[],unread:false}})
         const w=current=view()

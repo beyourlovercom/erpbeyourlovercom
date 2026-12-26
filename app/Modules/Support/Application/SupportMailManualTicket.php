@@ -9,6 +9,7 @@ use App\Modules\Orders\Application\OrderKind;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Support\Application\TicketOS\TicketDiagnosisService;
 use App\Modules\Support\Application\TicketOS\TicketOrderLinkService;
+use App\Modules\Support\Application\TicketOS\TicketOrderSearch;
 use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
 use App\Modules\Support\Infrastructure\Models\SupportTicket;
 use Illuminate\Support\Facades\DB;
@@ -69,6 +70,17 @@ final class SupportMailManualTicket
         return DB::table('support_mail_index')->where('id', $message)->where('direction','inbox');
     }
 
+    public function boundOrders(User $actor, string $mailbox, string $message): array
+    {
+        if (!self::allowed($actor,$mailbox)) return [];
+        $ids = DB::table('mail_business_links')->where(compact('mailbox','message') + ['object_type'=>'order'])
+            ->whereNull('removed_at')->pluck('object_id')->unique();
+        return $this->orders($actor)->whereKey($ids)->get()->map(fn (Order $order) => [
+            'id'=>(int)$order->id,'number'=>$this->number($order),'status'=>$order->order_status->value,
+            'openTickets'=>$this->openTickets($order),
+        ])->values()->all();
+    }
+
     public function search(User $actor, string $mailbox, string $message, string $term): array
     {
         abort_unless(self::allowed($actor,$mailbox),403);
@@ -78,9 +90,7 @@ final class SupportMailManualTicket
         abort_if($term==='',422,'请输入订单号。');
         $orders=$this->orders($actor);
         if (strlen($term)>=3) {
-            $escaped=strtr(strtolower($term), ['!'=>'!!','%'=>'!%','_'=>'!_']);
-            $orders->where(fn ($q) => $q->whereRaw("LOWER(external_order_number) LIKE ? ESCAPE '!'", ['%'.$escaped.'%'])
-                ->orWhereRaw("LOWER(erp_order_id) LIKE ? ESCAPE '!'", ['%'.$escaped.'%']));
+            $orders->whereIn('id', TicketOrderSearch::family(TicketOrderSearch::matching(TicketOrderSearch::visible($actor), $term, true)));
         } else {
             $orders->where(fn ($q) => $q->where('external_order_number',$term)->orWhere('erp_order_id',$term));
         }
@@ -105,11 +115,19 @@ final class SupportMailManualTicket
             $scope=compact('mailbox','message')+['object_type'=>'support_ticket'];
             abort_if(DB::table('mail_business_links')->where($scope)->whereNull('removed_at')->exists(),
                 409,'当前邮件已关联工单，请查看或先撤回关联。');
-            $order=$this->orders($actor)->whereKey((int)$input['order_id'])->lockForUpdate()->firstOrFail();
-            abort_unless(TicketWorkbenchAccess::orderAllowed($actor,$order),404);
-            KolOrderAccessScope::authorize($actor,$order);
-            abort_if($this->number($order)!==$input['order_number'],409,'所选订单已变化，请重新搜索。');
-            abort_if($this->openTickets($order)>0 && !($input['allow_existing']??false),409,'此订单已有未完结工单，请核对后选择关联或确认新问题。');
+            $without = (bool)($input['without_order'] ?? false);
+            $order = null;
+            if ($without) {
+                // An existing explicit mail/order link must not silently be discarded.
+                abort_if(DB::table('mail_business_links')->where(compact('mailbox','message')+['object_type'=>'order'])->whereNull('removed_at')->exists(),
+                    409,'邮件已关联订单，请重新打开选择对应订单。');
+            } else {
+                $order=$this->orders($actor)->whereKey((int)$input['order_id'])->lockForUpdate()->firstOrFail();
+                abort_unless(TicketWorkbenchAccess::orderAllowed($actor,$order),404);
+                KolOrderAccessScope::authorize($actor,$order);
+                abort_if($this->number($order)!==$input['order_number'],409,'所选订单已变化，请重新搜索。');
+                abort_if($this->openTickets($order)>0 && !($input['allow_existing']??false),409,'此订单已有未完结工单，请核对后选择关联或确认新问题。');
+            }
             // Compare-and-swap the existing revision inside this same transaction.
             // A retry of a confirmed request cannot allocate a second ticket number.
             abort_unless((clone $mail)->where('revision',$revision)->update(['revision'=>$revision+1])===1,409,'邮件关联已变化，请重新打开核对。');
@@ -118,9 +136,9 @@ final class SupportMailManualTicket
             $description='问题类型：'.$issue.($note===''?'':"\n".$note);
             $ticket=$this->tickets->create([
                 'customer_id'=>null,'subject'=>trim($input['subject']),'description'=>$description,'priority'=>$input['priority'],
-            ],$actor);
+            ],$actor,$without);
             // Existing ticket sequence and canonical order linking; no customer dependency.
-            $this->orderLinks->link($actor,$ticket,$order);
+            if ($order) $this->orderLinks->link($actor,$ticket,$order);
             $this->diagnosis->add($actor,$ticket,[
                 'category'=>$input['issue']==='lost'?'lost':'other','symptom'=>$issue,'responsibility'=>'unconfirmed',
             ]);

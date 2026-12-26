@@ -14,12 +14,12 @@ final class SupportTicketService
 {
     public function __construct(private readonly AuditRecorder $audit) {}
 
-    public function create(array $attributes, ?Authenticatable $actor): SupportTicket
+    public function create(array $attributes, ?Authenticatable $actor, bool $unboundSupportMail = false): SupportTicket
     {
-        return DB::transaction(function () use ($attributes, $actor): SupportTicket {
+        return DB::transaction(function () use ($attributes, $actor, $unboundSupportMail): SupportTicket {
             $now = now();
             $ticket = new SupportTicket(array_merge($attributes, [
-                'source_type' => 'manual', 'source_provider' => null, 'external_ticket_id' => null,
+                'source_type' => 'manual', 'source_provider' => $unboundSupportMail ? 'support_mail_unbound' : null, 'external_ticket_id' => null,
                 'status' => 'open', 'priority' => $attributes['priority'] ?? 'normal',
                 'opened_at' => $now, 'last_activity_at' => $now,
             ]));

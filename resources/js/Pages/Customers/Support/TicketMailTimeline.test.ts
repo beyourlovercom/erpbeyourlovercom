@@ -15,6 +15,13 @@ describe('Ticket mail timeline', () => {
         expect(wrapper.find('time').attributes('datetime')).toBe('2026-01-01T00:00:00.000Z')
     })
 
+    it('opens exact original mail through the workspace link',()=>{
+        const url='/mail/workspace/'+ 'a'.repeat(32)+'?message='+ 'b'.repeat(32)
+        const wrapper=mount(TicketMailTimeline,{props:{timeline:{total:1,entries:[{id:'b'.repeat(32),subject:'Fixture',receivedAt:1,direction:'inbox',url}]}}})
+        expect(wrapper.get('a').attributes('href')).toBe(url)
+        expect(wrapper.get('a').attributes('rel')).toBe('noopener')
+    })
+
     it('renders a true empty state without dummy entries', () => {
         const wrapper = mount(TicketMailTimeline, { props: { timeline: { total: 0, entries: [] } } })
         expect(wrapper.text()).toContain('暂无可查看的关联邮件')

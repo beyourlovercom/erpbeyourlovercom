@@ -132,6 +132,7 @@ final class MailboxWorkspaceController
             'readOnlySupport' => $mailbox === SupportTriageAccess::mailbox() && !SupportTriageAccess::allows($request->user()),
             'statusIconsEnabled' => app(MailCenterStatus::class)->enabled($request->user(),$mailbox),
             'initialFolder' => $request->query('view') === 'unread' ? 'unread' : 'inbox',
+            'initialMessage' => is_string($request->query('message')) && preg_match('/^[a-f0-9]{32}$/D', $request->query('message')) ? $request->query('message') : null,
             'canSwitch' => SupportTriageAccess::canSwitch($request->user()),
             'canLinkTickets' => $mailbox === SupportTriageAccess::mailbox()
                 && SupportTriageAccess::allows($request->user())
