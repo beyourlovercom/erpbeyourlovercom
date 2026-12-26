@@ -156,6 +156,20 @@ const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.include
 const sendMode = computed(() => mailSenderPresentation(props.account))
 const statusIcons = computed(() => props.statusIconsEnabled === true && props.account.support_readonly === true)
 const statusFilter = ref('')
+// Membership is fixed only for this open Unread workspace. Read status and
+// mailbox authorization still come from the real backend on every operation.
+const unreadSessionIds=ref<string[]|null>(null)
+function validUnreadIds(value:unknown):value is string[]{
+    return Array.isArray(value)&&value.length<=1000&&value.every(id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id))
+        &&new Set(value).size===value.length
+}
+function unreadRowsValid(value:unknown,ids:string[]):value is Row[]{
+    if(!Array.isArray(value))return false
+    const allowed=new Set(ids)
+    return value.every(row=>row&&typeof row.id==='string'&&allowed.has(row.id)&&row.folder==='inbox')
+        &&new Set(value.map(row=>row.id)).size===value.length
+}
+
 const statusFilters = [{id:'',label:'全部'},{id:'unread',label:'✉ 未读'},{id:'replied',label:'↩ 已回复'},{id:'attachments',label:'📎 有附件'},{id:'pending',label:'◷ 待确认'},{id:'failed',label:'! 失败'},{id:'forwarded',label:'↪ 已转发'},{id:'star',label:'★ 星标'},{id:'ticket',label:'▣ 工单'}]
 const canStatusFilter = computed(()=>statusIcons.value && ['inbox','all_mail','unread','sent'].includes(view.value))
 function statusFields(r:Row) {
@@ -313,8 +327,9 @@ function toolbarAction(action: ExmailAction) {
     })
     if(['pageRead','bulkRead','bulkUnread'].includes(action.kind)&&statusIcons.value&&action.ids?.length&&!isOutboxView(view.value))return run(async()=>{
         const data=await post('/bulk-read-state',{ids:action.ids,read:action.kind!=='bulkUnread'})
+        readStateRevision++
         for(const [id,unread] of Object.entries(data.items||{}))if(typeof unread==='boolean')statusPatch(id,{unread})
-        if(view.value==='unread'||statusFilter.value==='unread')await load(view.value,history.value,true)
+        if(view.value!=='unread'&&statusFilter.value==='unread')await load(view.value,history.value,true)
         if(data.skipped)notice.value='部分邮件不属于收件箱，未修改。'
     })
     if (!selected.value || action.messageId !== selected.value.id) return
@@ -423,28 +438,53 @@ async function submitFolderSearch() {
         ? 'all_mail' : !appliedQuery.value && view.value === 'all_mail' ? searchOrigin.value : view.value
     await load(target, [], true)
 }
+function statusSearch(){
+    return statusIcons.value&&statusFilter.value&&statusFilter.value!=='unread'?{status_filter:statusFilter.value}:{}
+}
+function searchFor(cursors:Cursor[]){
+    const cursor=cursors.at(-1)
+    return {query:appliedQuery.value,page:typeof cursor==='number'?cursor:0,limit:pageSize.value,sort:selectedSort.value}
+}
 async function load(key: string, cursors: Cursor[] = [], keepQuery = false) {
     if (key === 'vita_sent' && !sendMode.value.vita) return
     const scope = accountRevision
+    const enteringUnread=key==='unread'&&(view.value!=='unread'||unreadSessionIds.value===null)
+    if(key!=='unread'||enteringUnread)unreadSessionIds.value=null
     stopPrefetch()
     closeReader()
     readCache.clear()
     if (view.value !== key && !keepQuery) { q.value = ''; appliedQuery.value = ''; searchOrigin.value = key; statusFilter.value='' }
+    if(enteringUnread){q.value='';appliedQuery.value='';searchOrigin.value='unread';statusFilter.value='';cursors=[]}
     view.value = key
     openedOutbox.value = undefined
     rows.value = []
     folderTotal.value = null
     next.value = undefined
     history.value = cursors
-    const cursor = cursors.at(-1)
-    const search = { query: appliedQuery.value, page: typeof cursor === 'number' ? cursor : 0, limit: pageSize.value, sort: selectedSort.value }
-    const statusQuery = statusIcons.value&&statusFilter.value&&statusFilter.value!=='unread'?{status_filter:statusFilter.value}:{}
+    const search=searchFor(cursors)
+    const statusQuery=statusSearch()
     const unreadFilter=key==='unread'||statusFilter.value==='unread'
-    const data = isOutboxView(key)
-        ? (await axios.get(base + '/outbox')).data
-        : folders[key] ? await post('/folders/' + (unreadFilter ? 'all_mail' : key) + '/search', {...search,...statusQuery,...(unreadFilter?{unread_only:true}:{})})
-        : await mark({ op: 'view', tag: key, ...search })
+    const unreadParams=key==='unread'
+        ? enteringUnread?{unread_only:true,capture_unread_session:true}:{unread_session_ids:unreadSessionIds.value!}
+        : unreadFilter?{unread_only:true}:{}
+    let data
+    try{
+        data = isOutboxView(key)
+            ? (await axios.get(base + '/outbox')).data
+            : folders[key] ? await post('/folders/' + (unreadFilter ? 'all_mail' : key) + '/search', {...search,...statusQuery,...unreadParams})
+            : await mark({ op: 'view', tag: key, ...search })
+    }catch(e){
+        if(enteringUnread&&!accessDenied(e))throw new Error('未能完整建立本次未读清单，请稍后刷新或先在收件箱处理。')
+        throw e
+    }
     if (scope !== accountRevision || blocked.value) return
+    if(key==='unread'){
+        if(enteringUnread){
+            if(!validUnreadIds(data.unread_session_ids)||data.total!==data.unread_session_ids.length
+                ||!unreadRowsValid(data.items,data.unread_session_ids))throw new Error('未读清单未能完整核实，请刷新后重试。')
+            unreadSessionIds.value=[...data.unread_session_ids]
+        }else if(!unreadRowsValid(data.items,unreadSessionIds.value!))throw new Error('未读清单返回异常，请刷新后重试。')
+    }
     rows.value = key === 'vita_sent' ? (data.items as Row[]).filter(r => r.state === 'accepted') : data.items
     next.value = key === 'vita_sent' ? undefined : data.next
     folderTotal.value = key === 'vita_sent' ? rows.value.length : typeof data.total === 'number' ? data.total : null
@@ -452,6 +492,53 @@ async function load(key: string, cursors: Cursor[] = [], keepQuery = false) {
     if (scope === accountRevision && !blocked.value) schedulePrefetch()
 }
 
+/** Refresh the same unread session page, not the changing unread predicate.
+ * Keep active reader, draft and current page. A genuinely removed/inaccessible
+ * row is never reinserted just because it was in the entry membership.
+ */
+async function refreshUnreadPage(signal?:AbortSignal,manual=false):Promise<boolean>{
+    if(view.value!=='unread'||signal?.aborted||blocked.value||panel.value||loadingMessage.value||(!manual&&busy.value))return false
+    const ids=unreadSessionIds.value
+    if(ids===null){
+        if(manual){await load('unread');return true}
+        return false
+    }
+    const scope=accountRevision,revision=readStateRevision,search=searchFor(history.value),status=statusSearch()
+    const active=activeRow.value?.id
+    const oldVisible=active?rows.value.some(r=>r.id===active):false
+    const unchanged=()=>!signal?.aborted&&scope===accountRevision&&!blocked.value&&view.value==='unread'
+        &&unreadSessionIds.value===ids&&revision===readStateRevision&&!panel.value&&!loadingMessage.value
+        &&JSON.stringify(searchFor(history.value))===JSON.stringify(search)&&JSON.stringify(statusSearch())===JSON.stringify(status)
+        &&activeRow.value?.id===active
+    const data=await post('/folders/all_mail/search',{...search,...status,unread_session_ids:ids,refresh:true},signal)
+    if(!unchanged())return false
+    if(!unreadRowsValid(data.items,ids))throw new Error('未读清单返回异常，原视图已保留。')
+    if(JSON.stringify(rows.value)!==JSON.stringify(data.items))rows.value=data.items
+    next.value=data.next
+    folderTotal.value=typeof data.total==='number'?data.total:null
+    if(active&&oldVisible){
+        const fresh=(data.items as Row[]).find(r=>r.id===active)
+        if(fresh){
+            statusPatch(active,{unread:fresh.unread,starred:fresh.starred,reply_accepted_at:fresh.reply_accepted_at,
+                forward_accepted_at:fresh.forward_accepted_at,send_pending:fresh.send_pending,send_failed:fresh.send_failed,
+                ticket_linked:fresh.ticket_linked,reply_unknown:fresh.reply_unknown})
+        }else{
+            // A missing row can also mean an explicit filter/page shift.
+            // Reauthorize the original ID instead of guessing that it is deleted.
+            try{
+                const {data:detail}=await axios.get(base+'/messages/'+active)
+                if(unchanged()&&detail&&typeof detail.unread==='boolean')statusPatch(active,{unread:detail.unread})
+            }catch(e){
+                if(unchanged()){
+                    if(accessDenied(e))invalidateAccess()
+                    else if(axios.isAxiosError(e)&&e.response?.status===404){closeReader();readCache.clear()}
+                    else notice.value='未能重新核实原邮件，请稍后刷新。'
+                }
+            }
+        }
+    }
+    return true
+}
 // Never persist mail in browser storage. A cached body is a previously authorized
 // projection in this open mailbox, not authorization for further operations.
 // Each click revalidates against the current ERP/007 permission gates.
@@ -481,6 +568,7 @@ function closeReader() {
 }
 function invalidateAccess() {
     blocked.value = true
+    unreadSessionIds.value=null
     closeReader()
     readCache.clear()
     rows.value = []
@@ -542,13 +630,15 @@ async function setReadState(id: string, read: boolean) {
         const data = await post('/messages/' + id + '/read-state', {read})
         if (scope !== accountRevision || blocked.value || typeof data.unread !== 'boolean') return
         const unread = data.unread
-        rows.value = rows.value.map(r => r.id === id ? {...r, unread} : r)
-        if (activeRow.value?.id === id) activeRow.value = {...activeRow.value, unread}
-        if (selected.value?.id === id) selected.value = {...selected.value, unread}
-        if ((folder === 'unread'||statusFilter.value==='unread') && view.value === folder && revision === readStateRevision) {
+        const stillLatest=revision===readStateRevision
+        // Invalidate any earlier silent status/list response after the confirmed
+        // local mark. Never remove an entry just because it is now read.
+        readStateRevision++
+        statusPatch(id,{unread})
+        if (folder!=='unread'&&statusFilter.value==='unread'&&view.value===folder&&stillLatest) {
             const cursor = history.value.at(-1), query = appliedQuery.value, sort = selectedSort.value
             const result = await post('/folders/all_mail/search', {query, page: typeof cursor === 'number' ? cursor : 0, limit: pageSize.value, sort, unread_only: true,...(statusFilter.value&&statusFilter.value!=='unread'?{status_filter:statusFilter.value}:{})})
-            if (scope === accountRevision && !blocked.value && view.value === folder && revision === readStateRevision && history.value.at(-1) === cursor && appliedQuery.value === query && selectedSort.value === sort) {
+            if (scope === accountRevision && !blocked.value && view.value === folder && revision + 1 === readStateRevision && history.value.at(-1) === cursor && appliedQuery.value === query && selectedSort.value === sort) {
                 rows.value = result.items; next.value = result.next
                 folderTotal.value = typeof result.total === 'number' ? result.total : null
             }
@@ -652,11 +742,12 @@ function backgroundAllowed(){
         !panel.value && !document.hidden && props.account.enabled
 }
 async function refreshFolderSilently(key:string,signal?:AbortSignal,manual=false){
+    if(key==='unread')return refreshUnreadPage(signal,manual)
     if(signal?.aborted||blocked.value||view.value!==key||activeRow.value||panel.value||
         history.value.length||q.value||appliedQuery.value||statusFilter.value||loadingMessage.value||
         (!manual&&busy.value))return false
     const scope=accountRevision,limit=pageSize.value,sort=selectedSort.value
-    const data=await post('/folders/'+(key==='unread'?'all_mail':key)+'/search',{query:'',page:0,limit,sort,refresh:true,...(key==='unread'?{unread_only:true}:{})},signal)
+    const data=await post('/folders/'+key+'/search',{query:'',page:0,limit,sort,refresh:true},signal)
     if(signal?.aborted||scope!==accountRevision||blocked.value||view.value!==key||
         activeRow.value||panel.value||history.value.length||q.value||appliedQuery.value||
         statusFilter.value||loadingMessage.value||(!manual&&busy.value)||pageSize.value!==limit||selectedSort.value!==sort)return false
@@ -1104,7 +1195,7 @@ async function send() {
       :folder-link-selected="canOpenSupportAllMail && view === 'unread'" :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
       :notice="notice" :status-icons="statusIcons" :show-outbox-body="sendMode.vita && view === 'vita_sent'" :can-select="view !== 'vita_sent'" :can-previous="!!history.length" :can-next="!!next"
       :status-text="syncStatusText"
-      @folder="run(() => load($event))" @search="q = $event" @submit-search="run(submitFolderSearch)" @sort="run(async () => { selectedSort = $event; await load(view) })"
+      @folder="run(async()=>{if($event==='unread'&&view==='unread')await refreshUnreadPage(undefined,true);else await load($event)})" @search="q = $event" @submit-search="run(submitFolderSearch)" @sort="run(async () => { selectedSort = $event; await load(view) })"
       @open="openRow" @close="closeReader" @page="page" @action="toolbarAction"
     >
       <template #header-actions>
@@ -1116,6 +1207,7 @@ async function send() {
         <button v-if="canOpenSupportAllMail" type="button" class="exmail-tab support-folder-link" :aria-current="view === 'unread' ? 'page' : undefined" @click="run(() => load('unread'))">未读</button>
       </template>
       <template #alerts>
+        <p v-if="view==='unread' && unreadSessionIds!==null" class="mail-notice" role="status">本次未读处理清单（{{ unreadSessionIds.length }} 封）已固定。已读状态照常更新；已删除或撤权的邮件不显示；退出未读后重新进入才显示新到邮件。</p>
         <div v-if="pendingSends.length && sendMode.vita" class="mail-notice" role="status">
           <strong>待核实或失败的发送操作（{{ pendingSends.length }}）</strong>
           <div v-for="op in pendingSends" :key="op.key" class="reader-extra">
@@ -1159,7 +1251,7 @@ async function send() {
           </select>
         </label>
         <button v-if="!account.support_readonly" class="exmail-button" type="button" :disabled="!account.manage || busy" @click="open('管理标签')">管理标签</button>
-        <button class="exmail-button" type="button" :disabled="busy" @click="run(() => load(view))">刷新</button>
+        <button class="exmail-button" type="button" :disabled="busy" @click="run(async()=>{if(view==='unread')await refreshUnreadPage(undefined,true);else await load(view)})">刷新</button>
       </template>
       <template #reader-extra>
         <div v-if="selected && !loadingMessage" class="reader-extra">
