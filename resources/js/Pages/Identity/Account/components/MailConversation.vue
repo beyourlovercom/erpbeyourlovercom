@@ -1,0 +1,58 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import MailHtmlBody from './MailHtmlBody.vue'
+import type {ConversationCard,ConversationBody} from './mailConversationTypes'
+const props=defineProps<{anchor:string;entries:ConversationCard[];bodies:Record<string,ConversationBody>;busyIds:string[];errors:Record<string,string>;base:string;canReply:boolean;complete:boolean;hasMore:boolean;loading:boolean}>()
+const emit=defineEmits<{expand:[id:string];reply:[id:string];more:[]}>()
+const opened=ref<string[]>([])
+let previousLatest=''
+const sorted=computed(()=>[...props.entries].sort((a,b)=>(b.sort_at||Date.parse(b.date_header||'')/1000||0)-(a.sort_at||Date.parse(a.date_header||'')/1000||0)||b.id.localeCompare(a.id)))
+watch(()=>props.anchor,()=>{opened.value=[];previousLatest=''},{immediate:true})
+watch(()=>sorted.value.map(r=>r.id).join(','),()=>{
+    const latest=sorted.value[0]
+    opened.value=opened.value.filter(id=>sorted.value.some(r=>r.id===id))
+    if(latest&&latest.id!==previousLatest){opened.value=[latest.id,...opened.value.filter(id=>id!==latest.id&&id!==previousLatest)];emit('expand',latest.id);previousLatest=latest.id}
+},{immediate:true})
+function toggle(id:string){if(opened.value.includes(id)){opened.value=opened.value.filter(x=>x!==id);return}opened.value=[...opened.value,id];emit('expand',id)}
+function retry(id:string){emit('expand',id)}
+function date(row:ConversationCard){const ms=row.sort_at?row.sort_at*1000:Date.parse(row.date_header||'');return Number.isFinite(ms)&&ms>0?new Date(ms).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):'时间待核实'}
+function attachment(id:string,part:number){return /^[a-f0-9]{32}$/.test(id)&&Number.isInteger(part)&&part>=0?props.base+'/messages/'+id+'/attachments/'+part:undefined}
+</script>
+<template>
+<section class="mail-conversation" aria-label="邮件会话">
+    <header class="conversation-heading"><strong>邮件会话 · {{ entries.length }} 封{{ hasMore?'（还有更多）':'' }}</strong><small v-if="!complete">仅显示当前已同步、可核实的邮件；历史或部分关系未完整确认。</small></header>
+    <article v-for="row in sorted" :key="row.id" class="conversation-card" :class="{'conversation-sent':row.folder==='sent'}">
+        <div class="conversation-row">
+            <button type="button" class="conversation-toggle" :aria-expanded="opened.includes(row.id)" @click="toggle(row.id)">
+                <span>{{ opened.includes(row.id)?'▾':'▸' }} {{ row.folder==='sent'?'已发送':'来信' }} · {{ bodies[row.id]?.subject || row.subject || '（无主题）' }}</span>
+                <time>{{ date(row) }}</time>
+                <small v-if="row.from||row.to">{{ row.folder==='sent'?'收件人：'+(row.to||bodies[row.id]?.to||''):(row.from||bodies[row.id]?.from||'') }}</small>
+            </button>
+            <button v-if="row.folder==='inbox'&&canReply" type="button" class="exmail-button" @click="emit('reply',row.id)">回复此封</button>
+        </div>
+        <div class="conversation-badges">
+            <span v-if="row.unread===true">✉ 未读</span><span v-else-if="row.unread===false&&row.folder==='inbox'">▱ 已读</span>
+            <span v-if="row.files">📎 {{ row.files }} 个附件</span><span v-if="row.reply_accepted_at||row.accepted_at">↩ {{ row.job_id?'已发送 · SMTP 接受':'已回复' }}</span>
+            <span v-if="row.forward_accepted_at">↪ 已转发</span><span v-if="row.send_pending">◷ 待确认</span><span v-if="row.send_failed">! 发送失败</span>
+        </div>
+        <div v-if="opened.includes(row.id)" class="conversation-body">
+            <p v-if="busyIds.includes(row.id)" role="status">读取邮件…</p>
+            <p v-else-if="errors[row.id]">{{ errors[row.id] }} <button class="exmail-button" type="button" @click="retry(row.id)">重试</button></p>
+            <template v-else-if="bodies[row.id]">
+                <p v-if="row.job_id" class="conversation-note">SMTP 已接受，不代表对方已收到。</p>
+                <MailHtmlBody v-if="bodies[row.id].body_html" :html="bodies[row.id].body_html || ''" :plain="bodies[row.id].text ?? ''" :outgoing="!!row.job_id" />
+                <p v-else-if="bodies[row.id].text!=null" class="conversation-plain">{{ bodies[row.id].text }}</p>
+                <p v-else>正文尚未同步或未保留。</p>
+                <div v-if="!row.job_id&&bodies[row.id].attachments?.length" class="conversation-attachments">
+                    <strong>附件</strong><a v-for="a in bodies[row.id].attachments" :key="a.part" :href="attachment(row.id,a.part)" class="exmail-button" download>↓ {{ a.name }}</a>
+                </div>
+            </template>
+            <p v-else>正文尚未读取。</p>
+        </div>
+    </article>
+    <button v-if="hasMore" type="button" class="exmail-button" :disabled="loading" @click="emit('more')">加载更早邮件</button>
+</section>
+</template>
+<style scoped>
+.mail-conversation{display:grid;gap:.65rem;margin:.75rem 0}.conversation-heading{display:flex;flex-direction:column;gap:.25rem}.conversation-heading small,.conversation-note{color:#667085}.conversation-card{border:1px solid #dbe1e8;border-radius:8px;overflow:hidden;background:#fff}.conversation-sent{border-left:3px solid #7763bf}.conversation-row{display:flex;align-items:center;gap:.5rem;padding:.65rem}.conversation-toggle{border:0;background:none;flex:1;min-width:0;text-align:left;display:grid;gap:.2rem;cursor:pointer}.conversation-toggle span,.conversation-toggle small{overflow-wrap:anywhere}.conversation-toggle time,.conversation-toggle small{font-size:.78rem;color:#667085}.conversation-badges{display:flex;flex-wrap:wrap;gap:.6rem;padding:0 .75rem .5rem;color:#475467;font-size:.78rem}.conversation-body{padding:.75rem;border-top:1px solid #e5e7eb;background:#fafafa;overflow-wrap:anywhere}.conversation-plain{white-space:pre-wrap}.conversation-attachments{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;margin-top:.65rem}
+</style>

@@ -74,6 +74,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
             Route::post('/statuses','statuses')->middleware('throttle:60,1,mail-status')->name('statuses');
             Route::post('/messages/{message}/star','star')->where('message','[a-f0-9]{32}')->middleware('throttle:120,1,mail-star')->name('star');
             Route::post('/messages/{message}/read-state', 'markRead')->where('message','[a-f0-9]{32}')->middleware('throttle:120,1,mail-read-state')->name('read-state');
+            Route::post('/messages/{message}/conversation', 'conversation')->where('message','[a-f0-9]{32}')->middleware('throttle:20,1,mail-conversation')->name('conversation');
             Route::get('/messages/{message}', 'message')->where('message','[a-f0-9]{32}')->middleware('throttle:60,1,mail-message')->name('message');
             Route::get('/messages/{message}/attachments/{part}', 'attachment')->where(['message'=>'[a-f0-9]{32}','part'=>'[0-9]{1,6}'])->middleware('throttle:20,1,mail-attachment')->name('attachment');
             Route::get('/outbox/{job?}', 'outbox')->where('job','[a-f0-9]{32}')->middleware('throttle:60,1,mail-outbox')->name('outbox');

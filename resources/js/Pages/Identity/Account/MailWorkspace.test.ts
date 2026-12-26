@@ -23,10 +23,10 @@ const rows = [
     { id: 'fixture-b', subject: 'Synthetic B', from: 'B@example.test', to: 'support@example.test', date_header: '2026-12-21T00:00:00Z', snippet: 'B', files: 0 },
 ]
 const body = (text: string) => ({ data: { text, message_id: 'opaque', attachments: [], linked_orders: [] } })
-const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false, supportSync = false, supportReadOnly = true, statusIconsEnabled=false, readOnlySupport=false) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
+const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false, supportSync = false, supportReadOnly = true, statusIconsEnabled=false, readOnlySupport=false, conversationEnabled=false) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
     account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: supportReadOnly, support_sync: supportSync,
         send_address: send ? 'vita@beyourlover.com' : undefined },
-    canOrders: true, canLinkTickets, signatureEnabled,statusIconsEnabled,readOnlySupport,
+    canOrders: true, canLinkTickets, signatureEnabled,statusIconsEnabled,readOnlySupport,conversationEnabled,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
     OrderQuickView: true,
@@ -1044,5 +1044,106 @@ describe('Unread handling session identity freeze',()=>{
         f.deny();await refresh(w).trigger('click');await flushPromises()
         expect(w.findAll('.exmail-message-row')).toHaveLength(0)
         expect(w.text()).not.toContain('本次未读处理清单')
+    })
+})
+
+describe('Mail conversation exact membership reader',()=>{
+    const a='1'.repeat(32), b='2'.repeat(32), c='3'.repeat(32), job='4'.repeat(32)
+    const sample=[
+        {...rows[0],id:a,subject:'First message',folder:'inbox' as const,unread:true,date_header:'2026-12-23T00:00:00Z',sort_at:1797984000},
+        {...rows[1],id:b,subject:'Latest incoming',folder:'inbox' as const,unread:true,date_header:'2026-12-25T00:00:00Z',sort_at:1798156800,files:1},
+        {...rows[0],id:c,subject:'Same order unrelated',folder:'inbox' as const,unread:true,date_header:'2026-12-24T00:00:00Z',sort_at:1798070400},
+    ]
+    function fixture(outgoing=false,related=false){
+        const calls:string[]=[];let denied=false
+        const receipt={id:'reply:'+job,job_id:job,source_id:b,folder:'sent',state:'accepted',accepted_at:1798160000,sort_at:1798160000,subject:'已发回复'}
+        transport.post.mockImplementation((url:string,data:any)=>{
+            if(url.endsWith('/conversation')){
+                calls.push(url)
+                if(denied)return Promise.reject({response:{status:403}})
+                const id=url.split('/').at(-2)
+                const matches=id===c?[sample[2]]:[sample[1],sample[0]]
+                return Promise.resolve({data:{items:matches,member_ids:matches.map(r=>r.id),total:matches.length,next:null,outgoing:outgoing&&id!==c?[receipt]:[],related:related&&id!==c?[{...sample[2],relation:['order']}]:[],complete:true}})
+            }
+            if(url.endsWith('/read-state'))return Promise.resolve({data:{id:url.split('/').at(-2),unread:!data.read}})
+            if(url.endsWith('/statuses'))return Promise.resolve({data:{items:{}}})
+            if(url.includes('/folders/'))return Promise.resolve({data:{items:sample,total:3,next:null}})
+            return Promise.resolve({data:{}})
+        })
+        transport.get.mockImplementation((url:string)=>{
+            if(url.endsWith('/outbox/'+job))return Promise.resolve({data:{id:job,state:'accepted',accepted_at:1798160000,subject:'Sent confirmation',text:'Confirmed sent body',to:'fixture@example.test'}})
+            if(url.includes('/messages/')){
+                const id=url.split('/').at(-1),row=sample.find(r=>r.id===id)
+                if(!row)return Promise.reject({response:{status:404}})
+                return Promise.resolve({data:{...row,text:'BODY '+row.subject,reply_target:'fixture@example.test',message_id:'<fixture@example.test>',attachments:id===b?[{part:3,name:'receipt.pdf'}]:[],linked_orders:[]}})
+            }
+            return Promise.resolve({data:{state:'idle',completed:0}})
+        })
+        return {calls,deny:()=>{denied=true},accept:()=>{outgoing=true}}
+    }
+    it('expands latest card by default, keeps old card collapsed, and does not mark the other card read',async()=>{
+        fixture();const w=current=view(true,false,sample,false,false,true,true,false,true);await flushPromises()
+        await rowButton(w,'First message').trigger('click');await flushPromises()
+        expect(w.findAll('.conversation-card')).toHaveLength(2)
+        expect(w.get('.conversation-card').text()).toContain('Latest incoming')
+        expect(w.get('.conversation-card').text()).toContain('BODY Latest incoming')
+        expect(w.findAll('.conversation-card')[1].text()).not.toContain('BODY First message')
+        expect(w.get('.conversation-card a[download]').attributes('href')).toBe(base+'/messages/'+b+'/attachments/3')
+        expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/read-state')).map(([url])=>url)).toEqual([base+'/messages/'+a+'/read-state'])
+        await w.findAll('.conversation-toggle')[1].trigger('click');await flushPromises()
+        expect(w.findAll('.conversation-card')[1].text()).toContain('BODY First message')
+        expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/read-state'))).toHaveLength(1)
+        expect(transport.post.mock.calls.some(([url])=>String(url).endsWith('/outbox'))).toBe(false)
+    })
+    it('top reply selects the latest verified incoming message; drafting does not submit',async()=>{
+        fixture();const w=current=view(true,false,sample,false,false,true,true,false,true);await flushPromises()
+        await rowButton(w,'First message').trigger('click');await flushPromises()
+        await w.findAll('.exmail-reader-bar button').find(x=>x.text()==='回复')!.trigger('click');await flushPromises()
+        expect(w.get('.modal').text()).toContain('回复')
+        expect(w.findAll('.modal input').some(x=>(x.element as HTMLInputElement).value==='Re: Latest incoming')).toBe(true)
+        expect(transport.post.mock.calls.some(([url])=>String(url).endsWith('/outbox'))).toBe(false)
+    })
+    it('accepted receipt appears as its own newest card, with no fake send or read mark',async()=>{
+        fixture(true);const w=current=view(true,false,sample,false,false,true,true,false,true);await flushPromises()
+        await rowButton(w,'First message').trigger('click');await flushPromises()
+        expect(w.findAll('.conversation-card')).toHaveLength(3)
+        expect(w.get('.conversation-card').text()).toContain('Confirmed sent body')
+        expect(w.get('.conversation-card').text()).toContain('SMTP 已接受')
+        expect(transport.get).toHaveBeenCalledWith(base+'/outbox/'+job,expect.anything())
+        expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/read-state'))).toHaveLength(1)
+    })
+    it('separates unrelated search results from verified conversation and preserves ACL denial',async()=>{
+        const f=fixture();const w=current=view(true,false,sample,false,false,true,true,false,true);await flushPromises()
+        await w.get('input[aria-label="搜索邮件"]').setValue('41946')
+        await w.findAll('button').find(x=>x.text()==='搜索')!.trigger('click');await flushPromises()
+        await rowButton(w,'First message').trigger('click');await flushPromises()
+        expect(w.findAll('.conversation-card')).toHaveLength(2)
+        expect(w.text()).toContain('当前搜索的其他邮件（1 封，未确认为同一会话）')
+        expect(w.findAll('.conversation-card').some(r=>r.text().includes('Same order unrelated'))).toBe(false)
+        f.deny()
+        await rowButton(w,'Same order unrelated').trigger('click');await flushPromises()
+        expect(w.findAll('.conversation-card')).toHaveLength(0)
+        expect(w.text()).not.toContain('BODY First message')
+    })
+    it('renders an exact order-linked related item in its own auxiliary section',async()=>{
+        fixture(false,true);const w=current=view(true,false,sample,false,false,true,true,false,true);await flushPromises()
+        await w.get('input[aria-label="搜索邮件"]').setValue('41946')
+        await w.findAll('button').find(x=>x.text()==='搜索')!.trigger('click');await flushPromises()
+        await rowButton(w,'First message').trigger('click');await flushPromises()
+        expect(w.findAll('.conversation-card')).toHaveLength(2)
+        expect(w.text()).toContain('已关联订单或工单的其他邮件（1 封，不属于本会话）')
+        expect(w.text()).not.toContain('当前搜索的其他邮件（1 封')
+        expect(w.findAll('.conversation-card').some(r=>r.text().includes('Same order unrelated'))).toBe(false)
+    })
+    it('new accepted reply appears on explicit conversation refresh, without changing the original read operation',async()=>{
+        const f=fixture();const w=current=view(true,false,sample,false,false,true,true,false,true);await flushPromises()
+        await rowButton(w,'First message').trigger('click');await flushPromises()
+        expect(w.findAll('.conversation-card')).toHaveLength(2)
+        f.accept()
+        await w.findAll('button').find(x=>x.text()==='刷新会话')!.trigger('click');await flushPromises()
+        expect(w.findAll('.conversation-card')).toHaveLength(3)
+        expect(w.get('.conversation-card').text()).toContain('Confirmed sent body')
+        expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/read-state'))).toHaveLength(1)
+        expect(transport.post.mock.calls.some(([url])=>String(url).endsWith('/outbox'))).toBe(false)
     })
 })

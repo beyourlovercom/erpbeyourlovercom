@@ -308,6 +308,8 @@ onBeforeUnmount(() => {
                             </header>
                             <p v-if="loadingMessage" class="exmail-muted" role="status">{{ reader.body == null && !reader.bodyHtml ? '正在读取邮件…' : '正在确认最新内容…' }}</p>
                             <p v-if="outbox" class="exmail-muted">SMTP 接受不代表对方收到；结果待核实时，请先核对发送记录，不要自动重发。</p>
+                            <slot v-if="conversationMode" name="reader-conversation" :message="reader" />
+                            <template v-else>
                             <template v-if="loadingMessage && reader.body == null && !reader.bodyHtml"></template>
                             <template v-else-if="outbox && !showOutboxBody"></template>
                             <MailHtmlBody v-else-if="reader.bodyHtml" :key="reader.id" :html="reader.bodyHtml" :plain="reader.body" />
@@ -330,6 +332,7 @@ onBeforeUnmount(() => {
                                     </template>
                                 </div>
                             </div>
+                            </template>
                             <slot name="reader-extra" :message="reader" />
                         </article>
                     </div>

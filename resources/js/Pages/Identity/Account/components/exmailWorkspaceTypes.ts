@@ -57,6 +57,7 @@ export interface ExmailOption { id: string; label: string; disabled?: boolean; c
 export interface MailTicketLink {id:number;number:string;subject?:string;status?:string;orderNumber?:string;url?:string}
 export interface MailTicketAssociation {boundOrders?:{id:number;number:string;status:string;openTickets:number}[];tickets:MailTicketLink[];revision:number;manualLinksEnabled?:boolean;manualCreateEnabled?:boolean;suggestionsEnabled?:boolean;canManageTickets?:boolean;suggestion?:unknown;restricted?:boolean}
 export interface ExmailWorkspaceProps {
+    conversationMode?: boolean
     title: string
     address?: string | null
     subtitle?: string | null

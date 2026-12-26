@@ -544,4 +544,71 @@ class VitaSupportOutboxTest extends TestCase
         $this->postJson($base.'/all_mail/search',$search+['unread_session_ids'=>[$a],'unread_only'=>true])->assertStatus(422);
     }
 
+
+    public function test_conversation_uses_only_actor_scoped_accepted_reply_receipts_and_readonly_members():void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        config(['byl_mail_center.conversation_enabled'=>true]);
+        $a=str_repeat('1',32);$b=str_repeat('2',32);$c=str_repeat('3',32);$job=str_repeat('a',32);$archived=str_repeat('b',32);
+        $failed=str_repeat('c',32);$other=str_repeat('d',32);$forward=str_repeat('e',32);
+        $record=fn($id,$source,$actor,$state,$kind='reply')=>['mailbox'=>self::BOX,'actor_id'=>$actor,
+            'job_id'=>$id,'source_message_id'=>$source,'state'=>$state,'kind'=>$kind,
+            'accepted_at'=>$state==='accepted'?1797591900:null,'created_at'=>now()];
+        \Illuminate\Support\Facades\DB::table('mail_center_action_receipts')->insert([
+            $record($job,$a,$this->vita->id,'accepted'),$record($archived,$b,$this->vita->id,'accepted'),
+            $record($failed,$a,$this->vita->id,'failed'),$record($other,$a,$this->other->id,'accepted'),
+            $record($forward,$a,$this->vita->id,'accepted','forward')]);
+        $last=[];$mode='ok';
+        Http::fake(function(Request $x)use($a,$b,$c,$archived,&$last,&$mode){
+            if(!str_ends_with($x->url(),'/folders/all_mail/search'))return Http::response([],503);
+            $last=$x->data();
+            $ids=$mode==='duplicate'?[$a,$a]:[$a,$b];
+            return Http::response(['items'=>[['id'=>$mode==='ghost'?$c:$a,'folder'=>'inbox','subject'=>'Fixture'],['id'=>$b,'folder'=>'sent']],
+                'total'=>2,'next'=>null,'member_ids'=>$ids,'conversation_complete'=>true,'conversation_reason'=>null,
+                'archived_receipt_jobs'=>[$mode==='bad_receipt'?$c:$archived]]);
+        });
+        $url='/account/mailboxes/'.self::BOX.'/workspace/messages/'.$a.'/conversation';
+        $this->actingAs($this->vita)->postJson($url,['page'=>0,'reply_jobs'=>[['job'=>$other,'source'=>$a]]])
+            ->assertOk()->assertJsonPath('member_ids',[$a,$b])->assertJsonPath('items.0.unread',true)
+            ->assertJsonPath('items.1.unread',false)->assertJsonCount(1,'outgoing')->assertJsonPath('outgoing.0.job_id',$job)
+            ->assertJsonPath('outgoing.0.source_id',$a)->assertJsonPath('outgoing.0.accepted_at',1797591900);
+        self::assertSame($a,$last['conversation_anchor']);
+        self::assertEqualsCanonicalizing([['job'=>$job,'source'=>$a],['job'=>$archived,'source'=>$b]],$last['reply_jobs']);
+        $this->assertDatabaseCount('mail_center_read_marks',0);
+        foreach(['ghost','duplicate','bad_receipt'] as $mode)$this->postJson($url,['page'=>0])->assertStatus(503);
+        $this->actingAs($this->other)->postJson($url,['page'=>0])->assertStatus(409);
+        config(['byl_mail_center.conversation_enabled'=>false]);
+        $this->actingAs($this->vita)->postJson($url,['page'=>0])->assertStatus(409);
+    }
+
+    public function test_conversation_order_links_are_separate_authorized_readonly_context():void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        config(['byl_mail_center.conversation_enabled'=>true]);
+        $this->vita->forceFill(['permission_mode'=>'custom'])->save();
+        $this->vita->customPermissions()->attach(\App\Modules\Identity\Infrastructure\Models\Permission::query()
+            ->firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
+        $db=\Illuminate\Support\Facades\DB::class;
+        $order=$db::table('orders')->insertGetId(['internal_order_number'=>'FIXTURE-CV','external_order_number'=>'WEB-CV',
+            'source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-15','order_status'=>'completed']);
+        $a=str_repeat('1',32);$b=str_repeat('2',32);$c=str_repeat('3',32);$d=str_repeat('4',32);$other=str_repeat('5',32);
+        $link=fn($mail,$box=self::BOX)=>['mailbox'=>$box,'message'=>$mail,'object_type'=>'order','object_id'=>$order,'actor_id'=>$this->vita->id,'linked_at'=>now()];
+        $db::table('mail_business_links')->insert([$link($a),$link($b),$link($c),$link($d),$link($other,str_repeat('9',32))]);
+        $db::table('mail_business_links')->where('message',$d)->update(['removed_at'=>now()]);
+        $searched=[];
+        Http::fake(function(Request $x)use($a,$b,$c,$other,&$searched){
+            if(!str_ends_with($x->url(),'/folders/all_mail/search'))return Http::response([],503);
+            if(isset($x['conversation_anchor']))return Http::response(['items'=>[['id'=>$a,'folder'=>'inbox'],['id'=>$b,'folder'=>'inbox']],
+                'member_ids'=>[$a,$b],'total'=>2,'next'=>null,'conversation_complete'=>true,'archived_receipt_jobs'=>[]]);
+            $searched=$x['include_ids'];
+            return Http::response(['items'=>[['id'=>$c,'folder'=>'inbox','subject'=>'Linked fixture'],['id'=>$other,'folder'=>'inbox']],'total'=>2,'next'=>null]);
+        });
+        $url='/account/mailboxes/'.self::BOX.'/workspace/messages/'.$a.'/conversation';
+        $this->actingAs($this->vita->fresh())->postJson($url,['page'=>0])->assertOk()
+            ->assertJsonPath('member_ids',[$a,$b])->assertJsonCount(2,'items')->assertJsonCount(1,'related')
+            ->assertJsonPath('related.0.id',$c)->assertJsonPath('related.0.relation',['order']);
+        self::assertSame([$c],$searched);
+        $this->assertDatabaseCount('mail_business_links',5);
+        $this->assertDatabaseCount('mail_center_read_marks',0);
+    }
 }

@@ -1,0 +1,18 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:system-ui;background:#f5f6fa;margin:0;padding:12px}#fixture{max-width:760px;margin:auto;background:white;padding:12px;border-radius:8px;box-sizing:border-box}.exmail-button{border:1px solid #ccd2dd;background:white;border-radius:5px;padding:7px 9px;color:#30415d;cursor:pointer;white-space:normal;overflow-wrap:anywhere}</style>
+<div id="fixture"></div>
+<script type="module">
+import {createApp,ref,h} from 'vue'
+import MailConversation from '../../../resources/js/Pages/Identity/Account/components/MailConversation.vue'
+const a='1'.repeat(32),b='2'.repeat(32),job='3'.repeat(32)
+const entries=[
+{id:a,folder:'inbox',subject:'First incoming',from:'customer@example.test',sort_at:1797984000,unread:false},
+{id:b,folder:'inbox',subject:'Latest incoming – a very long subject '+('X'.repeat(100)),from:'customer@example.test',sort_at:1798156800,unread:true,files:1},
+{id:'reply:'+job,job_id:job,folder:'sent',subject:'Accepted reply',sort_at:1798160000,accepted_at:1798160000}
+]
+createApp({setup(){
+ const bodies=ref({}),chosen=ref(''),expanded=ref([])
+ function load(id){expanded.value=[...expanded.value,id];bodies.value={...bodies.value,[id]:id===a?{text:'First body'}:id===b?{text:'Latest body',attachments:[{part:3,name:'receipt-'+('long'.repeat(25))+'.pdf'}]}:{text:'Confirmed sent body'}}}
+ return()=>h('div',[h(MailConversation,{anchor:a,entries,bodies:bodies.value,busyIds:[],errors:{},base:'/account/mailboxes/synthetic/workspace',canReply:true,complete:true,hasMore:false,loading:false,onExpand:load,onReply:id=>chosen.value=id}),h('output',{'aria-label':'模拟回复选择'},chosen.value),h('output',{'aria-label':'已加载卡片'},expanded.value.length)])
+}}).mount('#fixture')
+</script></html>
