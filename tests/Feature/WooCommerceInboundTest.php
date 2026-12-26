@@ -869,6 +869,64 @@ final class WooCommerceInboundTest extends TestCase
         $this->assertSame(1, $order->items()->firstOrFail()->quantity);
     }
 
+    public function test_refresh_rejects_missing_relative_or_invalid_utc_versions_without_writes(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        Http::preventStrayRequests();
+        $seq = Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders/9901');
+        foreach ([null, 'now', '2026-02-30T02:00:00', '2026-08-28T25:00:00', '2026-08-28T01:05:03+08:00'] as $version) {
+            $seq->push([...$next, 'date_modified_gmt' => $version]);
+        }
+        $seq->push([...$next, 'date_modified_gmt' => '2026-08-28T01:05:03Z']);
+        $this->actingAs($this->userWith(['orders.view', 'sync.operate']));
+        $url = '/customers/orders/'.$order->id.'/refresh-website';
+        for ($i = 0; $i < 5; $i++) {
+            $this->postJson($url)->assertConflict();
+        }
+        $this->assertSame('1 Test Str', $order->fresh()->address->address_line_1);
+        $this->assertDatabaseMissing('audit_records', ['action' => 'order.website_refresh']);
+        $this->postJson($url)->assertOk()->assertJsonPath('updated', ['address', 'items', 'refund']);
+    }
+
+    public function test_refresh_preserves_omitted_optional_fields_but_respects_explicit_blank_or_nonempty_billing_fallback(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        $order->address()->update(['address_line_2' => 'Suite 7', 'company' => 'Existing company', 'email' => 'synthetic@example.test']);
+        unset($next['shipping']['address_2']);
+        $second = $next;
+        $second['date_modified_gmt'] = '2026-08-29T01:05:03+00:00';
+        $second['shipping']['address_2'] = '';
+        $second['billing']['company'] = '';
+        $second['billing']['email'] = 'new-synthetic@example.test';
+        Http::preventStrayRequests();
+        Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders/9901')->push($next)->push($second);
+        $this->actingAs($this->userWith(['orders.view', 'sync.operate']));
+        $url = '/customers/orders/'.$order->id.'/refresh-website';
+        $this->postJson($url)->assertOk();
+        $address = $order->fresh()->address;
+        $this->assertSame('2 Example Street', $address->address_line_1);
+        $this->assertSame('Suite 7', $address->address_line_2);
+        $this->assertSame('Existing company', $address->company);
+        $this->assertSame('synthetic@example.test', $address->email);
+        $this->postJson($url)->assertOk();
+        $address = $order->fresh()->address;
+        $this->assertSame('', (string) $address->address_line_2);
+        $this->assertSame('', (string) $address->company);
+        $this->assertSame('new-synthetic@example.test', $address->email);
+    }
+
+    public function test_refresh_conflict_for_manual_address_includes_edit_path_without_overwrite(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        $operator = $this->userWith(['orders.view', 'orders.edit', 'sync.operate']);
+        app(OrderService::class)->update($order, ['address_line_1' => 'Manually confirmed address'], null, $operator, 'manual confirmed');
+        Http::preventStrayRequests();
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/9901' => Http::response($next)]);
+        $response = $this->actingAs($operator)->postJson('/customers/orders/'.$order->id.'/refresh-website')->assertOk();
+        $this->assertStringContainsString('编辑 → 收件与地址 → 保存', $response->json('conflicts.address'));
+        $this->assertSame('Manually confirmed address', $order->fresh()->address->address_line_1);
+    }
+
     private function userWith(array $permissions): User
     {
         $role = Role::create(['key' => 'woo-inbound-'.uniqid(), 'label' => 'Woo Inbound']);
