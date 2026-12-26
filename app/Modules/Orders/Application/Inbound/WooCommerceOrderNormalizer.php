@@ -2,9 +2,9 @@
 
 namespace App\Modules\Orders\Application\Inbound;
 
-use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Modules\Kol\Application\RecipientCustomsPolicy;
 use App\Modules\Orders\Application\OrderStatus;
+use App\Modules\Orders\Application\WooCommerceStatus;
 use App\Support\Countries\CountryStandard;
 use App\Support\Countries\ProvinceStandard;
 use InvalidArgumentException;
@@ -247,6 +247,43 @@ final class WooCommerceOrderNormalizer
             'cancelled', 'refunded', 'failed', 'trash' => OrderStatus::Cancelled->value,
             default => OrderStatus::PendingShipment->value,
         };
+    }
+
+    /** Only explicitly supplied raw fields are authoritative for a manual refresh.
+     * Use the exact same shipping/billing fallback as address().
+     *
+     * @return list<string>
+     */
+    public function refreshAddressFieldNames(array $payload): array
+    {
+        $shipping = is_array($payload['shipping'] ?? null) ? $payload['shipping'] : [];
+        $billing = is_array($payload['billing'] ?? null) ? $payload['billing'] : [];
+        $source = $this->hasAddress($shipping) ? $shipping : $billing;
+        $fields = [];
+        $present = static fn (array $address, string $key): bool => array_key_exists($key, $address) && is_string($address[$key]);
+        foreach (['country' => 'country', 'province_state' => 'state', 'city' => 'city',
+            'address_line_1' => 'address_1', 'address_line_2' => 'address_2', 'postal_code' => 'postcode'] as $field => $key) {
+            if ($present($source, $key)) {
+                $fields[] = $field;
+            }
+        }
+        if ($present($source, 'first_name') && $present($source, 'last_name')) {
+            $fields[] = 'recipient_name';
+        }
+        foreach (['phone', 'email', 'company'] as $key) {
+            // A supplied nonempty fallback is valid. A blank can clear only
+            // when both shipping and billing explicitly supplied empty strings.
+            if (($present($shipping, $key) && trim($shipping[$key]) !== '')
+                || ($present($billing, $key) && trim($billing[$key]) !== '')
+                || ($present($shipping, $key) && $present($billing, $key))) {
+                $fields[] = $key;
+            }
+        }
+        if ($this->recipientCustomsId($payload, $source, $billing) !== null) {
+            $fields[] = 'recipient_customs_id';
+        }
+
+        return $fields;
     }
 
     /** @return array<string,string> */

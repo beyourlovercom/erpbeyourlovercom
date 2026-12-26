@@ -131,6 +131,8 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/customers/orders', [OrderController::class, 'store'])->middleware('can:orders.create')->name('orders.store.customers')->defaults('order_kind', 'customer');
     Route::get('/customers/orders/export', [OrderController::class, 'export'])->middleware(['can:customers.export', 'can:system.permissions.manage'])->name('orders.export')->defaults('order_kind', 'customer');
     Route::get('/customers/orders/{order}', [OrderController::class, 'show'])->middleware('can:orders.view')->where('order', '[A-Z]{3}-[0-9]{8}-[A-Z0-9]{6}|[0-9]+')->name('customers.orders.show')->defaults('order_kind', 'customer');
+    Route::post('/customers/orders/{order}/refresh-website', [WooCommerceInboundController::class, 'refreshExisting'])
+        ->middleware(['can:orders.view', 'throttle:10,1'])->whereNumber('order')->name('customers.orders.refresh-website');
     Route::post('/customers/orders/{order}/notes', [OrderNoteController::class, 'store'])->middleware(['can:orders.view', 'throttle:30,1'])->whereNumber('order')->name('customers.orders.notes.store')->defaults('order_kind', 'customer');
     Route::post('/customers/orders/{order}/items/preview', [OrderController::class, 'previewItemAmendment'])->middleware('can:orders.content.update')->whereNumber('order')->name('customers.orders.items.preview')->defaults('order_kind', 'customer');
     Route::patch('/customers/orders/{order}', [OrderController::class, 'update'])->middleware('can:orders.content.update')->where('order', '[A-Z]{3}-[0-9]{8}-[A-Z0-9]{6}|[0-9]+')->name('orders.update.customers')->defaults('order_kind', 'customer');

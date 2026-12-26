@@ -10,6 +10,8 @@ import { withManualBusinessRisk } from '../../lib/withManualBusinessRisk'
 import { currentCsrfHeaders } from '../../lib/csrfHeaders'
 import { orderAuditAction, orderAuditActor, orderAuditTime, orderAuditOutcome } from '../../lib/orderAuditDisplay'
 import { publishGlobalFeedback } from '../../lib/globalFeedback'
+import { writeReadonlyCellText } from '../../Components/DataGrid/readonlyCellClipboard'
+import { shippingAddressLines } from '../../lib/shippingAddressLines'
 
 const commonCurrencyOptions = [
   { value: 'USD', label: 'USD · 美元' },
@@ -207,6 +209,7 @@ const props = withDefaults(defineProps<{
   } | null
   workflowStatusOptions?: { code: string; en: string; zh: string; color: string; mutable: boolean }[]
   wooAdminEditUrl?: string | null
+  canRefreshWebsite?: boolean
   kolProfile?: { id: number; display_name: string; url: string } | null
 
 }>(), { canAppendOrderNote: false, canMarkOperational: false, isDomesticFactory:false, canMarkDomesticStockout:false, canEditOrder: false, canSyncChildAddresses: false, canEditWorkflowStatus: false, canManageAuxiliary: false, canArchiveOrder: false, operationallyArchived: false, directlyArchived: false, canManageProductPackaging: false, canViewPackagingEvidence: false, canCreateProcurement: false, canCreateReplacement: false, canForceTrackingSync: false, canOperateLogistics: false, canReopenFulfillment: false, canViewProfit: false })
@@ -374,6 +377,36 @@ const submitOrderNote = () => {
 
 const editMode = ref(false)
 const childAddressSyncing = ref(false)
+const websiteRefreshing = ref(false)
+const websiteRefreshNotice = ref<{ updated: string[]; conflicts: Record<string,string>; warnings: string[]; source_refund_amount:string|null; source_currency:string }|null>(null)
+const websiteRefreshError = ref('')
+const websiteCategory = (key:string) => ({ address:'收件地址', items:'订单商品', refund:'退款信息' } as Record<string,string>)[key] || key
+async function refreshWebsite() {
+  if (!props.canRefreshWebsite || websiteRefreshing.value || editMode.value) return
+  websiteRefreshing.value = true
+  websiteRefreshError.value = ''
+  websiteRefreshNotice.value = null
+  try {
+    const response = await axios.post('/customers/orders/' + props.order.id + '/refresh-website', {}, { headers:currentCsrfHeaders() })
+    websiteRefreshNotice.value = response.data
+    router.reload()
+  } catch (error:any) {
+    websiteRefreshError.value = error?.response?.data?.message || '官网暂不可用，未确认更新结果，请刷新后核对。'
+  } finally {
+    websiteRefreshing.value = false
+  }
+}
+async function copyRecipientAddress() {
+  const address = props.order.address
+  if (!address) return
+  const fields = shippingAddressLines({
+    ...address, name:address.recipient_name, country_code:address.country,
+  })
+  if (address.recipient_customs_id?.trim()) fields.push(address.recipient_customs_id)
+  if (!fields.length) return
+  const ok = await writeReadonlyCellText(fields.join('\n'))
+  publishGlobalFeedback({ state:ok?'SUCCESS':'ERROR', title:ok?'已复制收件地址':'复制失败', message:ok?'':'剪切板不可用，请手动复制', copyable:false })
+}
 const syncChildAddresses = () => {
   if (!props.canSyncChildAddresses || childAddressSyncing.value || editMode.value) return
   if (!window.confirm('将当前母订单已保存的收件信息覆盖到所有未发货的 A/B/C 子订单。子订单原有的独立地址也会被覆盖，确定同步？')) return
@@ -1653,12 +1686,21 @@ onBeforeUnmount(() => {
           <div class="ord-section-header">
           <h2 class="erp-form-card-title">收件与地址</h2>
           <div class="ord-section-controls">
+            <button v-if="canRefreshWebsite" type="button" class="erp-btn erp-btn-secondary ord-address-action" data-testid="refresh-website" :disabled="websiteRefreshing || editMode" @click="refreshWebsite">{{ websiteRefreshing ? '更新中…' : '更新网站信息' }}</button>
+            <button v-if="order.address" type="button" class="erp-btn erp-btn-secondary ord-address-action" data-testid="copy-recipient-address" :disabled="editMode" @click="copyRecipientAddress">一键复制</button>
             <button type="button" class="ord-section-drag" draggable="true" aria-label="拖动收件与地址排序" title="按住拖动调整顺序；键盘 Alt+↑/↓ 排序"
               @dragstart="startPanelDrag($event,'order-section-address')" @dragend="endPanelDrag"
               @keydown.alt.up.prevent="moveSection('order-section-address',-1)" @keydown.alt.down.prevent="moveSection('order-section-address',1)">⠿</button>
             <button type="button" class="ord-section-toggle" :aria-label="isSectionCollapsed('order-section-address') ? '展开收件与地址' : '折叠收件与地址'"
               :aria-expanded="!isSectionCollapsed('order-section-address')" @click="toggleSection('order-section-address')">{{ isSectionCollapsed('order-section-address') ? '▸' : '▾' }}</button>
           </div>
+          </div>
+          <div v-if="websiteRefreshError" class="ord-amendment-actions" role="alert" data-testid="website-refresh-error">{{ websiteRefreshError }}</div>
+          <div v-if="websiteRefreshNotice" class="ord-amendment-actions ord-website-refresh-notice" role="status" data-testid="website-refresh-result">
+            <strong>{{ websiteRefreshNotice.updated.length ? '已更新：' + websiteRefreshNotice.updated.map(websiteCategory).join('、') : '官网已核对，无可更新的未保护资料' }}</strong>
+            <small v-if="websiteRefreshNotice.source_refund_amount !== null">官网退款：{{ websiteRefreshNotice.source_currency }} {{ websiteRefreshNotice.source_refund_amount }}</small>
+            <small v-for="(message,key) in websiteRefreshNotice.conflicts" :key="key">{{ websiteCategory(String(key)) }}：{{ message }}</small>
+            <small v-for="warning in websiteRefreshNotice.warnings" :key="warning">{{ warning }}</small>
           </div>
           <div v-if="canSyncChildAddresses && !editMode" class="ord-amendment-actions" data-testid="sync-child-address-actions">
             <button type="button" class="erp-btn erp-btn-secondary" data-testid="sync-child-address" :disabled="childAddressSyncing" @click="syncChildAddresses">{{ childAddressSyncing ? '正在同步…' : '同步收件信息到 A/B/C 子订单' }}</button>
@@ -2136,6 +2178,8 @@ onBeforeUnmount(() => {
 .ord-sortable-panel { min-width: 0; width: 100%; }
 .ord-section-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; }
 .ord-section-header .erp-form-card-title { margin: 0; }
+#order-section-address .ord-section-header{flex-wrap:wrap} #order-section-address .ord-section-controls{flex-wrap:wrap;justify-content:flex-end}
+.ord-address-action{white-space:nowrap;padding:4px 9px;font-size:12px;min-height:26px}.ord-website-refresh-notice{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
 .ord-section-controls { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex-shrink: 0; }
 .ord-section-drag,.ord-section-toggle {
   width: 25px; height: 25px; padding: 0; border: 1px solid transparent; border-radius: 5px;

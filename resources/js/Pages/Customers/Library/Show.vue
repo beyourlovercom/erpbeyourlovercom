@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shippingAddressLines as addressLines } from '../../../lib/shippingAddressLines'
 import { Head, Link, router } from '@inertiajs/vue3'
 import { computed, reactive } from 'vue'
 import AuthenticatedLayout from '../../../Layouts/AuthenticatedLayout.vue'
@@ -134,16 +135,6 @@ const restore = () => {
     }
 }
 
-function addressLines(addr: Address): string[] {
-    if (!addr) return []
-    const parts = [
-        addr.name, addr.company, addr.phone,
-        [addr.address_line_1, addr.address_line_2].filter(Boolean).join(', '),
-        [addr.city, addr.province_state].filter(Boolean).join(', '),
-        [addr.country_code, addr.postal_code].filter(Boolean).join(' '),
-    ]
-    return parts.filter((p): p is string => typeof p === 'string' && p.trim() !== '')
-}
 </script>
 <template>
     <Head :title="`${customer.name} · BYL ERP`" />

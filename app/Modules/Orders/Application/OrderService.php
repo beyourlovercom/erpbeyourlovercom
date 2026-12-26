@@ -7,12 +7,15 @@ use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\B2b\Application\Wallet\DropshippingWallet;
 use App\Modules\Finance\Application\Contracts\ConfirmedLossReader;
+use App\Modules\Logistics\Application\UnsubmittedFulfillmentEvidence;
 use App\Modules\Logistics\Application\WarehouseExceptionResolution;
 use App\Modules\Orders\Application\Inbound\NormalizedInboundOrder;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Application\Contracts\ProductExternalReferenceRepository;
 use App\Modules\Products\Application\Contracts\ProductRepository;
 use App\Modules\Products\Application\SkuIdentityResolver;
+use Carbon\CarbonImmutable;
+use DomainException;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
@@ -259,6 +262,139 @@ final class OrderService
             }
 
             return ['order' => $order, 'created' => $created];
+        });
+    }
+
+    /**
+     * Explicit one-order website refresh. Unlike import, never creates a new order,
+     * changes warehouse assignment or status, or overwrites settlement receipts.
+     */
+    public function refreshExistingInbound(Order $requested, NormalizedInboundOrder $data, Authenticatable $actor, array $addressFields): array
+    {
+        if (DB::connection()->getDriverName() === 'mysql') {
+            DB::statement("SET time_zone = '+00:00'");
+        }
+
+        return DB::transaction(function () use ($requested, $data, $actor, $addressFields): array {
+            // Keep the same external-reference then order lock order as normal inbound sync.
+            $reference = $requested->externalReferences()->where('provider', 'woocommerce')
+                ->where('connection_key', $data->connectionKey)->where('reference', $data->reference)
+                ->lockForUpdate()->first();
+            $order = Order::query()->lockForUpdate()->findOrFail($requested->id);
+            if (! $reference || $order->externalReferences()->where('provider', 'woocommerce')->count() !== 1
+                || $data->provider !== 'woocommerce' || $order->source_type !== OrderSourceType::WooCommerce
+                || $order->order_kind !== OrderKind::Customer || $order->fulfillment_parent_id !== null
+                || $order->trashed() || $order->archived_at !== null || $order->isOperationallyArchived()) {
+                throw new DomainException('WOO_REFRESH_SOURCE_MISMATCH');
+            }
+            try {
+                $sourceVersion = CarbonImmutable::parse($data->providerModifiedAt, 'UTC')->utc();
+                $lastManual = DB::table('audit_records')->where('entity_type', Order::class)
+                    ->where('entity_id', (string) $order->id)->where('action', 'order.website_refresh')
+                    ->orderByDesc('id')->value('after');
+                $manualVersion = is_string($lastManual) ? (json_decode($lastManual, true)['provider_modified_at'] ?? null) : null;
+                if (($reference->provider_modified_at !== null && $sourceVersion->lt($reference->provider_modified_at))
+                    || ($manualVersion !== null && $sourceVersion->lt(CarbonImmutable::parse($manualVersion)))) {
+                    throw new DomainException('WOO_REFRESH_STALE_SOURCE');
+                }
+            } catch (\InvalidArgumentException $e) {
+                throw new DomainException('WOO_REFRESH_INVALID_SOURCE_DATA', 0, $e);
+            }
+            $shipment = $order->shipment()->lockForUpdate()->first();
+            $order->setRelation('shipment', $shipment);
+            $address = $order->address()->lockForUpdate()->first();
+            $protected = $this->manualProtection->forOrder($order);
+            $updated = [];
+            $conflicts = [];
+            $warnings = [];
+            if (in_array($data->settlementEvidence['provider_order_status'] ?? '', ['cancelled', 'refunded', 'failed'], true)) {
+                $warnings[] = '官网订单已取消、退款或付款失败，请核对发货安排；ERP 状态未自动修改。';
+            }
+            $pending = $order->order_status === OrderStatus::PendingShipment
+                && ($shipment === null || $shipment->shipment_status === 'pending')
+                && ! $order->fulfillmentChildren()->exists() && ! DropshippingWallet::linked($order)
+                && UnsubmittedFulfillmentEvidence::hasNoExternalClaim($order)
+                && ! DB::table('warehouse_order_references')->where('order_id', $order->id)->exists()
+                && ! DB::table('audit_records')->where('entity_type', Order::class)
+                    ->where('entity_id', (string) $order->id)->where('action', 'order.dispatch_export_result')
+                    ->where('after->outcome', 'generated')->exists();
+            $addressChanges = array_filter(array_intersect_key($data->address, array_flip(array_intersect(self::ADDRESS_FIELDS, $addressFields))),
+                fn ($value, $field) => trim((string) $value) !== trim((string) $address?->{$field}), ARRAY_FILTER_USE_BOTH);
+            if ($addressChanges !== []) {
+                if (! $pending) {
+                    $conflicts['address'] = '物流已提交、已导出、已拆单或状态不可变更，保留现有履约地址。';
+                } elseif (collect(array_keys($addressChanges))->contains(fn ($field) => isset($protected['address.'.$field]))
+                    || (filled($address?->recipient_customs_id) && isset($addressChanges['recipient_customs_id']))) {
+                    $conflicts['address'] = 'ERP 存在人工确认的收件资料。请核对官网后，在订单详情点击编辑 → 收件与地址 → 保存；此次未覆盖人工资料。';
+                } elseif (collect(['recipient_name', 'country', 'address_line_1', 'city', 'phone'])->contains(fn ($field) => ! in_array($field, $addressFields, true) || blank($data->address[$field] ?? null))
+                    || ($data->address['recipient_name'] ?? '') === 'WooCommerce customer') {
+                    $conflicts['address'] = '官网收件地址不完整，保留原地址。';
+                } else {
+                    $order->address()->updateOrCreate(['order_id' => $order->id], $addressChanges);
+                    $updated[] = 'address';
+                    if ($shipment !== null) {
+                        $warnings[] = '已保留原仓库、审核及运输安排；请核对目的地、运费、物流服务和标签后再提交。';
+                    }
+                }
+            }
+            if ($this->hasInboundItemDrift($order, $data)) {
+                if (! $pending || $shipment !== null || $order->fulfillmentAllocation()->exists()
+                    || DB::table('inventory_reservations')->where('order_id', $order->id)->whereIn('status', ['reserved', 'committed'])->exists()
+                    || isset($protected['items'])) {
+                    $conflicts['items'] = $pending
+                        ? '商品已分仓、预留或人工确认。请在订单详情点击编辑，核对官网商品后保存，按现有改单流程刷新预留；必要时重新分仓。此次没有改库存及商品。'
+                        : '履约已有外部提交、导出或拆单记录。请核对仓库原单，确需修改时走改单或补发流程。此次没有改库存及商品。';
+                } elseif (collect($data->items)->contains(fn ($item) => empty($item['woocommerce_line_item_id']))
+                    || collect($data->items)->map(fn ($item) => $this->inboundItemKey($item['woocommerce_line_item_id'], $item['woocommerce_component_index'] ?? 0))->unique()->count() !== count($data->items)) {
+                    $conflicts['items'] = '官网商品缺少唯一稳定行编号，保留现有商品。';
+                } else {
+                    $this->reconcileInboundItems($order, $data);
+                    $updated[] = 'items';
+                }
+            }
+            $evidence = $data->settlementEvidence ?? [];
+            $financial = $order->financials()->lockForUpdate()->first();
+            $refund = $evidence['refund_amount'] ?? null;
+            if ($refund === null || bccomp((string) $refund, '0', 2) < 0
+                || (isset($evidence['provider_order_total']) && bccomp((string) $refund, (string) $evidence['provider_order_total'], 2) > 0)) {
+                $conflicts['refund'] = '官网未返回可核验退款金额，保留原财务记录。';
+            } elseif ($financial && ($financial->revenue_provenance === 'confirmed_manual'
+                || ($financial->provider !== null && $financial->provider !== 'woocommerce')
+                || (filled($financial->provider_reference) && (string) $financial->provider_reference !== $data->reference)
+                || $financial->currency !== $data->currency)) {
+                $conflicts['refund'] = '已确认财务记录或来源/币种不一致，未覆盖退款记录。';
+            } else {
+                $refundFields = array_filter(array_intersect_key($evidence, array_flip(['refund_amount', 'refund_tax'])), fn ($value) => $value !== null);
+                if (! $financial) {
+                    $order->financials()->create([...$evidence, 'revenue_provenance' => 'provider_import', 'completeness_status' => 'INCOMPLETE']);
+                    $updated[] = 'refund';
+                } else {
+                    $financial->fill($refundFields);
+                    if ($financial->isDirty()) {
+                        $financial->save();
+                        $updated[] = 'refund';
+                    }
+                }
+                $providerTotal = $financial !== null ? $financial->provider_order_total : ($evidence['provider_order_total'] ?? null);
+                if ($providerTotal !== null && isset($evidence['provider_order_total'])
+                    && bccomp((string) $providerTotal, (string) $evidence['provider_order_total'], 2) === 0) {
+                    // Only provider-proven refund affects net displayed order amount.
+                    $order->forceFill(['order_total' => bcsub((string) $providerTotal, (string) $refund, 2)])->save();
+                } else {
+                    $warnings[] = '官网订单总额已变化或未核验，保留已记录的付款总额，请财务核对。';
+                }
+            }
+            // Do not advance the general importer cursor or claim a whole source
+            // update if a protected category remains unresolved.
+            $this->record($actor, 'order.website_refresh', $order, after: [
+                'updated_categories' => $updated, 'conflict_categories' => array_keys($conflicts),
+                'warning_count' => count($warnings), 'provider_modified_at' => $sourceVersion->toIso8601String(),
+            ], reason: 'manual_website_refresh', source: AuditSource::WooCommerceInbound);
+
+            return [
+                'updated' => $updated, 'conflicts' => $conflicts, 'warnings' => $warnings,
+                'source_refund_amount' => $refund, 'source_currency' => $data->currency,
+            ];
         });
     }
 
