@@ -36,6 +36,7 @@ let current: ReturnType<typeof view> | undefined
 afterEach(() => {
     current?.unmount()
     current = undefined
+    sessionStorage.clear()
     transport.get.mockReset()
     transport.post.mockReset()
     vi.unstubAllGlobals()
@@ -587,6 +588,7 @@ describe('Vita body-only forwarding', () => {
         const [url,payload]=transport.post.mock.calls.at(-1)!
         expect(url).toBe(base+'/outbox')
         expect(payload.reply_to).toBeUndefined()
+        expect(payload.forward_source).toBe('fixture-b')
         expect(payload.message.to).toEqual(['recipient@example.test'])
         expect(payload.message.body).toContain('Original plain body')
         expect(payload.message.body_html).toContain('Original synthetic table')
@@ -809,5 +811,116 @@ describe('Fast Mode V1.0 background quiet refresh', () => {
         const w=current=view(false,false,rows.map(r=>({...r,unread:true})),false,false,true,false,true)
         await flushPromises();await rowButton(w,'Synthetic A').trigger('click');await flushPromises()
         expect(transport.post.mock.calls.some(([url])=>url.endsWith('/read-state'))).toBe(false)
+    })
+})
+
+describe('Vita operation-scoped uncertainty recovery',()=>{
+    const scopedRows=rows.map((r,i)=>({...r,id:String(i+1).repeat(32)}))
+    function setup(recoverState='unknown'){
+        const sentPayloads:unknown[]=[]
+        const recoverStates={state:recoverState,id:'f'.repeat(32),accepted_at:1798267028}
+        let sendFails=true
+        transport.get.mockImplementation((url:string)=>{
+            if(url.includes('/messages/'))return Promise.resolve({data:{text:'Original fixture',message_id:'opaque',attachments:[],linked_orders:[],reply_target:'customer@example.test'}})
+            return Promise.resolve({data:{}})
+        })
+        transport.post.mockImplementation((url:string,request:unknown)=>{
+            if(url.endsWith('/outbox/recover'))return Promise.resolve({data:recoverStates})
+            if(url.endsWith('/outbox')){
+                sentPayloads.push(request)
+                return sendFails?Promise.reject(new Error('lost response')):Promise.resolve({data:{id:'f'.repeat(32),status:'queued'}})
+            }
+            if(url.endsWith('/statuses'))return Promise.resolve({data:{items:{}}})
+            return Promise.resolve({data:{items:scopedRows,total:2}})
+        })
+        return {sentPayloads,recoverStates,enableSend:()=>{sendFails=false}}
+    }
+    async function beginReply(w:ReturnType<typeof view>,subject='Synthetic A'){
+        await rowButton(w,subject).trigger('click');await flushPromises()
+        await w.findAll('.exmail-reader-bar button').find(b=>b.text()==='回复')!.trigger('click');await flushPromises()
+        await w.get('.modal textarea').setValue('Typed private fixture')
+        await w.get('.modal form').trigger('submit');await flushPromises()
+        await w.findAll('.send-confirm button').find(b=>b.text()==='确认发送')!.trigger('click');await flushPromises()
+    }
+    it('lost response preserves draft and isolates only original operation, never automatically repeats POST',async()=>{
+        const {sentPayloads}=setup()
+        const w=current=view(true,false,scopedRows,false,false,true,true)
+        await flushPromises()
+        await beginReply(w)
+        expect(w.text()).toContain('原草稿已保留')
+        expect(w.get('.modal .reply-send-preview').text()).toContain('保留的原草稿')
+        expect(w.findAll('.modal button').some(b=>b.text()==='原编号重试')).toBe(false)
+        expect(sentPayloads).toHaveLength(1)
+        await w.findAll('.modalheader button').find(b=>b.text()==='关闭')!.trigger('click')
+        await rowButton(w,'Synthetic B').trigger('click');await flushPromises()
+        const other=w.findAll('.exmail-reader-bar button').find(b=>b.text()==='回复')!
+        expect(other.attributes('disabled')).toBeUndefined()
+        await other.trigger('click');await flushPromises()
+        expect(w.find('.modal textarea').exists()).toBe(true)
+        await w.findAll('.modalheader button').find(b=>b.text()==='关闭')!.trigger('click')
+        await rowButton(w,'Synthetic A').trigger('click');await flushPromises()
+        await w.findAll('.exmail-reader-bar button').find(b=>b.text()==='回复')!.trigger('click');await flushPromises()
+        expect(w.text()).toContain('结果未核实')
+        expect(sentPayloads).toHaveLength(1)
+    })
+    it('not_claimed permits explicit same frozen payload retry, no automatic resend',async()=>{
+        const t=setup('not_claimed')
+        const w=current=view(true,false,scopedRows,false,false,true,true);await flushPromises()
+        await beginReply(w)
+        expect(t.sentPayloads).toHaveLength(1)
+        t.enableSend()
+        await w.findAll('.modal button').find(b=>b.text()==='原编号重试')!.trigger('click');await flushPromises()
+        expect(t.sentPayloads).toHaveLength(2)
+        expect(t.sentPayloads[1]).toEqual(t.sentPayloads[0])
+    })
+    it('exact accepted result clears recovery, does not post twice',async()=>{
+        const t=setup('accepted')
+        const w=current=view(true,false,scopedRows,false,false,true,true);await flushPromises()
+        await beginReply(w)
+        expect(t.sentPayloads).toHaveLength(1)
+        expect(w.text()).toContain('SMTP 已接受')
+        expect(w.find('.modal').exists()).toBe(false)
+        expect(w.text()).not.toContain('待核实或失败的发送操作')
+    })
+    it('refresh persists only opaque metadata and permits fenced cancellation when body unavailable',async()=>{
+        const t=setup('not_claimed')
+        const w=current=view(true,false,scopedRows,false,false,true,true);await flushPromises();await beginReply(w)
+        const stored=sessionStorage.getItem('byl-mail-send-identities-v1:123:fixture')||''
+        expect(stored).toContain('reply')
+        expect(stored).not.toContain('Typed private fixture')
+        expect(stored).not.toContain('customer@example.test')
+        w.unmount();current=undefined
+        const next=current=view(true,false,scopedRows,false,false,true,true);await flushPromises()
+        await next.findAll('button').find(b=>b.text()==='查看原操作')!.trigger('click');await flushPromises()
+        expect(next.text()).toContain('不在浏览器存储邮件正文')
+        expect(next.findAll('.modal button').some(b=>b.text()==='原编号重试')).toBe(false)
+        t.recoverStates.state='cancelled'
+        await next.findAll('.modal button').find(b=>b.text()==='取消未登记请求，重新编辑')!.trigger('click');await flushPromises()
+        expect(t.sentPayloads).toHaveLength(1)
+        expect(next.text()).not.toContain('待核实或失败的发送操作')
+    })
+    it('confirmed SMTP failure restores a draft for a separately confirmed new attempt',async()=>{
+        const t=setup('failed')
+        const w=current=view(true,false,scopedRows,false,false,true,true);await flushPromises();await beginReply(w)
+        expect(t.sentPayloads).toHaveLength(1)
+        expect(w.text()).toContain('发送已明确失败')
+        await w.findAll('.modal button').find(b=>b.text()==='恢复编辑失败草稿')!.trigger('click');await flushPromises()
+        expect(w.get('.modal textarea').element).toHaveProperty('value','Typed private fixture')
+        expect(t.sentPayloads).toHaveLength(1)
+        await w.get('.modal form').trigger('submit');await flushPromises()
+        t.enableSend()
+        await w.findAll('.send-confirm button').find(b=>b.text()==='确认发送')!.trigger('click');await flushPromises()
+        expect(t.sentPayloads).toHaveLength(2)
+        expect((t.sentPayloads[1] as {idempotency_key:string}).idempotency_key).not.toBe((t.sentPayloads[0] as {idempotency_key:string}).idempotency_key)
+    })
+    it('local 422 keeps original editable draft without global send lock',async()=>{
+        const t=setup()
+        const basePost=transport.post.getMockImplementation()!
+        transport.post.mockImplementation((url:string,request:unknown)=>url.endsWith('/outbox')?Promise.reject({response:{status:422}}):basePost(url,request))
+        const w=current=view(true,false,scopedRows,false,false,true,true);await flushPromises();await beginReply(w)
+        expect(w.get('.modal textarea').element).toHaveProperty('value','Typed private fixture')
+        expect(w.text()).toContain('请检查填写内容')
+        expect(w.text()).not.toContain('待核实或失败的发送操作')
+        expect(t.sentPayloads).toHaveLength(0)
     })
 })

@@ -28,7 +28,6 @@ describe('mail sender identity presentation', () => {
         expect(mailSenderPresentation({ ...support, send_address: 'andy@beyourlover.com' })).toMatchObject({ write: false, showOutbox: false })
         const vita = { ...support, send_address: 'vita@beyourlover.com' }
         expect(mailSenderPresentation(vita)).toMatchObject({ write: true, showOutbox: true, forward: true, address: 'vita@beyourlover.com' })
-        expect(mailSenderPresentation(vita, true)).toMatchObject({ write: false, forward: false, showOutbox: true })
         expect(mailSenderPresentation({ ...vita, send: false })).toMatchObject({ write: false, showOutbox: false })
     })
     it('keeps the existing personal mailbox behavior', () => {

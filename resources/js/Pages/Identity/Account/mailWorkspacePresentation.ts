@@ -53,10 +53,10 @@ export function appendMailQuote(body: string, quote: string): string {
     return result
 }
 
-export function mailSenderPresentation(account: { address: string; enabled: boolean; send: boolean; support_readonly?: boolean; send_address?: string }, uncertain = false) {
+export function mailSenderPresentation(account: { address: string; enabled: boolean; send: boolean; support_readonly?: boolean; send_address?: string }) {
     const support = account.support_readonly === true
     const vita = support && account.send_address === 'vita@beyourlover.com' && account.send && account.enabled
-    const write = account.send && account.enabled && (!support || (vita && !uncertain))
+    const write = account.send && account.enabled && (!support || vita)
     return {
         write, forward: write && (!support || vita), showOutbox: !support || vita,
         address: vita ? 'vita@beyourlover.com' : account.address, vita,

@@ -78,6 +78,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
             Route::get('/messages/{message}/attachments/{part}', 'attachment')->where(['message'=>'[a-f0-9]{32}','part'=>'[0-9]{1,6}'])->middleware('throttle:20,1,mail-attachment')->name('attachment');
             Route::get('/outbox/{job?}', 'outbox')->where('job','[a-f0-9]{32}')->middleware('throttle:60,1,mail-outbox')->name('outbox');
             Route::post('/outbox', 'send')->middleware('throttle:10,1,mail-send')->name('send');
+            Route::post('/outbox/recover', 'recoverSend')->middleware('throttle:30,1,mail-send-recover')->name('recover-send');
         });
 
     Route::get('/account/profile', [AccountController::class, 'profile'])->name('account.profile');

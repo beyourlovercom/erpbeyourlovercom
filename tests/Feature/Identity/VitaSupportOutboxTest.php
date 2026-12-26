@@ -374,4 +374,87 @@ class VitaSupportOutboxTest extends TestCase
         $this->assertSame([self::JOB=>['forward_accepted_at'=>1797591900]],$svc->projectJobs($this->vita,self::BOX,[self::JOB]));
         $this->assertSame(1797591900,$svc->project($this->vita,self::BOX,[$source])[$source]['forward_accepted_at']);
     }
+    public function test_exact_operation_recovery_preclaim_retry_and_racing_replay():void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        $source=str_repeat('d',32);$phase='preflight_down';
+        $draft=$this->draft();$draft['reply_to']=$source;
+        $lookup=['idempotency_key'=>$draft['idempotency_key'],'kind'=>'reply','source_message_id'=>$source];
+        Http::fake(function(Request $x)use(&$phase,$source,$draft){
+            if($x->method()==='POST')return Http::response(['id'=>self::JOB,'status'=>'queued'],202);
+            if($phase==='preflight_down')return Http::response([],503);
+            $receipt=['id'=>self::JOB,'state'=>'accepted','accepted_at'=>1797591900,'request_hash'=>hash('sha256',$draft['idempotency_key']),'reply_to'=>$source];
+            return Http::response($this->attestation(['jobs'=>[],'receipt_evidence'=>$phase==='accepted'?[$receipt]:[],
+                'receipt_evidence_truncated'=>false]));
+        });
+        $base='/account/mailboxes/'.self::BOX.'/workspace/outbox';
+        $this->actingAs($this->vita)->postJson($base,$draft)->assertStatus(503);
+        $this->assertDatabaseCount('mail_center_action_intents',0);
+        $phase='reachable';
+        $this->postJson($base.'/recover',$lookup)->assertOk()->assertJsonPath('state','not_claimed');
+        Http::assertNotSent(fn(Request $x)=>$x->method()==='POST');
+        $this->postJson($base,$draft)->assertStatus(202)->assertJsonPath('status','queued');
+        $this->assertDatabaseCount('mail_center_action_intents',1);
+        $this->postJson($base.'/recover',$lookup)->assertOk()->assertJsonPath('state','unknown');
+        $this->postJson($base,$draft)->assertStatus(202)->assertJsonPath('status','uncertain');
+        $phase='accepted';
+        $this->postJson($base.'/recover',$lookup)->assertOk()->assertJsonPath('state','accepted')
+            ->assertJsonPath('id',self::JOB)->assertJsonPath('accepted_at',1797591900);
+        $this->postJson($base,$draft)->assertStatus(202)->assertJsonPath('status','accepted');
+        $this->assertCount(1,Http::recorded(fn(Request $x)=>$x->method()==='POST'));
+        $this->actingAs($this->other)->postJson($base.'/recover',$lookup)->assertStatus(409);
+    }
+    public function test_operation_lost_post_unknown_does_not_grant_a_second_post():void
+    {
+        $source=str_repeat('d',32);$draft=$this->draft();$draft['reply_to']=$source;
+        $lookup=['idempotency_key'=>$draft['idempotency_key'],'kind'=>'reply','source_message_id'=>$source];
+        $phase='lost';
+        Http::fake(function(Request $x)use(&$phase,$source,$draft){
+            if($x->method()==='POST')return Http::response([],503);
+            $receipt=['id'=>self::JOB,'state'=>'accepted','accepted_at'=>1797591900,'request_hash'=>hash('sha256',$draft['idempotency_key']),'reply_to'=>$phase==='wrong'?str_repeat('e',32):$source];
+            return Http::response($this->attestation(['jobs'=>[],'receipt_evidence'=>$phase==='lost'?[]:[$receipt],
+                'receipt_evidence_truncated'=>false]));
+        });
+        $g=app(VitaSupportOutbox::class);
+        $this->assertSame(503,$g->call($this->vita,self::BOX,'POST',null,$draft)['status']);
+        $this->assertSame('unknown',$g->call($this->vita,self::BOX,'GET',null,[],null,$lookup)['data']['state']);
+        $this->assertSame('unknown',$g->call($this->vita,self::BOX,'GET',null,[],null,$lookup+['cancel_unclaimed'=>true])['data']['state']);
+        $this->assertSame('uncertain',$g->call($this->vita,self::BOX,'POST',null,$draft)['data']['status']);
+        $phase='wrong';
+        $this->assertSame('unknown',$g->call($this->vita,self::BOX,'GET',null,[],null,$lookup)['data']['state']);
+        $phase='accepted';
+        $this->assertSame('accepted',$g->call($this->vita,self::BOX,'GET',null,[],null,$lookup)['data']['state']);
+        $this->assertCount(1,Http::recorded(fn(Request $x)=>$x->method()==='POST'));
+    }
+    public function test_unclaimed_cancel_is_fenced_and_truncated_evidence_is_not_absence():void
+    {
+        $draft=$this->draft();
+        $lookup=['idempotency_key'=>$draft['idempotency_key'],'kind'=>'reply','source_message_id'=>$draft['reply_to']];
+        $truncated=true;$malformed=false;
+        Http::fake(function(Request $x)use(&$truncated,&$malformed){
+            return Http::response($this->attestation(['receipt_evidence'=>$malformed?[['invalid'=>true]]:[],
+                'receipt_evidence_truncated'=>$truncated]));
+        });
+        $g=app(VitaSupportOutbox::class);
+        $this->assertSame('unknown',$g->call($this->vita,self::BOX,'GET',null,[],null,$lookup+['cancel_unclaimed'=>true])['data']['state']);
+        $this->assertDatabaseCount('mail_center_action_intents',0);
+        $truncated=false;$malformed=true;
+        $this->assertSame('unknown',$g->call($this->vita,self::BOX,'GET',null,[],null,$lookup+['cancel_unclaimed'=>true])['data']['state']);
+        $this->assertDatabaseCount('mail_center_action_intents',0);
+        $malformed=false;
+        $this->assertSame('cancelled',$g->call($this->vita,self::BOX,'GET',null,[],null,$lookup+['cancel_unclaimed'=>true])['data']['state']);
+        $this->assertSame('cancelled',$g->call($this->vita,self::BOX,'POST',null,$draft)['data']['status']);
+        $this->assertDatabaseHas('mail_center_action_intents',['kind'=>'cancelled']);
+        Http::assertNotSent(fn(Request $x)=>$x->method()==='POST');
+    }
+    public function test_provider_validation_after_admission_is_uncertain_not_preclaim_validation():void
+    {
+        Http::fake(fn(Request $x)=>$x->method()==='POST'?Http::response(['error'=>'invalid_request'],422):
+            Http::response($this->attestation(['receipt_evidence'=>[],'receipt_evidence_truncated'=>false])));
+        $g=app(VitaSupportOutbox::class);$draft=$this->draft();
+        $this->assertSame(503,$g->call($this->vita,self::BOX,'POST',null,$draft)['status']);
+        $this->assertSame('uncertain',$g->call($this->vita,self::BOX,'POST',null,$draft)['data']['status']);
+        $this->assertCount(1,Http::recorded(fn(Request $x)=>$x->method()==='POST'));
+    }
+
 }

@@ -87,6 +87,10 @@ const states: Record<string, string> = {
     sending: '发送中',
     accepted: 'SMTP 已接受，待确认收件',
     submitted: '已提交',
+    pending: '等待 SMTP 回执',
+    unknown: '结果未核实',
+    not_claimed: 'ERP 尚无发送登记，可原编号重试',
+    cancelled: '未登记请求已取消',
 }
 const syncErrors: Record<string, string> = {
     imap_body_incomplete: '邮件未完整返回，未保存',
@@ -149,7 +153,7 @@ const filtered = computed(() =>
     ) : rows.value,
 )
 const labels = (id: string) => tags.value.filter((t) => marks.value[id]?.includes(t.id))
-const sendMode = computed(() => mailSenderPresentation(props.account, uncertain.value))
+const sendMode = computed(() => mailSenderPresentation(props.account))
 const statusIcons = computed(() => props.statusIconsEnabled === true && props.account.support_readonly === true)
 const statusFilter = ref('')
 const statusFilters = [{id:'',label:'全部'},{id:'unread',label:'✉ 未读'},{id:'replied',label:'↩ 已回复'},{id:'attachments',label:'📎 有附件'},{id:'pending',label:'◷ 待确认'},{id:'failed',label:'! 失败'},{id:'forwarded',label:'↪ 已转发'},{id:'star',label:'★ 星标'},{id:'ticket',label:'▣ 工单'}]
@@ -490,6 +494,7 @@ function invalidateAccess() {
     q.value = ''
     results.value = []
     draft.value = { to: '', cc: '', bcc: '', subject: '', body: '', key: '' }
+    pendingSends.value = []
     clearQuote()
     files.value = []
     include.value = []
@@ -710,6 +715,7 @@ async function runBackgroundCheck(force=false){
             }
         }
         if(!controller.signal.aborted&&backgroundAllowed())await refreshStatuses(controller.signal)
+        if(!controller.signal.aborted&&backgroundAllowed())await backgroundRecovery(controller.signal)
     }finally{if(background===controller)background=undefined}
 }
 let timer: number
@@ -820,6 +826,151 @@ async function loadDraftSignature(key:string){
     finally{if(draft.value.key===key)signatureLoading.value=false}
 }
 
+// Only opaque operation metadata survives a refresh, scoped to this browser tab,
+// authenticated actor and mailbox. Mail body, address, subject and attachments
+// remain in volatile component memory and are never persisted in browser storage.
+type SendKind='reply'|'forward'|'compose'
+type SendState='unknown'|'not_claimed'|'pending'|'uncertain'|'failed'|'accepted'|'cancelled'
+type SendPayload={idempotency_key:string;message:{to:string[];cc:string[];bcc:string[];subject:string;body:string;body_html:string;attachments:{name:string;data:string}[]};reply_to?:string;forward_source?:string}
+type DraftSnapshot={draft:typeof draft.value;mode:string;quote:string;quoteHtml:string;quoteAttribution:string;signature:typeof signature.value}
+type SendOperation={key:string;kind:SendKind;source:string|null;at:number;state:SendState;job?:string;failureReason?:string|null;smtpCode?:number|null;payload?:SendPayload;snapshot?:DraftSnapshot}
+const RECOVERY_TTL=48*60*60*1000
+const storageKey=authId.value==null?'':'byl-mail-send-identities-v1:'+authId.value+':'+props.account.id
+function loadOperationMetadata():SendOperation[]{
+    if(!storageKey||!sendMode.value.vita)return []
+    try{
+        const raw=JSON.parse(sessionStorage.getItem(storageKey)||'[]')
+        if(!Array.isArray(raw))return []
+        return raw.filter(r=>typeof r?.key==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(r.key)
+            &&['reply','forward','compose'].includes(r.kind)&&typeof r.at==='number'
+            &&r.at<=Date.now()
+            &&(r.kind==='compose'?r.source===null:typeof r.source==='string'&&/^[a-f0-9]{32}$/.test(r.source)))
+            .map(r=>({key:r.key,kind:r.kind,source:r.source,at:r.at,state:'unknown'}))
+    }catch{return []}
+}
+const pendingSends=ref<SendOperation[]>(loadOperationMetadata())
+const activeRecoveryKey=ref('')
+const activeRecovery=computed(()=>pendingSends.value.find(r=>r.key===activeRecoveryKey.value))
+const checkingRecovery=ref('')
+function persistOperations(){
+    if(!storageKey||!sendMode.value.vita)return
+    try{sessionStorage.setItem(storageKey,JSON.stringify(pendingSends.value.map(({key,kind,source,at})=>({key,kind,source,at}))))}catch{/* ephemeral only if browser denies storage */}
+}
+function updateOperation(op:SendOperation,patch:Partial<SendOperation>){
+    pendingSends.value=pendingSends.value.map(r=>r.key===op.key?{...r,...patch}:r);persistOperations()
+}
+function removeOperation(key:string){pendingSends.value=pendingSends.value.filter(r=>r.key!==key);persistOperations()}
+function operationLabel(op:SendOperation){
+    const subject=op.snapshot?.draft.subject||rows.value.find(r=>r.id===op.source)?.subject
+    return (op.kind==='reply'?'回复':op.kind==='forward'?'转发':'新邮件')+' · '+(states[op.state]||op.state)+' · '+new Date(op.at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})+(subject?' · '+subject:'')
+}
+function openRecovery(op:SendOperation){
+    activeRecoveryKey.value=op.key
+    open('发送结果')
+}
+async function openRecoverySource(op:SendOperation){
+    if(!op.source||!/^[a-f0-9]{32}$/.test(op.source))return
+    const row=rows.value.find(r=>r.id===op.source&&!r.state)??{id:op.source,subject:'',from:'',to:'',date_header:'',snippet:'',files:0,folder:'inbox' as const}
+    if(isOutboxView(view.value))await load('inbox')
+    await read(row)
+    if(selected.value?.id===op.source&&!blocked.value)openRecovery(op)
+}
+function applyRecovery(op:SendOperation,result:{state?:unknown;id?:unknown;accepted_at?:unknown;failure_reason?:unknown;smtp_code?:unknown}){
+    if(!pendingSends.value.some(r=>r.key===op.key))return
+    const state=result?.state
+    if(state==='accepted'&&typeof result.id==='string'&&/^[a-f0-9]{32}$/.test(result.id)&&typeof result.accepted_at==='number'&&Number.isInteger(result.accepted_at)&&result.accepted_at>0){
+        if(op.source&&op.kind!=='compose')statusPatch(op.source,{[op.kind==='reply'?'reply_accepted_at':'forward_accepted_at']:result.accepted_at,reply_unknown:false})
+        removeOperation(op.key)
+        if(activeRecoveryKey.value===op.key&&panel.value==='发送结果')panel.value=''
+        notice.value='原发送编号已核实：SMTP 已接受（不代表已送达），无需重发。'
+        return
+    }
+    if(state==='cancelled'){
+        removeOperation(op.key)
+        if(activeRecoveryKey.value===op.key&&panel.value==='发送结果')panel.value=''
+        notice.value='未登记的原操作已取消，可重新编辑发送。'
+        return
+    }
+    updateOperation(op,{state:state==='not_claimed'||state==='pending'||state==='uncertain'||state==='failed'?state:'unknown',
+        failureReason:typeof result.failure_reason==='string'?result.failure_reason:null,
+        smtpCode:typeof result.smtp_code==='number'?result.smtp_code:null,
+        ...(typeof result.id==='string'&&/^[a-f0-9]{32}$/.test(result.id)?{job:result.id}:{})})
+}
+async function reconcileOperation(op:SendOperation,signal?:AbortSignal,cancelUnclaimed=false){
+    if(!sendMode.value.vita||blocked.value||checkingRecovery.value)return
+    const scope=accountRevision
+    checkingRecovery.value=op.key
+    try{
+        const result=await post('/outbox/recover',{idempotency_key:op.key,kind:op.kind,source_message_id:op.source,...(cancelUnclaimed?{cancel_unclaimed:true}:{})},signal)
+        if(scope!==accountRevision||signal?.aborted||blocked.value)return
+        applyRecovery(op,result)
+    }catch(e){
+        if(scope!==accountRevision||signal?.aborted)return
+        if(accessDenied(e)){invalidateAccess();return}
+        updateOperation(op,{state:'unknown'})
+        if(!signal)error.value='暂时无法核对原发送编号，请稍后再查。没有重复提交。'
+    }finally{if(scope===accountRevision)checkingRecovery.value=''}
+}
+let recoveryCursor=0
+async function backgroundRecovery(signal:AbortSignal){
+    const pending=pendingSends.value.filter(r=>r.state!=='failed'&&Date.now()-r.at<RECOVERY_TTL)
+    if(!pending.length||!sendMode.value.vita)return
+    await reconcileOperation(pending[recoveryCursor++%pending.length],signal)
+}
+function captureOperation(payload:SendPayload):SendOperation{
+    const kind:SendKind=panel.value==='回复'?'reply':panel.value==='转发'?'forward':'compose'
+    const op:SendOperation={key:payload.idempotency_key,kind,source:kind==='compose'?null:selected.value!.id,at:Date.now(),state:'unknown',payload,
+        snapshot:{draft:{...draft.value},mode:panel.value,quote:quote.value,quoteHtml:quoteHtml.value,quoteAttribution:quoteAttribution.value,signature:signature.value?{...signature.value}:null}}
+    pendingSends.value=[...pendingSends.value,op];persistOperations()
+    return op
+}
+async function dispatchOperation(op:SendOperation){
+    if(!op.payload||blocked.value||!sendMode.value.vita)return
+    const scope=accountRevision
+    updateOperation(op,{state:'unknown'})
+    try{
+        const result=await post('/outbox',op.payload)
+        if(scope!==accountRevision||blocked.value)return
+        if(result.status==='cancelled'){applyRecovery(op,{state:'cancelled'});return}
+        if(['submitted','queued','sending','pending'].includes(result.status)&&typeof result.id==='string'){
+            updateOperation(op,{state:'pending',job:result.id})
+            panel.value='';confirmation.value=false
+            notice.value='发送记录 '+result.id+' · 等待 SMTP 回执'
+            await refreshStatuses()
+            return
+        }
+        // A POST ACK alone must never become a confirmed accepted receipt.
+        openRecovery(op)
+        await reconcileOperation(op)
+    }catch(e){
+        if(scope!==accountRevision||blocked.value)return
+        if(axios.isAxiosError(e)&&e.response?.status===422){
+            removeOperation(op.key) // Controller validation before admission; draft still editable.
+            confirmation.value=false
+            throw e
+        }
+        if(accessDenied(e)){invalidateAccess();return}
+        openRecovery(op)
+        await reconcileOperation(op) // Exact read only. Never repeat a POST automatically.
+        if(pendingSends.value.some(r=>r.key===op.key))error.value='提交结果需要核实，原草稿已保留。可关闭此窗口处理其他邮件。'
+    }
+}
+function retryOriginal(op:SendOperation){
+    const current=pendingSends.value.find(r=>r.key===op.key)
+    if(!current||current.state!=='not_claimed'||!current.payload)return Promise.resolve()
+    return dispatchOperation(current)
+}
+function restoreFailed(op:SendOperation){
+    if(op.state!=='failed'||(op.source!==null&&selected.value?.id!==op.source))return
+    removeOperation(op.key)
+    const saved=op.snapshot
+    if(!saved){panel.value='';notice.value='原发送已确认失败，可重新编辑邮件。';return}
+    open(saved.mode);draft.value={...saved.draft,key:crypto.randomUUID()}
+    uncertain.value=false;confirmation.value=false;outgoing.value=null;files.value=[];include.value=[]
+    quote.value=saved.quote;quoteHtml.value=saved.quoteHtml;quoteAttribution.value=saved.quoteAttribution
+    signature.value=saved.signature;signatureLoading.value=false;signatureError.value=''
+    notice.value='已恢复原草稿，修正后请重新确认发送。'
+}
 function clearQuote() {
     quote.value = ''
     quoteHtml.value = ''
@@ -829,6 +980,10 @@ watch(panel, value => { if (value !== '回复' && value !== '转发') clearQuote
 function compose(mode: string) {
     if (props.account.support_readonly && !sendMode.value.write) return
     if (mode === '转发' && (!sendMode.value.forward || !selected.value || loadingMessage.value)) return
+    if(sendMode.value.vita&&selected.value&&(mode==='回复'||mode==='转发')){
+        const pending=pendingSends.value.find(r=>r.source===selected.value!.id&&r.kind===(mode==='回复'?'reply':'forward'))
+        if(pending){openRecovery(pending);return}
+    }
     open(mode)
     files.value = []
     include.value = []
@@ -914,13 +1069,14 @@ async function send() {
         body_html: outgoing.value.html,
         attachments,
     }
+    const payload:SendPayload={
+        idempotency_key: d.key, message,
+        reply_to: panel.value === '回复' ? selected.value?.id : undefined,
+        forward_source: panel.value === '转发' && sendMode.value.vita ? selected.value?.id : undefined,
+    }
+    if(sendMode.value.vita)return dispatchOperation(captureOperation(payload))
     try {
-        const result = await post('/outbox', {
-            idempotency_key: d.key,
-            message,
-            reply_to: panel.value === '回复' ? selected.value?.id : undefined,
-            forward_source: panel.value === '转发' && statusIcons.value && sendMode.value.vita ? selected.value?.id : undefined,
-        })
+        const result = await post('/outbox', payload)
         panel.value = ''
         confirmation.value = false
         notice.value = '发送记录 ' + result.id + ' · ' + (states[result.status] || result.status)
@@ -960,8 +1116,18 @@ async function send() {
         <button v-if="canOpenSupportAllMail" type="button" class="exmail-tab support-folder-link" :aria-current="view === 'unread' ? 'page' : undefined" @click="run(() => load('unread'))">未读</button>
       </template>
       <template #alerts>
+        <div v-if="pendingSends.length && sendMode.vita" class="mail-notice" role="status">
+          <strong>待核实或失败的发送操作（{{ pendingSends.length }}）</strong>
+          <div v-for="op in pendingSends" :key="op.key" class="reader-extra">
+            <span>{{ operationLabel(op) }}</span>
+            <button type="button" class="exmail-button" :disabled="busy" @click="openRecovery(op)">查看原操作</button>
+            <button type="button" class="exmail-button" :disabled="busy || !!checkingRecovery" @click="run(()=>reconcileOperation(op))">核对发送结果</button>
+          </div>
+          <small>这些状态不影响其他邮件的回复和转发。</small>
+        </div>
         <p v-if="view === 'vita_sent'" class="mail-notice">仅显示当前 Vita 发送记录中 SMTP 已接受的邮件（不代表已送达）。最多读取最近 100 条发送记录。</p>
         <p v-if="!account.enabled" class="mail-notice">邮箱未启用，无法同步或发送。</p>
+        <p v-else-if="statusIcons && !account.send" class="mail-notice">Vita 发件通道暂不可用，仍可阅读和处理邮件。恢复后请刷新工作台。</p>
         <template v-for="key in ['inbox','sent']" :key="key">
           <p v-if="sync[key]?.state === 'failed'" class="mail-notice" role="status">{{ key === 'sent' ? sentHistoryLabel : folders[key] }}：{{ syncError(sync[key]?.error) }}</p>
           <details v-if="(sync[key]?.pending_count ?? 0) > 0" class="mail-notice">
@@ -1030,7 +1196,31 @@ async function send() {
                     <div class="modalbody" :inert="busy">
                         <p role="alert">{{ error }}</p>
                         <p v-if="panel === '关联订单' && notice" role="status">{{ notice }}</p>
-                        <template v-if="['标注', '管理标签'].includes(panel)">
+                        <template v-if="panel==='发送结果' && activeRecovery">
+                            <div class="send-confirm">
+                              <h3>{{ operationLabel(activeRecovery) }}</h3>
+                              <p>原编号：{{ activeRecovery.key }}</p>
+                              <p v-if="activeRecovery.job">发送记录：{{ activeRecovery.job }}</p>
+                              <p v-if="activeRecovery.state==='not_claimed'">ERP 尚无该操作登记。原编号重试由服务器唯一登记保护；不会重新提交已经登记的请求。</p>
+                              <p v-else-if="activeRecovery.state==='failed'">发送已明确失败，可重新编辑草稿。没有成功回执。</p>
+                              <p v-else>尚无可信的终态回执。可以继续核对，不可盲目重复发送相同操作。</p>
+                              <p v-if="activeRecovery.state==='failed'||activeRecovery.state==='uncertain'">{{ sendFailureText(activeRecovery.failureReason,activeRecovery.smtpCode,activeRecovery.state) }}</p>
+                              <div v-if="activeRecovery.payload" class="reply-send-preview">
+                                  <strong>保留的原草稿 / {{ activeRecovery.payload.message.subject }}</strong>
+                                  <MailHtmlBody :html="activeRecovery.payload.message.body_html" :plain="activeRecovery.payload.message.body" outgoing />
+                              </div>
+                              <p v-else>刷新后仅保留原操作编号，不在浏览器存储邮件正文。</p>
+                              <div class="modalfooter">
+                                <button type="button" :disabled="busy || !!checkingRecovery" @click="run(()=>reconcileOperation(activeRecovery!))">核对发送结果</button>
+                                <button type="button" v-if="activeRecovery.state==='not_claimed' && activeRecovery.payload" :disabled="busy || !!checkingRecovery" @click="run(()=>retryOriginal(activeRecovery!))">原编号重试</button>
+                                <button type="button" v-if="activeRecovery.state==='not_claimed' && !activeRecovery.payload" :disabled="busy || !!checkingRecovery" @click="run(()=>reconcileOperation(activeRecovery!,undefined,true))">取消未登记请求，重新编辑</button>
+                                <button type="button" v-if="activeRecovery.source!==null && selected?.id!==activeRecovery.source" :disabled="busy" @click="run(()=>openRecoverySource(activeRecovery!))">打开原邮件</button>
+                                <button type="button" v-if="activeRecovery.state==='failed'" :disabled="busy || (activeRecovery.source!==null && selected?.id!==activeRecovery.source)" @click="restoreFailed(activeRecovery)">恢复编辑失败草稿</button>
+                              </div>
+                              <p v-if="activeRecovery.state==='failed' && activeRecovery.source!==null && selected?.id!==activeRecovery.source">请先打开对应原邮件，再恢复编辑。</p>
+                            </div>
+                        </template>
+                        <template v-else-if="['标注', '管理标签'].includes(panel)">
                             <div v-for="t in tags" :key="t.id" class="actions">
                                 <label :style="{ color: colors[t.color] }"
                                     ><input
