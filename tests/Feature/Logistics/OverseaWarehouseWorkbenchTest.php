@@ -1609,14 +1609,16 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             ->etc());
     }
 
-    public function test_export_fails_closed_with_422_for_noncanonical_order_reference(): void
+    public function test_export_accepts_compatible_noncanonical_order_reference(): void
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
         $warehouses = $this->warehouses();
         $order = $this->orderAt($warehouses['US-LA'], 'LEGACY-NONCANONICAL-ID');
         $this->actingAs($user)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
 
-        $this->actingAs($user)->get('/logistics/oversea/us-moreplus/export')->assertStatus(422);
+        $response = $this->actingAs($user)->get('/logistics/oversea/us-moreplus/export')->assertOk();
+        $this->assertSame('LEGACY-NONCANONICAL-ID', $this->xlsxRows($response->getContent())[1][0]);
+        $this->assertDatabaseHas('warehouse_order_references', ['order_id' => $order->id, 'reference' => 'LEGACY-NONCANONICAL-ID']);
     }
 
     public function test_moreplus_export_fails_closed_when_recipient_phone_is_missing(): void
@@ -1765,7 +1767,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             $this->assertSame($expected[0], $rows[1][0]);
             $this->assertSame('Woocommerce', $rows[1][1]);
             if ($code === 'US-SM') {
-                $this->assertStringStartsWith($expected[1].'-R', $rows[1][3]);
+                $this->assertSame($expected[1], $rows[1][3]);
                 $this->assertSame($rows[1][3], $rows[1][4]);
             } else {
                 $this->assertSame($expected[1], $rows[1][3]);
@@ -3313,7 +3315,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         return $user;
     }
 
-    public function test_us_sm_single_manual_download_is_repeatable_with_unique_refs_and_no_oms_write(): void
+    public function test_us_sm_single_manual_download_is_repeatable_with_stable_ref_and_no_oms_write(): void
     {
         $user = $this->userWith(['logistics.view', 'logistics.operate']);
         $w = $this->warehouses();
@@ -3342,7 +3344,8 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         );
         $this->assertSame($rows1[1][3], $rows1[1][4]);
         $this->assertSame($rows2[1][3], $rows2[1][4]);
-        $this->assertNotSame($rows1[1][3], $rows2[1][3]);
+        $this->assertSame($rows1[1][3], $rows2[1][3]);
+        $this->assertDatabaseCount('warehouse_order_references', 1);
         $this->assertStringContainsString('DO NOT SHIP', $rows1[1][23]);
         $this->assertStringContainsString('current drafts', $rows1[1][23]);
         $this->assertStringContainsString('private', $first->headers->get('Cache-Control'));

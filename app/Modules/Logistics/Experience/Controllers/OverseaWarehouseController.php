@@ -365,7 +365,7 @@ final class OverseaWarehouseController
 
     /**
      * Final US-SM V1: export a single manually-importable OMS file, never a
-     * provider CREATE. New reference per download, including repeat orders.
+     * provider CREATE. Ordinary downloads keep one durable reference; approved reship is separate.
      */
     public function exportManualUsSmOrder(int $order): HttpResponse
     {

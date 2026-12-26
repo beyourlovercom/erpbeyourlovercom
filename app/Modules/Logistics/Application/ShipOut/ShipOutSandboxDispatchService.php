@@ -72,8 +72,9 @@ final class ShipOutSandboxDispatchService
         }
         try {
             $inserted = DB::transaction(function () use ($order, $orderNo, $whId, $hash) {
-                AllocationDispatchFence::lock((int) $order->id,
+                $locked = AllocationDispatchFence::lock((int) $order->id,
                     AllocationDispatchFence::revision($order), (int) $order->shipment->warehouse_id);
+                app(\App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference::class)->reserveWarehouse($locked, $orderNo);
 
                 return DB::table('shipout_dispatch_attempts')->insertOrIgnore([
                     'order_id' => $order->id,

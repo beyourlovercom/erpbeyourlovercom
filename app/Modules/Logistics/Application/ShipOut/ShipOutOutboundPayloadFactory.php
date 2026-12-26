@@ -89,7 +89,11 @@ final class ShipOutOutboundPayloadFactory
             $seen[$sku] = true;
             $productList[] = ['omsSku' => $sku, 'qty' => $qty];
         }
-        $reference = trim($this->references->warehouse($order));
+        try {
+            $reference = trim($this->references->warehouse($order));
+        } catch (\DomainException $e) {
+            throw new \RuntimeException('SHIPOUT_ORDER_REFERENCE_INVALID', 0, $e);
+        }
         if ($reference === '' || mb_strlen($reference) > 60) {
             throw new RuntimeException('SHIPOUT_ORDER_REFERENCE_INVALID');
         }

@@ -533,16 +533,16 @@ final class CanadaOutboundBatchTest extends TestCase
         $firstBatch = $this->start($actor, [$prior]);
         // A separate claim for the physical reference must block only that
         // reference, never another intact order in the same selection.
-        DB::table('wlwy_ca_batch_items')->where('batch_id', $firstBatch)
-            ->update(['reference' => app(\App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference::class)->canada($conflicting)]);
         $ids = implode(',', [$conflicting->id, $good->id]);
         $p = $this->getJson('/logistics/oversea/ca/wlwy/batch/preview?scope=selected&order_ids='.$ids)
             ->assertOk()->assertJsonPath('count', 2)->json();
+        DB::table('wlwy_ca_batch_items')->where('batch_id', $firstBatch)
+            ->update(['reference' => app(\App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference::class)->canada($conflicting)]);
         $this->postJson('/logistics/oversea/ca/wlwy/batch/start', [
             'scope' => 'selected', 'order_ids' => $ids, 'fingerprint' => $p['fingerprint'], 'confirmation' => 'CONFIRM_CA_BATCH_2',
         ])->assertStatus(202)->assertJsonPath('total', 1)
             ->assertJsonPath('excluded_items.0.order_id', $conflicting->id)
-            ->assertJsonPath('excluded_items.0.blockers.0', 'CA_REFERENCE_ALREADY_CLAIMED');
+            ->assertJsonPath('excluded_items.0.blockers.0', 'CA_REFERENCE_INVALID');
         $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $conflicting->id]);
         $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $good->id, 'status' => 'queued']);
         self::assertSame(2, DB::table('wlwy_ca_batches')->where('status', 'queued')->count());

@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Application\ShipOut;
 
 use App\Modules\Logistics\Application\AllocationDispatchFence;
+use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionCanaryOutboundTransport;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
@@ -99,7 +100,9 @@ final class ShipOutProductionCanaryDispatchService
         // Never hold a DB transaction open across network I/O.
         try {
             $inserted = DB::transaction(function () use ($erpOrderId, $summary, $preflight) {
-                AllocationDispatchFence::lock($erpOrderId, $preflight['allocation_revision']);
+                $locked = AllocationDispatchFence::lock($erpOrderId, $preflight['allocation_revision']);
+                app(WarehouseOrderReference::class)
+                    ->reserveWarehouse($locked, $summary['order_no']);
 
                 return DB::table('shipout_dispatch_attempts')->insertOrIgnore([
                     'order_id' => $erpOrderId,
@@ -111,6 +114,8 @@ final class ShipOutProductionCanaryDispatchService
                     'updated_at' => now(),
                 ]);
             });
+        } catch (\DomainException $e) {
+            throw new RuntimeException('SHIPOUT_ORDER_REFERENCE_INVALID', 0, $e);
         } catch (\Throwable) {
             throw new RuntimeException('SHIPOUT_R10_ATTEMPT_LEDGER_UNAVAILABLE');
         }

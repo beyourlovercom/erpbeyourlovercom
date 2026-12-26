@@ -346,5 +346,11 @@
     "growth_bound": "One current intent per exact authorized mailbox/message; monotonic generation, opaque identifiers only, no subject/body/attachments/credentials. Claim at most 16.",
     "retention": "Retain current unresolved or latest verified read-generation, no automatic historical unread writes or replay.",
     "recovery": "Disable sync, stop only dedicated worker operations; preserve populated evidence. Reconcile current exact UID/UIDVALIDITY/fingerprint and provider flags before retry. Down refuses populated records."
+  },
+  "2026_12_26_032900_create_warehouse_order_references.php": {
+    "classification": "L5",
+    "growth_bound": "One immutable non-PII provider reference per order/provider/connection/warehouse, no rows on preview or poll.",
+    "retention": "Preserve historical warehouse identity even after order changes or external acknowledgement uncertainty.",
+    "recovery": "Roll back code and retain mapped identities; do not re-export or resend uncertain records until provider reconciled. Down refuses populated records."
   }
 }

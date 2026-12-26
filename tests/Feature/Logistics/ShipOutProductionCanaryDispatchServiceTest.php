@@ -146,8 +146,9 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         ?\Closure $onOrderGet = null,
         string $existingProviderId = 'ALREADY-EXISTS',
         array $historyRows = [],
+        string $reference = self::REF,
     ): void {
-        Http::fake(function ($r) use ($available, $sku, $duplicate, $unknown, $postResult, $onOrderGet, $existingProviderId, $historyRows) {
+        Http::fake(function ($r) use ($available, $sku, $duplicate, $unknown, $postResult, $onOrderGet, $existingProviderId, $historyRows, $reference) {
             $url = $r->url();
             if (str_contains($url, '/warehouse/list')) {
                 return Http::response([
@@ -192,7 +193,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
                     'result' => 'OK', 'data' => [
                         'total' => ($duplicate || $this->providerVisibleOrderId !== null) ? 1 : 0,
                         'records' => ($duplicate || $this->providerVisibleOrderId !== null) ? [[
-                            'orderNO' => self::REF,
+                            'orderNO' => $reference,
                             'orderId' => $this->providerVisibleOrderId ?? $existingProviderId,
                         ]] : [],
                     ],
@@ -213,7 +214,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
                 return Http::response([[
                     'result' => 'OK',
                     'data' => [
-                        'sid' => 1, 'orderNO' => self::REF,
+                        'sid' => 1, 'orderNO' => $reference,
                         'orderId' => 'SYNTHETIC-PROVIDER-ORDER',
                     ],
                 ]], 200);
@@ -235,6 +236,34 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
             (int) $order->id, $this->shipDate(), $hash,
             'SUBMIT_SHIPOUT_ORDER_'.$order->id
         );
+    }
+
+    public function test_v2_replacement_manual_reference_dispatches_exactly_once_and_readonly_preview_does_not_claim(): void
+    {
+        $child = $this->order();
+        $parent = Order::query()->create([
+            'internal_order_number' => 'SYNTHETIC-PARENT',
+            'erp_order_id' => 'C42914-007',
+            'source_type' => 'manual_other', 'order_kind' => 'customer',
+            'order_date' => '2026-10-31', 'order_status' => 'pending_shipment',
+        ]);
+        $child->forceFill([
+            'erp_order_id' => 'C42914-007-R2',
+            'fulfillment_parent_id' => $parent->id,
+            'fulfillment_role' => 'replacement',
+            'order_kind' => 'fulfillment_derived',
+        ])->save();
+        config()->set('shipout.production_canary_order_no', 'C42914-007-R2');
+        $this->fakeProvider(reference: 'C42914-007-R2');
+        $preview = $this->preflight($child);
+        $this->assertTrue($preview['ready']);
+        $this->assertSame('C42914-007-R2', $preview['order_no']);
+        $this->assertDatabaseCount('warehouse_order_references', 0);
+        $this->assertSame('acknowledged', $this->dispatch($child, $preview['payload_hash'])['status']);
+        $this->assertSame(1, $this->postInvocations);
+        $this->assertDatabaseHas('warehouse_order_references', ['order_id' => $child->id, 'reference' => 'C42914-007-R2']);
+        $this->assertDatabaseMissing('shipout_dispatch_attempts', ['order_id' => $parent->id]);
+        $this->assertSame('pending', $child->fresh()->shipment->shipment_status);
     }
 
     public function test_r10_read_only_preflight_redacts_addresses_and_never_writes(): void

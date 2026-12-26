@@ -69,8 +69,9 @@ final class OrderIdentityContractTest extends TestCase
             $child->erp_order_id = $id.'B-2';
             $this->assertSame($id.'B-2', $reference->warehouse($child));
         }
-        $this->expectException(\DomainException::class);
-        $reference->warehouse(new $model(['erp_order_id' => 'CY01265-007', 'source_type' => 'manual_other']));
+        $manual = new $model(['erp_order_id' => 'CY01265-007', 'source_type' => 'manual_other']);
+        $this->assertSame('CY01265-007', $reference->warehouse($manual));
+        $this->assertSame('CY01265-007', $reference->canada($manual));
     }
 
     public function test_kol_daily_sequence_uses_china_creation_date_and_never_reuses_numbers(): void

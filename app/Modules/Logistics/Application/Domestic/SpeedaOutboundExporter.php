@@ -91,9 +91,13 @@ final class SpeedaOutboundExporter
         foreach ($orders as $order) {
             $reasons = $this->blockers($order, $providerLabel);
             if ($reasons === []) {
-                $ready->push($order);
-
-                continue;
+                try {
+                    $this->references->reserveWarehouse($order);
+                    $ready->push($order);
+                    continue;
+                } catch (DomainException $e) {
+                    $reasons[] = $e->getMessage();
+                }
             }
 
             $blocked[] = [
@@ -130,6 +134,7 @@ final class SpeedaOutboundExporter
             if ($reasons !== []) {
                 throw new DomainException($order->erp_order_id.'：'.implode('、', $reasons));
             }
+            $this->references->reserveWarehouse($order);
         }
 
         $path = base_path(self::TEMPLATE);
