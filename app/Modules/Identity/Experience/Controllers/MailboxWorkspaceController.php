@@ -389,6 +389,21 @@ final class MailboxWorkspaceController
         return $this->respond($this->call($request,$mailbox,'GET','outbox'.($job===null?'':'/'.$job)));
     }
 
+    /** Exact receipt lookup, or explicit local fence of an unclaimed operation; never sends. */
+    public function recoverSend(Request $request,string $mailbox):JsonResponse
+    {
+        $actor=$this->actor($request);
+        abort_unless($this->vitaOutbox->applies($actor,$mailbox),403);
+        $data=$request->validate([
+            'idempotency_key'=>['required','string','regex:/^[A-Za-z0-9_-]{1,128}$/D'],
+            'kind'=>['required','in:compose,reply,forward'],
+            'cancel_unclaimed'=>['sometimes','boolean'],
+            'source_message_id'=>['nullable','required_unless:kind,compose','string','regex:/^[a-f0-9]{32}$/D'],
+        ]);
+        abort_if($data['kind']==='compose'&&isset($data['source_message_id']),422);
+        return $this->respond($this->vitaOutbox->call($actor,$mailbox,'GET',null,[],null,$data));
+    }
+
     public function send(Request $request, string $mailbox): JsonResponse
     {
         $actor = $this->actor($request);

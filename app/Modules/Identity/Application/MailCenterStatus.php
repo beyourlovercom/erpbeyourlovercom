@@ -26,15 +26,72 @@ final class MailCenterStatus
             default=>null,
         };
     }
-    /** A retried idempotency key cannot be rebound to a different original or action kind. */
+    /** Exactly one ERP request may cross the provider POST boundary for an operation. */
     public function claim(User $actor,string $mailbox,string $key,?string $source,string $kind):bool
     {
-        if(!$this->enabled($actor,$mailbox))return true;
-        if(!in_array($kind,['reply','forward','compose'],true)||($kind!=='compose'&&!$this->opaque($source)))return false;
-        $scope=$this->scope($actor,$mailbox)+['request_hash'=>hash('sha256',$key)];
-        DB::table('mail_center_action_intents')->insertOrIgnore($scope+['source_message_id'=>$source,'kind'=>$kind,'created_at'=>now()]);
+        return $this->admit($actor,$mailbox,$key,$source,$kind)==='new';
+    }
+    private function intentScope(User $actor,string $mailbox,string $key): array
+    {
+        return $this->scope($actor,$mailbox)+['request_hash'=>hash('sha256',$key)];
+    }
+    private function validOperation(string $key,?string $source,string $kind): bool
+    {
+        return preg_match('/^[A-Za-z0-9_-]{1,128}$/D',$key)===1
+            && in_array($kind,['reply','forward','compose'],true)
+            && ($kind==='compose' ? $source===null : $this->opaque($source));
+    }
+    public function admit(User $actor,string $mailbox,string $key,?string $source,string $kind):string
+    {
+        if(!$this->enabled($actor,$mailbox))return 'unavailable';
+        if(!$this->validOperation($key,$source,$kind))return 'conflict';
+        $scope=$this->intentScope($actor,$mailbox,$key);
+        $inserted=DB::table('mail_center_action_intents')->insertOrIgnore($scope+['source_message_id'=>$source,'kind'=>$kind,'created_at'=>now()]);
+        if($inserted===1)return 'new';
         $record=DB::table('mail_center_action_intents')->where($scope)->first();
-        return $record && $record->source_message_id===$source && $record->kind===$kind;
+        if($record&&$record->source_message_id===$source&&$record->kind==='cancelled')return 'cancelled';
+        return $record && $record->source_message_id===$source && $record->kind===$kind ? 'existing' : 'conflict';
+    }
+    /** Positive evidence is exact, never inferred from a subject, recipient, timestamp or list absence. */
+    public function operation(User $actor,string $mailbox,string $key,?string $source,string $kind,array $jobs,bool $complete):array
+    {
+        if(!$this->enabled($actor,$mailbox)||!$this->validOperation($key,$source,$kind))return ['state'=>'unknown'];
+        $scope=$this->intentScope($actor,$mailbox,$key);
+        $intent=DB::table('mail_center_action_intents')->where($scope)->first();
+        if($intent&&($intent->source_message_id!==$source||!in_array($intent->kind,[$kind,'cancelled'],true)))return ['state'=>'unknown'];
+        $matching=array_values(array_filter($jobs,fn($r)=>is_array($r)&&($r['request_hash']??null)===$scope['request_hash']));
+        if(!$matching){
+            // A bounded provider list cannot prove absence. An absent ERP claim only
+            // permits explicit same-key retry, fenced by admit()'s unique insert.
+            return ['state'=>$intent&&$intent->kind==='cancelled'&&$complete?'cancelled':(!$intent&&$complete?'not_claimed':'unknown')];
+        }
+        if(!$intent||$intent->kind==='cancelled')return ['state'=>'unknown'];
+        $ids=[];$states=[];
+        foreach($matching as $r){
+            if(!$this->opaque($r['id']??null)||!array_key_exists('reply_to',$r)
+                ||$r['reply_to']!==($kind==='reply'?$source:null)||!($state=$this->state($r)))return ['state'=>'unknown'];
+            $ids[$r['id']]=true;
+            $states[$state]=true;
+        }
+        if(count($ids)!==1||count($states)!==1)return ['state'=>'unknown'];
+        $result=['id'=>array_key_first($ids),'state'=>array_key_first($states)];
+        if($result['state']==='accepted'){
+            $times=array_unique(array_column($matching,'accepted_at'));
+            if(count($times)!==1)return ['state'=>'unknown'];
+            $result['accepted_at']=$times[0];
+        }
+        return $result;
+    }
+    /** Fence an operation that never registered locally, before allowing an edited new draft.
+     * A competing real admission wins the same unique key and cannot be cancelled here.
+     */
+    public function cancelUnclaimed(User $actor,string $mailbox,string $key,?string $source,string $kind,array $jobs,bool $complete): array
+    {
+        $state=$this->operation($actor,$mailbox,$key,$source,$kind,$jobs,$complete);
+        if($state['state']!=='not_claimed')return $state;
+        $inserted=DB::table('mail_center_action_intents')->insertOrIgnore(
+            $this->intentScope($actor,$mailbox,$key)+['source_message_id'=>$source,'kind'=>'cancelled','created_at'=>now()]);
+        return ['state'=>$inserted===1?'cancelled':'unknown'];
     }
     public function remember(User $actor,string $mailbox,string $source,string $kind,array $raw,bool $alreadyListed):void
     {

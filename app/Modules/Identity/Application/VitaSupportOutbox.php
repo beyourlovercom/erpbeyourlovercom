@@ -22,11 +22,12 @@ final class VitaSupportOutbox
         return $this->call($actor, $mailbox, 'GET')['status'] === 200;
     }
 
-    public function call(User $actor, string $mailbox, string $method, ?string $job = null, array $data = [], ?string $forwardSource = null): array
+    public function call(User $actor, string $mailbox, string $method, ?string $job = null, array $data = [], ?string $forwardSource = null, ?array $operation = null): array
     {
         if (! $this->applies($actor, $mailbox) || ! in_array($method, ['GET', 'POST'], true)
             || ($job !== null && ($method !== 'GET' || ! preg_match('/^[a-f0-9]{32}$/D', $job)))
             || ($forwardSource !== null && ($method !== 'POST' || isset($data['reply_to']) || !preg_match('/^[a-f0-9]{32}$/D',$forwardSource)))
+            || ($operation !== null && ($method !== 'GET' || $job !== null))
             || ($method === 'GET' && $data !== []) || ($method === 'POST' && ! $this->composeFields($data))) {
             return ['status' => 403, 'data' => []];
         }
@@ -87,6 +88,31 @@ final class VitaSupportOutbox
                 $this->captureReplyEvidence(fn()=>app(MailCenterStatus::class)->observe($actor,$mailbox,$evidence));
                 $this->captureReplyEvidence(fn()=>app(SupportReplyReceipts::class)->observe($actor,$mailbox,$evidence));
             }
+            $complete=is_array($evidence)&&array_is_list($evidence)&&count($evidence)<=200
+                &&($body['receipt_evidence_truncated']??null)===false;
+            if($complete)foreach($evidence as $record){
+                if(!is_array($record)||!is_string($record['id']??null)||!preg_match('/^[a-f0-9]{32}$/D',$record['id'])
+                    ||!is_string($record['request_hash']??null)||!preg_match('/^[a-f0-9]{64}$/D',$record['request_hash'])
+                    ||!array_key_exists('reply_to',$record)||($record['reply_to']!==null&&(!is_string($record['reply_to'])||!preg_match('/^[a-f0-9]{32}$/D',$record['reply_to'])))
+                    ||!in_array($record['state']??null,['queued','sending','accepted','failed','uncertain'],true)
+                    ||($record['state']==='accepted'&&(!is_int($record['accepted_at']??null)||$record['accepted_at']<=0||$record['accepted_at']>4102444800))){
+                    $complete=false;break;
+                }
+            }
+            $exactEvidence=array_merge($body['jobs'],is_array($evidence)&&array_is_list($evidence)&&count($evidence)<=200?$evidence:[]);
+            $statusService=app(MailCenterStatus::class);
+            if($operation!==null){
+                $action=($operation['cancel_unclaimed']??false)===true?'cancelUnclaimed':'operation';
+                $recovery=$statusService->{$action}($actor,$mailbox,$operation['idempotency_key'],
+                    $operation['source_message_id']??null,$operation['kind'],$exactEvidence,$complete);
+                if(in_array($recovery['state'],['failed','uncertain'],true)&&isset($recovery['id'])){
+                    foreach($rows as $row)if($row['id']===$recovery['id']&&$row['state']===$recovery['state']){
+                        $recovery['failure_reason']=$row['failure_reason'];
+                        $recovery['smtp_code']=$row['smtp_code'];break;
+                    }
+                }
+                return ['status'=>200,'data'=>$recovery];
+            }
             if(($body['receipt_evidence_truncated']??false)===true){
                 \Illuminate\Support\Facades\Log::warning('Support receipt recovery window exceeded its bounded capacity.');
             }
@@ -99,10 +125,20 @@ final class VitaSupportOutbox
             if($method==='POST') {
                 $origin=$data['reply_to']??$forwardSource;
                 $kind=isset($data['reply_to'])?'reply':($forwardSource!==null?'forward':'compose');
-                if(!app(MailCenterStatus::class)->claim($actor,$mailbox,$data['idempotency_key'],$origin,$kind))return ['status'=>409,'data'=>[]];
+                $admission=$statusService->admit($actor,$mailbox,$data['idempotency_key'],$origin,$kind);
+                if($admission==='cancelled')return ['status'=>202,'data'=>['id'=>null,'status'=>'cancelled']];
+                if($admission==='conflict')return ['status'=>409,'data'=>[]];
+                if($admission==='unavailable')return ['status'=>503,'data'=>[]];
+                $known=$statusService->operation($actor,$mailbox,$data['idempotency_key'],$origin,$kind,$exactEvidence,$complete);
+                $hash=hash('sha256',$data['idempotency_key']);
+                $hashSeen=(bool) array_filter($exactEvidence,fn($r)=>is_array($r)&&($r['request_hash']??null)===$hash);
+                if($admission==='existing'||$hashSeen||isset($known['id'])){
+                    return ['status'=>202,'data'=>['id'=>$known['id']??null,'status'=>$known['state']==='pending'?'submitted':($known['state']==='unknown'?'uncertain':$known['state'])]];
+                }
             }
             $result = $method === 'POST' ? $send('POST', $path, $data) : $send('GET', $path.'/'.$job);
             if (! in_array($result['status'], [200, 201, 202], true)) {
+                if($method==='POST'&&$result['status']<500)return ['status'=>503,'data'=>[]];
                 return ['status' => $result['status'], 'data' => []];
             }
             $row = $this->receipt($result['data']);
@@ -120,7 +156,10 @@ final class VitaSupportOutbox
                     $alreadyListed=in_array($row['id'],array_column($rows,'id'),true);
                     $this->captureReplyEvidence(fn()=>app(MailCenterStatus::class)->remember($actor,$mailbox,$origin,isset($data['reply_to'])?'reply':'forward',$result['data'],$alreadyListed));
                 }
-                return ['status' => $result['status'], 'data' => ['id' => $row['id'], 'status' => $row['state']]];
+                // An accepted duplicate ACK without a timestamp is not a delivery receipt.
+                // Subsequent exact evidence can resolve it without creating a new operation.
+                $sendState=$row['state']==='accepted'?'uncertain':$row['state'];
+                return ['status' => $result['status'], 'data' => ['id' => $row['id'], 'status' => $sendState]];
             }
             $this->captureReplyEvidence(fn () => app(SupportReplyReceipts::class)->observe($actor, $mailbox, [$result['data']]));
             $this->captureReplyEvidence(fn()=>app(MailCenterStatus::class)->observe($actor,$mailbox,[$result['data']]));
