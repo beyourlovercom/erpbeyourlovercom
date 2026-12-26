@@ -80,28 +80,38 @@ final class UsNyAllocationReservation
     /** The order may consume its own hold, never another order's reserved stock. */
     public function dispatchBlockers(Model $order, string $warehouseCode = 'US-NY'): array
     {
+        return array_values(array_unique(array_column($this->dispatchBlockerDetails($order, $warehouseCode), 'code')));
+    }
+
+    /** Per-SKU diagnostic using the same inventory evidence as the dispatch gate. */
+    public function dispatchBlockerDetails(Model $order, string $warehouseCode = 'US-NY'): array
+    {
         $ny = (int) Warehouse::query()->where('code', $warehouseCode)->value('id');
         $active = $this->reservations->activeForOrder((int) $order->id);
         $own = $active && (int) $active['warehouse_id'] === $ny
             ? collect($active['items'])->pluck('quantity', 'product_id') : collect();
-        $required = $order->items()->get(['product_id', 'quantity'])->groupBy('product_id')
-            ->map(fn ($items) => (int) $items->sum('quantity'));
+        $required = $order->items()->get(['product_id', 'quantity', 'sku', 'final_sku'])->groupBy('product_id');
         $blockers = [];
-        foreach ($required as $pid => $qty) {
+        foreach ($required as $pid => $items) {
+            $qty = (int) $items->sum('quantity');
+            $sku = (string) ($items->first()->final_sku ?: $items->first()->sku);
             $stock = UsNyStockClock::withEpoch(WarehouseInventory::query())
                 ->where('warehouse_id', $ny)->where('product_id', $pid)->first();
             if (! UsNyStockClock::fresh($stock, $warehouseCode)) {
-                $blockers[] = ($warehouseCode === 'CA' ? 'CA_OMS_SKU_NOT_FRESH' : 'US_NY_OMS_SKU_NOT_FRESH');
+                $blockers[] = ['code' => $warehouseCode === 'CA' ? 'CA_OMS_SKU_NOT_FRESH' : 'US_NY_OMS_SKU_NOT_FRESH',
+                    'sku' => $sku, 'required' => $qty, 'available' => null];
 
                 continue;
             }
             $other = max(0, (int) $stock->quantity_reserved - (int) $own->get($pid, 0));
-            if ($qty < 1 || min((int) $stock->quantity_on_hand, (int) $stock->provider_available_quantity) - $other < $qty) {
-                $blockers[] = ($warehouseCode === 'CA' ? 'CA_STOCK_RESERVED_OR_INSUFFICIENT' : 'US_NY_STOCK_RESERVED_OR_INSUFFICIENT');
+            $available = max(0, min((int) $stock->quantity_on_hand, (int) $stock->provider_available_quantity) - $other);
+            if ($qty < 1 || $available < $qty) {
+                $blockers[] = ['code' => $warehouseCode === 'CA' ? 'CA_STOCK_RESERVED_OR_INSUFFICIENT' : 'US_NY_STOCK_RESERVED_OR_INSUFFICIENT',
+                    'sku' => $sku, 'required' => $qty, 'available' => $available];
             }
         }
 
-        return array_values(array_unique($blockers));
+        return $blockers;
     }
 
     private function record(?Authenticatable $actor, string $action, array $result, string $warehouseCode): void

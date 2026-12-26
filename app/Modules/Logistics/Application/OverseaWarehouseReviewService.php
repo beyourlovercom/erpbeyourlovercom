@@ -11,6 +11,7 @@ use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Infrastructure\Models\OverseaWarehouseReview;
+use App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation;
 use App\Modules\NotificationCenter\Application\NotificationPublisher;
 use App\Modules\Orders\Application\OrderWarehouseRouting;
 use App\Modules\Orders\Application\OrderWorkflowStatusService;
@@ -148,6 +149,7 @@ final class OverseaWarehouseReviewService
                 ], $actor, true);
             }
             $this->finalSkuMaterializer->heal($locked, $actor);
+            $this->restoreCanadaReservation($locked, $actor);
             // Human approval is a business decision, not proof of physical stock.
             // Provider dispatch preflight retains its independent strict gates.
             $shortages = $this->stockShortages($locked);
@@ -179,6 +181,23 @@ final class OverseaWarehouseReviewService
 
             return $shortages;
         });
+    }
+
+    /** Approval is advisory for shortages; recreate a missing hold only for confirmed Canada stock.
+     * Existing mismatched holds are never rewritten by approval. Dispatch still validates them.
+     */
+    private function restoreCanadaReservation(Order $order, Authenticatable $actor): void
+    {
+        if (! config('wlwy.ca_inventory_apply_enabled') || self::canonicalWarehouseCode($order->shipment?->warehouse?->code) !== 'CA'
+            || $order->originalFulfillmentChildren()->exists()
+            || $this->reservations->activeForOrder((int) $order->id)) {
+            return;
+        }
+        $items = $order->items()->get(['product_id', 'quantity']);
+        if ($items->isEmpty() || $items->contains(fn ($item) => ! $item->product_id || (int) $item->quantity <= 0)) {
+            return;
+        }
+        app(UsNyAllocationReservation::class)->sync($order, (int) $order->shipment->warehouse_id, $actor, 'CA', true);
     }
 
     /** Same available-stock projection as allocation, aggregated per actual
@@ -311,6 +330,7 @@ final class OverseaWarehouseReviewService
                 $before = $review->only(['status', 'submitted_warehouse_id', 'reviewed_warehouse_id', 'reviewed_by', 'reviewed_at']);
                 $approved = $review->status === 'approved' && (int) $review->reviewed_warehouse_id === $currentWarehouse;
                 if ($approved) {
+                    $this->restoreCanadaReservation($locked, $actor);
                     $shortages = $this->stockShortages($locked);
                 } else {
                     $shortages = [];

@@ -9,6 +9,7 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\FulfillmentPaymentGate;
+use App\Modules\Logistics\Application\FulfillmentOriginalIdentity;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\OverseaWarehouseQueueQuery;
@@ -35,6 +36,7 @@ final class CanadaOutboundBatch
     // historical generic code compatible with the exception/reallocation flow.
     private const PRECREATE_CODES = [
         'CA_PRECHECK_FAILED', 'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_ORDER_CHANGED',
+        'CA_SPLIT_IDENTITY_INVALID', 'CA_SPLIT_PARENT_ALREADY_SUBMITTED',
         'CA_OPERATOR_REVOKED', 'CA_REVIEW_CHANGED', 'CA_CREATE_DISABLED', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
         'CA_HOLD_MISSING', 'CA_HOLD_MISMATCH', 'CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT',
         'CA_CUSTOMER_NOT_CONFIGURED', 'CA_ADDRESS_INCOMPLETE', 'CA_FINAL_SKU_INVALID',
@@ -146,7 +148,34 @@ final class CanadaOutboundBatch
         return $q->orderBy('order_id')->limit(self::MAX + 1)->pluck('order_id')->map(fn ($id) => (int) $id)->all();
     }
 
-    private function payload(Order $order): array
+    /** Only independent original fulfillment packages are supported, never a parent or replacement. */
+    private function assertSplitIdentity(Order $order): void
+    {
+        if ($order->fulfillment_parent_id === null) {
+            return;
+        }
+        $parent = $order->fulfillmentParent;
+        $suffix = (string) $order->fulfillment_suffix;
+        if (! $parent || $parent->isOperationallyArchived() || $parent->archived_at !== null
+            || $parent->order_status?->value !== 'pending_shipment'
+            || $parent->fulfillment_parent_id !== null
+            || $parent->shipment()->where(fn ($q) => $q->where('shipment_status', '!=', 'pending')
+                ->orWhereNotNull('shipped_at')->orWhere(fn ($t) => $t->whereNotNull('tracking_number')->where('tracking_number', '!=', '')))->exists()
+            || $parent->shipmentAttempts()->exists()
+            || $order->fulfillment_role !== 'original' || $order->order_kind?->value !== 'fulfillment_derived'
+            || FulfillmentOriginalIdentity::generation($suffix) === null
+            || strcasecmp((string) $order->erp_order_id, (string) $parent->erp_order_id.$suffix) !== 0
+            || strcasecmp($this->refs->canada($order), $this->refs->canada($parent).$suffix) !== 0
+            || $parent->originalFulfillmentChildren()->where('fulfillment_suffix', $suffix)->count() !== 1) {
+            throw new RuntimeException('CA_SPLIT_IDENTITY_INVALID');
+        }
+        if (DB::table('wlwy_ca_batch_items')->where('order_id', $parent->id)->where('dry_run', false)
+            ->where('status', '!=', 'retry_released')->exists()) {
+            throw new RuntimeException('CA_SPLIT_PARENT_ALREADY_SUBMITTED');
+        }
+    }
+
+    private function payload(Order $order, bool $allowMissingHold = false): array
     {
         $order->loadMissing(['shipment.warehouse', 'shipment.overseaReview', 'address', 'items']);
         $s = $order->shipment;
@@ -156,23 +185,24 @@ final class CanadaOutboundBatch
             || ! in_array($order->routing_warehouse_code, [null, 'CA'], true)
             || $s->overseaReview?->status !== 'approved' || (int) $s->overseaReview?->reviewed_warehouse_id !== (int) $s->warehouse_id
             || strcasecmp((string) $s->carrier, 'Canada Post') !== 0 || ! $a || strtoupper((string) $a->country) !== 'CA'
-            || $order->fulfillment_parent_id !== null || $order->originalFulfillmentChildren()->exists()
+            || $order->originalFulfillmentChildren()->exists()
             || $order->shipmentAttempts()->exists()) {
             throw new RuntimeException('CA_ORDER_NOT_READY');
         }
+        $this->assertSplitIdentity($order);
         $this->payment->assertDispatchAllowed($order);
         $required = $order->items->groupBy('product_id')->map(fn ($rows) => (int) $rows->sum('quantity'))->sortKeys()->all();
         $hold = $this->reservations->activeForOrder((int) $order->id);
-        if (! $hold) {
-            throw new RuntimeException('CA_HOLD_MISSING');
-        }
-        if ((int) $hold['warehouse_id'] !== (int) $s->warehouse_id
-            || collect($hold['items'])->pluck('quantity', 'product_id')->sortKeys()->all() !== $required) {
+        if ($hold && ((int) $hold['warehouse_id'] !== (int) $s->warehouse_id
+            || collect($hold['items'])->pluck('quantity', 'product_id')->sortKeys()->all() !== $required)) {
             throw new RuntimeException('CA_HOLD_MISMATCH');
         }
         $stockBlockers = $this->stock->dispatchBlockers($order, 'CA');
         if ($stockBlockers !== []) {
             throw new RuntimeException($stockBlockers[0]);
+        }
+        if (! $hold && ! $allowMissingHold) {
+            throw new RuntimeException('CA_HOLD_MISSING');
         }
         $customer = trim((string) config('wlwy.ca_customer_code'));
         if ($customer === '') {
@@ -213,6 +243,20 @@ final class CanadaOutboundBatch
                 array_keys($items), array_values($items))];
     }
 
+    private function stockDetails(?Order $order, string $code): array
+    {
+        if (! $order || ! in_array($code, ['CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT'], true)) {
+            return [];
+        }
+        try {
+            return $this->stock->dispatchBlockerDetails($order, 'CA');
+        } catch (\Throwable $error) {
+            // Supplemental diagnostics may not interrupt independent batch processing.
+            report($error);
+            return [];
+        }
+    }
+
     private function snapshot(?array $ids): array
     {
         $candidates = $this->candidates($ids);
@@ -225,19 +269,22 @@ final class CanadaOutboundBatch
                 if (app()->environment('production') && ! self::liveAllowed($id)) {
                     throw new RuntimeException('CA_ORDER_NOT_AUTHORIZED');
                 }
-                $payload = $this->payload($o);
+                $payload = $this->payload($o, true);
                 $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
+                $willRestoreHold = $this->reservations->activeForOrder($id) === null;
                 $claims[] = ['order_id' => $id, 'shipment_id' => $o->shipment->id, 'order_no' => $o->erp_order_id, 'reference' => $payload['ref_no'], 'payload_hash' => $hash,
                     'allocation_revision' => AllocationDispatchFence::revision($o)];
-                $rows[] = ['order_id' => $id, 'order_no' => $o->erp_order_id, 'ready' => true, 'blockers' => []];
+                $rows[] = ['order_id' => $id, 'order_no' => $o->erp_order_id, 'ready' => true, 'blockers' => [],
+                    'will_restore_hold' => $willRestoreHold];
             } catch (\Throwable $error) {
                 $code = $error instanceof RuntimeException && in_array($error->getMessage(), [
-                    'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
+                    'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_SPLIT_IDENTITY_INVALID', 'CA_SPLIT_PARENT_ALREADY_SUBMITTED', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
                     'CA_HOLD_MISSING', 'CA_HOLD_MISMATCH', 'CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT',
                     'CA_CUSTOMER_NOT_CONFIGURED', 'CA_ADDRESS_INCOMPLETE', 'CA_FINAL_SKU_INVALID',
                     'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG',
                 ], true) ? $error->getMessage() : 'CA_PRECHECK_FAILED';
-                $rows[] = ['order_id' => $id, 'order_no' => $o?->erp_order_id ?? (string) $id, 'ready' => false, 'blockers' => [$code]];
+                $rows[] = ['order_id' => $id, 'order_no' => $o?->erp_order_id ?? (string) $id, 'ready' => false, 'blockers' => [$code],
+                    'stock_details' => $this->stockDetails($o, $code)];
             }
         }
         if ($ids !== null) {
@@ -305,7 +352,7 @@ final class CanadaOutboundBatch
                     // order on expected state/identity conflicts. Never add a
                     // newly eligible order that was not in the confirmed preview.
                     try {
-                        DB::transaction(function () use ($claim, $id, $dry, $currentById, $currentRows) {
+                        DB::transaction(function () use ($claim, $id, $dry, $currentById, $currentRows, $actor) {
                             $orderId = (int) $claim['order_id'];
                             if (! isset($currentById[$orderId])) {
                                 throw new RuntimeException($currentRows[$orderId]['blockers'][0] ?? 'CA_ORDER_NOT_ELIGIBLE');
@@ -313,7 +360,7 @@ final class CanadaOutboundBatch
                             if ($currentById[$orderId] !== $claim) {
                                 throw new RuntimeException('CA_ORDER_CHANGED');
                             }
-                            AllocationDispatchFence::lock((int) $claim['order_id'], $claim['allocation_revision']);
+                            $locked = AllocationDispatchFence::lock((int) $claim['order_id'], $claim['allocation_revision']);
                             $row = $claim;
                             unset($row['allocation_revision']);
                             if (! $dry && DB::table('wlwy_ca_batch_items')->where('dry_run', false)
@@ -321,6 +368,17 @@ final class CanadaOutboundBatch
                                 ->where(fn ($q) => $q->where('status', '!=', 'retry_released')
                                     ->orWhere('order_id', '!=', $row['order_id'])->orWhere('reference', '!=', $row['reference']))->exists()) {
                                 throw new RuntimeException('CA_REFERENCE_ALREADY_CLAIMED');
+                            }
+                            // Preview is read-only. Reserve under the same order lock as the
+                            // durable claim; an insufficient SKU excludes only this order.
+                            $body = $this->payload($locked, true);
+                            if (! hash_equals($claim['payload_hash'], hash('sha256', json_encode($body, JSON_THROW_ON_ERROR)))) {
+                                throw new RuntimeException('CA_ORDER_CHANGED');
+                            }
+                            if (! $dry && ! $this->reservations->activeForOrder($orderId)) {
+                                $operator = User::findOrFail($actor);
+                                $this->stock->sync($locked, (int) $locked->shipment->warehouse_id, $operator, 'CA', true);
+                                $this->payload($locked);
                             }
                             DB::table('wlwy_ca_batch_items')->insert($row + ['batch_id' => $id, 'status' => 'queued', 'dry_run' => $dry, 'created_at' => now(), 'updated_at' => now()]);
                         });
@@ -337,14 +395,15 @@ final class CanadaOutboundBatch
                     } catch (RuntimeException $error) {
                         $code = $error->getMessage();
                         if (! in_array($code, ['CA_ORDER_NOT_ELIGIBLE', 'CA_ORDER_CHANGED', 'CA_REFERENCE_ALREADY_CLAIMED',
-                            'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_HOLD_MISSING', 'CA_HOLD_MISMATCH',
+                            'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_SPLIT_IDENTITY_INVALID', 'CA_SPLIT_PARENT_ALREADY_SUBMITTED', 'CA_HOLD_MISSING', 'CA_HOLD_MISMATCH',
                             'CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
                             'CA_CUSTOMER_NOT_CONFIGURED', 'CA_ADDRESS_INCOMPLETE', 'CA_FINAL_SKU_INVALID',
                             'CA_ITEMS_INVALID', 'CA_ADDRESS_FIELD_TOO_LONG', 'CA_PRECHECK_FAILED'], true)) {
                             throw $error;
                         }
                         $excluded[] = ['order_id' => $claim['order_id'], 'order_no' => $claim['order_no'],
-                            'ready' => false, 'blockers' => [$code]];
+                            'ready' => false, 'blockers' => [$code],
+                            'stock_details' => $this->stockDetails(Order::find($claim['order_id']), $code)];
                     }
                 }
                 $status = $total > 0 ? 'queued' : 'completed_partial';
@@ -382,6 +441,11 @@ final class CanadaOutboundBatch
             throw new RuntimeException('CA_BATCH_NOT_FOUND');
         }
         $items = DB::table('wlwy_ca_batch_items')->where('batch_id', $id)->orderBy('id')->get(['order_id', 'order_no', 'status', 'result_code', 'provider_order_id']);
+        foreach ($items as $item) {
+            if ($item->status === 'blocked' && in_array($item->result_code, ['CA_OMS_SKU_NOT_FRESH', 'CA_STOCK_RESERVED_OR_INSUFFICIENT'], true)) {
+                $item->stock_details = $this->stockDetails(Order::find($item->order_id), $item->result_code);
+            }
+        }
 
         return ['batch_id' => $id, 'status' => $batch->status, 'dry_run' => (bool) $batch->dry_run, 'total' => $items->count(),
             'processed' => $items->whereNotIn('status', ['queued', 'in_flight'])->count(), 'items' => $items,
@@ -442,7 +506,7 @@ final class CanadaOutboundBatch
             if (! $q->exists()) {
                 throw new RuntimeException('CA_REVIEW_CHANGED');
             }
-            $payload = $this->payload($order);
+            $payload = $this->payload($order, (bool) $batch->dry_run);
             if ($order->shipment->id !== (int) $item->shipment_id || ! hash_equals($item->payload_hash, hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR)))) {
                 throw new RuntimeException('CA_ORDER_CHANGED');
             }
@@ -454,6 +518,17 @@ final class CanadaOutboundBatch
                     throw new RuntimeException('CA_CREATE_DISABLED');
                 }
                 $connection = $this->connection((int) $order->shipment->warehouse_id);
+                // For a split, never turn an already submitted whole parent into a
+                // second physical shipment. A shipped sibling is independent.
+                if ($order->fulfillment_parent_id !== null) {
+                    $parent = $order->fulfillmentParent;
+                    $parentReferences = array_values(array_unique([$this->refs->canada($parent), (string) $parent->erp_order_id]));
+                    foreach ($this->gateway->exactStatuses($connection, $parentReferences) as $parentMatches) {
+                        if ($parentMatches !== []) {
+                            throw new RuntimeException('CA_SPLIT_PARENT_ALREADY_SUBMITTED');
+                        }
+                    }
+                }
                 $matches = $this->gateway->exactStatus($connection, $item->reference);
                 if ($matches === [] && $order->erp_order_id !== $item->reference) {
                     $matches = $this->gateway->exactStatus($connection, (string) $order->erp_order_id);
