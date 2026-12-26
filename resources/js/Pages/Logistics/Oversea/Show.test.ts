@@ -1857,8 +1857,8 @@ describe('Canada uses the MorePlus batch UI with its own exact route', () => {
 it('Canada partial dispatch leaves good orders queued and lets an excluded order recheck alone', async () => {
   const ca={key:'ca',id:4,code:'CA',label:'加拿大仓',carrier:'Canada Post',url:'/logistics/oversea/ca'}
   const row={...usSmPendingRows.data[0],warehouse_id:4,warehouse_code:'CA',warehouse_name:'加拿大仓',country:'CA',carrier:'Canada Post'}
-  const bad={order_id:100,order_no:'C100-007',ready:false,blockers:['CA_HOLD_MISSING']}
-  const good={order_id:99,order_no:'C99-007',ready:true,blockers:[]}
+  const bad={order_id:100,order_no:'C100-007',ready:false,blockers:['CA_OMS_SKU_NOT_FRESH'],stock_details:[{sku:'TEST-SKU',required:1,available:null,code:'CA_OMS_SKU_NOT_FRESH'}]}
+  const good={order_id:99,order_no:'C99-007',ready:true,blockers:[],will_restore_hold:true}
   const wrapper=mountPage({warehouseKey:'ca',warehouse:ca,warehouseOptions:[ca],view:'pending',caBatchUi:true,caBatchPaused:false,globalGridEnabled:true,
     rows:{...usSmPendingRows,data:[row,{...row,order_id:100,erp_order_id:'C100-007'}]}})
   document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="CA-ISOLATION-TEST">')
@@ -1877,6 +1877,7 @@ it('Canada partial dispatch leaves good orders queued and lets an excluded order
     await wrapper.findAll('button').find(b=>b.text().startsWith('一键推送仓库'))!.trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('排除 1 单')
+    expect(wrapper.text()).toContain('模拟自动补预留')
     const send=wrapper.findAll('button').find(b=>b.text().includes('确认运行 Dev 模拟'))!
     expect(send.attributes('disabled')).toBeUndefined()
     await send.trigger('click')
@@ -1884,6 +1885,7 @@ it('Canada partial dispatch leaves good orders queued and lets an excluded order
     const body=JSON.parse(mock.mock.calls[1][1].body)
     expect(body.confirmation).toBe('CONFIRM_CA_BATCH_1')
     expect(wrapper.get('[data-testid="ca-batch-excluded-results"]').text()).toContain('C100-007')
+    expect(wrapper.get('[data-testid="ca-batch-excluded-results"]').text()).toContain('TEST-SKU 需1件 / 可用未核实')
     expect(wrapper.text()).toContain('Dev 模拟通过')
     await wrapper.get('[data-testid="ca-batch-excluded-results"]').get('button').trigger('click')
     await flushPromises()

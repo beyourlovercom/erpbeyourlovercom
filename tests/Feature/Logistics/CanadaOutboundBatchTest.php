@@ -4,6 +4,8 @@ namespace Tests\Feature\Logistics;
 
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
+use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Inventory\Infrastructure\UsNyStockClock;
@@ -244,7 +246,7 @@ final class CanadaOutboundBatchTest extends TestCase
     }
 
 
-    public function test_legacy_id_cutoff_is_not_a_gate_and_missing_hold_is_isolated(): void
+    public function test_legacy_id_cutoff_is_not_a_gate_and_true_shortage_is_isolated(): void
     {
         $actor = $this->operator();
         $old = $this->order($actor, '61');
@@ -258,19 +260,236 @@ final class CanadaOutboundBatchTest extends TestCase
         config(['wlwy.ca_canary_order_id' => 0, 'wlwy.ca_dispatch_owner_approved' => false]);
         self::assertFalse(CanadaOutboundBatch::liveAllowed($old->id));
         config(['wlwy.ca_dispatch_owner_approved' => true]);
-        DB::table('inventory_reservations')->where('order_id', $bad->id)->update(['status' => 'released']);
+        $this->releaseHold($bad, $actor);
+        WarehouseInventory::where('product_id', $bad->items()->first()->product_id)->update(['quantity_on_hand' => 0, 'provider_available_quantity' => 0]);
         Http::fake();
         $ids = implode(',', [$old->id, $bad->id]);
         $this->actingAs($actor)->withSession(['_token' => 'ca-test-token'])->withHeader('X-CSRF-TOKEN', 'ca-test-token');
         $p = $this->getJson('/logistics/oversea/ca/wlwy/batch/preview?scope=selected&order_ids='.$ids)
             ->assertOk()->assertJsonPath('count', 1)->assertJsonPath('excluded_count', 1)
-            ->assertJsonPath('items.1.blockers.0', 'CA_HOLD_MISSING')->json();
+            ->assertJsonPath('items.1.blockers.0', 'CA_STOCK_RESERVED_OR_INSUFFICIENT')->json();
         $this->postJson('/logistics/oversea/ca/wlwy/batch/start', [
             'scope' => 'selected', 'order_ids' => $ids, 'fingerprint' => $p['fingerprint'], 'confirmation' => 'CONFIRM_CA_BATCH_1',
         ])->assertStatus(202)->assertJsonPath('total', 1)->assertJsonPath('excluded_items.0.order_id', $bad->id);
         $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $old->id, 'status' => 'queued']);
         $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $bad->id]);
         $this->assertDatabaseHas('audit_records', ['action' => 'logistics.ca_batch_exclusions', 'actor_id' => $actor->id]);
+        Http::assertNothingSent();
+    }
+
+    private function releaseHold(Order $order, User $actor): void
+    {
+        DB::transaction(function () use ($order, $actor) {
+            $repo = app(InventoryReservationRepository::class);
+            $hold = $repo->activeForOrder($order->id);
+            if ($hold) $repo->release($hold['id'], $actor->id, 'synthetic_restock_fixture');
+        });
+    }
+
+    public function test_restock_recreates_stock_hold_but_does_not_block_human_review_when_unavailable(): void
+    {
+        $actor = $this->operator();
+        $good = $this->order($actor, '81');
+        $bad = $this->order($actor, '82');
+        foreach ([$good, $bad] as $order) {
+            $this->releaseHold($order, $actor);
+            $order->shipment->overseaReview()->update(['status' => 'stockout']);
+        }
+        WarehouseInventory::where('product_id', $bad->items()->first()->product_id)
+            ->update(['quantity_on_hand' => 0, 'provider_available_quantity' => 0]);
+        Http::fake();
+        app(OverseaWarehouseReviewService::class)->restock($good, $actor);
+        app(OverseaWarehouseReviewService::class)->restock($bad, $actor);
+        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $good->id, 'status' => 'reserved']);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $bad->id, 'status' => 'reserved']);
+        $this->assertSame('approved', $good->fresh()->shipment->overseaReview->status);
+        $this->assertSame('approved', $bad->fresh()->shipment->overseaReview->status);
+        $p = app(CanadaOutboundBatch::class)->preview([$good->id, $bad->id]);
+        $this->assertSame(1, $p['count']);
+        $this->assertSame('CA_STOCK_RESERVED_OR_INSUFFICIENT', $p['items'][1]['blockers'][0]);
+        $this->assertSame(0, $p['items'][1]['stock_details'][0]['available']);
+        $this->assertSame(1, $p['items'][1]['stock_details'][0]['required']);
+        $this->assertNotEmpty($p['items'][1]['stock_details'][0]['sku']);
+        Http::assertNothingSent();
+    }
+
+    public function test_missing_hold_repaired_only_on_confirm_and_shared_stock_excludes_one_order(): void
+    {
+        $actor = $this->operator();
+        $first = $this->order($actor, '83');
+        $second = $this->order($actor, '84');
+        $this->releaseHold($first, $actor);
+        $this->releaseHold($second, $actor);
+        $pid = $first->items()->first()->product_id;
+        $second->items()->update(['product_id' => $pid, 'sku' => $first->items()->first()->sku]);
+        WarehouseInventory::where('product_id', $pid)->update(['quantity_on_hand' => 1, 'provider_available_quantity' => 1]);
+        $this->productionFixture();
+        Http::fake(); Queue::fake();
+        $ids = [$first->id, $second->id];
+        $preview = app(CanadaOutboundBatch::class)->preview($ids, $actor->id);
+        $this->assertSame(2, $preview['count']);
+        $this->assertTrue($preview['items'][0]['will_restore_hold']);
+        $this->assertTrue($preview['items'][1]['will_restore_hold']);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $first->id, 'status' => 'reserved']);
+        $result = app(CanadaOutboundBatch::class)->start($actor->id, $preview['fingerprint'], $ids, 'CONFIRM_CA_BATCH_2');
+        $this->assertSame(1, $result['total']);
+        $this->assertSame($second->id, $result['excluded_items'][0]['order_id']);
+        $this->assertSame(['CA_STOCK_RESERVED_OR_INSUFFICIENT'], $result['excluded_items'][0]['blockers']);
+        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $first->id, 'status' => 'reserved']);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $second->id, 'status' => 'reserved']);
+        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $pid, 'quantity_reserved' => 1]);
+        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $second->id]);
+        Http::assertNothingSent();
+    }
+
+    private function split(User $actor, string $suffix): array
+    {
+        $parent = $this->order($actor, $suffix);
+        $this->releaseHold($parent, $actor);
+        $parent->shipment()->delete();
+        $child = $this->order($actor, $suffix.'0');
+        $child->forceFill(['fulfillment_parent_id' => $parent->id, 'fulfillment_role' => 'original',
+            'fulfillment_suffix' => 'B', 'erp_order_id' => $parent->erp_order_id.'B', 'order_kind' => 'fulfillment_derived'])->save();
+        return [$parent->fresh(), $child->fresh()];
+    }
+
+    public function test_split_child_has_independent_reference_and_whole_parent_cannot_be_replayed(): void
+    {
+        $actor = $this->operator();
+        [$parent, $child] = $this->split($actor, '85');
+        [$already, $blocked] = $this->split($actor, '86');
+        $sibling = $this->order($actor, '8501');
+        $sibling->forceFill(['fulfillment_parent_id' => $parent->id, 'fulfillment_role' => 'original',
+            'fulfillment_suffix' => 'A', 'erp_order_id' => $parent->erp_order_id.'A', 'order_kind' => 'fulfillment_derived',
+            'order_status' => 'shipped'])->save();
+        $sibling->shipment()->update(['shipment_status' => 'shipped', 'tracking_number' => 'SYNTHETIC-SIBLING', 'shipped_at' => now()]);
+        $this->releaseHold($child, $actor);
+        $beforeParent = $parent->getAttributes();
+        $beforeSibling = $sibling->fresh()->shipment->getAttributes();
+        $this->productionFixture();
+        Queue::fake();
+        $creates = [];
+        Http::fake(['https://api.wlwytech.com/router/api/service*' => function (Request $req) use (&$creates) {
+            parse_str((string)parse_url($req->url(), PHP_URL_QUERY), $q);
+            $b = $req->data();
+            if ($q['method'] === 'fu.wms.sku.getlist') {
+                return Http::response(['result' => '1', 'data' => ['skulist' => array_map(fn ($sku) => ['sku_code' => $sku, 'sku_id' => 'SKU-ID', 'customer_code' => 'CA-FIXTURE', 'include_batch' => 'N', 'expired_date' => 'N'], $b['lstsku'])], 'errors' => null]);
+            }
+            if ($q['method'] === 'fu.wms.outbound.create') {
+                $creates[] = $b['ref_no'];
+                return Http::response(['result' => '1', 'data' => ['consignment_no' => 'OMS-CHILD'], 'errors' => null]);
+            }
+            $rows = in_array('C99986', $b['ref_no'], true) ? [['ref_no' => 'c99986', 'from_warehouse_code' => 'CA02', 'consignment_no' => 'OMS-PARENT', 'status' => 'S']] : [];
+            return Http::response(['result' => '1', 'data' => ['consignmentlist' => $rows], 'errors' => null]);
+        }]);
+        $id = $this->start($actor, [$child, $blocked]);
+        app(CanadaOutboundBatch::class)->drain(5);
+        $this->assertSame(['C99985B'], $creates);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $child->id, 'reference' => 'C99985B', 'status' => 'accepted']);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $blocked->id, 'status' => 'blocked', 'result_code' => 'CA_SPLIT_PARENT_ALREADY_SUBMITTED']);
+        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $parent->id]);
+        $this->assertEquals($beforeParent, $parent->fresh()->getAttributes());
+        $this->assertEquals($beforeSibling, $sibling->fresh()->shipment->getAttributes());
+        $this->assertSame('completed_partial', DB::table('wlwy_ca_batches')->where('id', $id)->value('status'));
+        app(CanadaOutboundBatch::class)->drain(5);
+        $this->assertSame(['C99985B'], $creates);
+    }
+
+    public function test_nine_order_restaudit_six_recover_one_stale_and_two_already_tracking_are_never_replayed(): void
+    {
+        $actor = $this->operator();
+        [$parent, $child] = $this->split($actor, '87');
+        $good = [$child];
+        for ($i = 90; $i < 95; $i++) $good[] = $this->order($actor, (string) $i);
+        $missing = $this->order($actor, '95');
+        $done = [$this->order($actor, '96'), $this->order($actor, '97')];
+        $product = $child->items()->first()->product_id;
+        foreach ($good as $o) {
+            $this->releaseHold($o, $actor);
+            $o->items()->update(['product_id' => $product, 'sku' => $child->items()->first()->sku]);
+        }
+        WarehouseInventory::where('product_id', $product)->update(['quantity_on_hand' => 12, 'provider_available_quantity' => 10]);
+        $this->releaseHold($missing, $actor);
+        WarehouseInventory::where('product_id', $missing->items()->first()->product_id)
+            ->update(['quantity_on_hand' => 0, 'provider_available_quantity' => null, 'provider_stock_synced_at' => null]);
+        foreach ($done as $o) $o->shipment()->update(['tracking_number' => 'ALREADY-TRACKED-'.$o->id]);
+        $this->productionFixture();
+        Queue::fake();
+        $created = [];
+        Http::fake(['https://api.wlwytech.com/router/api/service*' => function (Request $req) use (&$created) {
+            parse_str((string)parse_url($req->url(), PHP_URL_QUERY), $q);
+            $b = $req->data();
+            if ($q['method'] === 'fu.wms.sku.getlist') {
+                return Http::response(['result' => '1', 'data' => ['skulist' => array_map(fn ($sku) => ['sku_code' => $sku, 'sku_id' => 'SKU-ID', 'customer_code' => 'CA-FIXTURE', 'include_batch' => 'N', 'expired_date' => 'N'], $b['lstsku'])], 'errors' => null]);
+            }
+            if ($q['method'] === 'fu.wms.outbound.create') {
+                $created[] = $b['ref_no'];
+                return Http::response(['result' => '1', 'data' => ['consignment_no' => 'OMS-'.$b['ref_no']], 'errors' => null]);
+            }
+            return Http::response(['result' => '1', 'data' => ['consignmentlist' => []], 'errors' => null]);
+        }]);
+        $ids = array_map(fn ($o) => $o->id, [...$good, $missing, ...$done]);
+        $preview = app(CanadaOutboundBatch::class)->preview($ids, $actor->id);
+        $this->assertSame(6, $preview['count']);
+        $this->assertSame(3, $preview['excluded_count']);
+        $rows = array_column($preview['items'], null, 'order_id');
+        $this->assertSame(['CA_OMS_SKU_NOT_FRESH'], $rows[$missing->id]['blockers']);
+        $this->assertNull($rows[$missing->id]['stock_details'][0]['available']);
+        $result = app(CanadaOutboundBatch::class)->start($actor->id, $preview['fingerprint'], $ids, 'CONFIRM_CA_BATCH_6');
+        $this->assertSame(6, $result['total']);
+        app(CanadaOutboundBatch::class)->drain(20);
+        $this->assertCount(6, $created);
+        $this->assertCount(6, array_unique($created));
+        $this->assertContains('C99987B', $created);
+        $this->assertNotContains('C99987', $created);
+        foreach ($good as $o) {
+            $this->assertDatabaseHas('inventory_reservations', ['order_id' => $o->id, 'status' => 'reserved']);
+            $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $o->id, 'status' => 'accepted']);
+        }
+        foreach ([$missing, ...$done] as $o) $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $o->id]);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $missing->id, 'status' => 'reserved']);
+        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $product, 'quantity_reserved' => 6]);
+        app(CanadaOutboundBatch::class)->drain(20);
+        $this->assertCount(6, $created);
+    }
+
+    public function test_invalid_split_and_mismatched_hold_never_overwrite_or_block_healthy_order(): void
+    {
+        $actor = $this->operator();
+        [$parent, $badSplit] = $this->split($actor, '98');
+        $badSplit->forceFill(['fulfillment_suffix' => 'C'])->save();
+        $badHold = $this->order($actor, '99');
+        $badHold->items()->update(['quantity' => 2]);
+        $good = $this->order($actor, '100');
+        $this->productionFixture();
+        Http::fake(); Queue::fake();
+        $ids = [$badSplit->id, $badHold->id, $good->id];
+        $preview = app(CanadaOutboundBatch::class)->preview($ids, $actor->id);
+        $this->assertSame(1, $preview['count']);
+        $rows = array_column($preview['items'], null, 'order_id');
+        $this->assertSame(['CA_SPLIT_IDENTITY_INVALID'], $rows[$badSplit->id]['blockers']);
+        $this->assertSame(['CA_HOLD_MISMATCH'], $rows[$badHold->id]['blockers']);
+        $this->assertFalse($rows[$good->id]['will_restore_hold']);
+        $result = app(CanadaOutboundBatch::class)->start($actor->id, $preview['fingerprint'], $ids, 'CONFIRM_CA_BATCH_1');
+        $this->assertSame(1, $result['total']);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $good->id, 'status' => 'queued']);
+        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $badSplit->id]);
+        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $badHold->id]);
+        $hold = app(InventoryReservationRepository::class)->activeForOrder($badHold->id);
+        $this->assertSame(1, (int)$hold['items'][0]['quantity']);
+        Http::assertNothingSent();
+    }
+
+    public function test_missing_hold_dry_run_does_not_reserve_or_contact_oms(): void
+    {
+        $actor = $this->operator();
+        $order = $this->order($actor, '101');
+        $this->releaseHold($order, $actor);
+        Http::fake(); Queue::fake();
+        $id = $this->start($actor, [$order]);
+        app(CanadaOutboundBatch::class)->drain();
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['batch_id' => $id, 'order_id' => $order->id, 'status' => 'simulated']);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $order->id, 'status' => 'reserved']);
         Http::assertNothingSent();
     }
 

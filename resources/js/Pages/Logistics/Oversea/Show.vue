@@ -244,12 +244,13 @@ type ShipOutProductionStatus = {
   oms_persisted_state?:'pending'|'visible'|'confirmed'|'warehouse_awaiting'|'provider_shipped'|'cancelled'|'unverified'
   oms_checked_at?:string
 }
+type CanadaStockDetail = {sku:string;required:number;available:number|null;code:string}
 type ShipOutBatchPreview = {
   count:number; overflow:boolean; fingerprint:string; dry_run:boolean
   scope?:'selected'|'all'; scan_count?:number; stockout_count?:number; excluded_count?:number
-  items?:{order_id:number;order_no:string;ready:boolean;blockers:string[]}[]
+  items?:{order_id:number;order_no:string;ready:boolean;blockers:string[];stock_details?:CanadaStockDetail[];will_restore_hold?:boolean}[]
 }
-type ShipOutBatchItem = { order_id:number; order_no:string; status:string; result_code:string|null; result_message?:string|null; provider_order_id:string|null }
+type ShipOutBatchItem = { order_id:number; order_no:string; status:string; result_code:string|null; result_message?:string|null; provider_order_id:string|null; stock_details?:CanadaStockDetail[] }
 type ShipOutBatchStatus = { batch_id:string; status:string; dry_run:boolean; total:number; processed:number; items:ShipOutBatchItem[]; excluded_items?:NonNullable<ShipOutBatchPreview['items']> }
 const shipoutBatchSelection = ref<number[]>([])
 const shipoutBatchPreviewIds = ref<number[]>([])
@@ -1979,6 +1980,8 @@ const compactPages = computed<(number|string)[]>(() => {
           <span v-for="item in shipoutBatchPreview.items" :key="item.order_id">
             {{item.order_no}} · {{item.ready?((isNyBatch||isCaBatch)?'预检通过':deTianyunIsSimulation?'可模拟':deTianyunBatchLiveEnabled?'可推送':'预检通过'):(isCaBatch?'未提交 · 单独处理':'阻断')}}
             <small v-if="item.blockers.length">（{{item.blockers.map(warehousePreflightMessage).join('；')}}）</small>
+            <small v-if="isCaBatch && item.ready && item.will_restore_hold">{{shipoutBatchPreview.dry_run?'模拟自动补预留':'确认推送时自动补预留'}}</small>
+            <small v-if="isCaBatch && item.stock_details?.length">{{item.stock_details.map(d=>d.sku+' 需'+d.required+'件 / 可用'+(d.available??'未核实')).join('；')}}</small>
             <button v-if="isCaBatch && !item.ready && canOperate && view==='pending'" type="button" class="file-button"
               :disabled="shipoutBatchBusy" @click="shipoutBatchCheck([item.order_id])">单独重新预检</button>
           </span>
@@ -1996,6 +1999,7 @@ const compactPages = computed<(number|string)[]>(() => {
           <span v-for="item in shipoutBatchStatus.items" :key="item.order_id">
             {{item.order_no}} · {{shipoutBatchLabel(item.status)}}
             <small v-if="item.result_code">（{{item.result_message || shipoutBatchReason(item.result_code)}} · {{item.result_code}}）</small>
+            <small v-if="isCaBatch && item.stock_details?.length">当前库存：{{item.stock_details.map(d=>d.sku+' 需'+d.required+'件 / 可用'+(d.available??'未核实')).join('；')}}</small>
           </span>
         </div>
         <div v-if="isCaBatch && caBatchExcluded.length" class="shipout-batch-results" data-testid="ca-batch-excluded-results">
@@ -2003,6 +2007,7 @@ const compactPages = computed<(number|string)[]>(() => {
           <span v-for="item in caBatchExcluded" :key="item.order_id">
             {{item.order_no}} · 未提交
             <small>（{{item.blockers.map(warehousePreflightMessage).join('；')}}）</small>
+            <small v-if="item.stock_details?.length">{{item.stock_details.map(d=>d.sku+' 需'+d.required+'件 / 可用'+(d.available??'未核实')).join('；')}}</small>
             <button v-if="canOperate && view==='pending'" type="button" class="file-button" :disabled="shipoutBatchBusy"
               @click="shipoutBatchCheck([item.order_id])">单独重新预检</button>
           </span>
