@@ -44,9 +44,10 @@ final class SupportMailTicketLinks
                 $eligible->where(function ($query) use ($term,$ticketNumber,$canonical): void {
                     if (strlen($term) >= 3) {
                         $escaped = strtr(strtolower($term), ['!' => '!!', '%' => '!%', '_' => '!_']);
-                        $query->whereRaw("LOWER(".$canonical.") LIKE ? ESCAPE '!'", ['%'.$escaped.'%']);
+                        $query->where(fn($q)=>$q->whereRaw("LOWER(orders.external_order_number) LIKE ? ESCAPE '!'", ['%'.$escaped.'%'])
+                            ->orWhereRaw("LOWER(orders.erp_order_id) LIKE ? ESCAPE '!'", ['%'.$escaped.'%']));
                     } else {
-                        $query->whereRaw($canonical.' = ?',[$term]);
+                        $query->where(fn($q)=>$q->where('orders.external_order_number',$term)->orWhere('orders.erp_order_id',$term));
                     }
                     if ($ticketNumber!==null && config('ticket_os.public_ticket_numbers_enabled')) {
                         $query->orWhere('support_tickets.public_ticket_number',$ticketNumber);

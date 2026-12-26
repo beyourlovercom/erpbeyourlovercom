@@ -6,7 +6,7 @@ export type TicketMailTimelineData = {
     inboundTotal?: number
     acceptedReplyTotal?: number
     waiting?: 'customer_reply_unconfirmed' | 'newer_customer_mail' | 'reply_history_unknown' | 'unknown'
-    entries: { id: string; subject: string | null; receivedAt: number; direction: string; sourceId?: string; actorId?: number }[]
+    entries: { id: string; subject: string | null; receivedAt: number; direction: string; sourceId?: string; actorId?: number; url?: string }[]
 }
 export type TicketNote={id:number;body:string;recorded_by:number;created_at:string;recordedAt?:number}
 export type TicketDetailProps={ticket:{id:number;number:string;subject:string;description:string|null;status:string;priority:string;assigned_user_id:number|null;customer_name:string|null;customer_id?:number|null};orders:Order[];diagnoses:Diagnosis[];notes:TicketNote[];categories:string[];responsibilities:string[];users:{id:number;name:string}[];canOperate:boolean;compact?:boolean;mailTimeline?:TicketMailTimelineData|null;simpleOperationsEnabled?:boolean;canRegisterLostParcel?:boolean}

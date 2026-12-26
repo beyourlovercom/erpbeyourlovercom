@@ -114,7 +114,9 @@ watch([() => props.search, () => props.filter, () => props.pageText, () => props
     if (listScroll.value) listScroll.value.scrollTop = 0
 })
 watch(visibleIds, ids => { chosen.value = chosen.value.filter(id => ids.includes(id)) })
-watch(active, () => {
+watch(active, value => {
+    // Explicit external navigation opens the same reader as a list-row click.
+    if (value) { mode.value = 'split'; mobileDetail.value = true }
     quoteOpen.value = false
     if (readerScroll.value) readerScroll.value.scrollTop = 0
     if (menus.value) menus.value.open = false

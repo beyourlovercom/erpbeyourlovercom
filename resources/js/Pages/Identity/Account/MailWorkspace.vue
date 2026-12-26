@@ -63,6 +63,7 @@ const props = defineProps<{
     statusIconsEnabled?: boolean
     readOnlySupport?: boolean
     initialFolder?: string
+    initialMessage?: string|null
     account: { id: string; address: string; send: boolean; manage: boolean; sync_days: number; enabled: boolean; support_readonly?: boolean; support_sync?: boolean; send_address?: string }
     canOrders: boolean
     canSwitch?: boolean
@@ -716,7 +717,15 @@ onMounted(() => {
     // Render the initial list before any background request; do not hold busy
     // while checking the sync task or reconciling receipt icons.
     void run(() => load(props.initialFolder === 'unread' ? 'unread' : 'inbox'))
-        .then(()=>void runBackgroundCheck())
+        .then(async()=>{
+            const mid=props.initialMessage
+            if(mid && /^[a-f0-9]{32}$/.test(mid) && !blocked.value){
+                // The existing exact-message endpoint rechecks mailbox read access.
+                const row=rows.value.find(r=>r.id===mid) ?? {id:mid,subject:'',from:'',to:'',date_header:'',snippet:'',files:0,folder:'inbox' as const}
+                await read(row)
+            }
+            void runBackgroundCheck()
+        })
     timer = window.setInterval(() => {void runBackgroundCheck()}, AUTO_POLL_MS)
     document.addEventListener('visibilitychange', forgetCachedOnHide)
     window.addEventListener('online', recoverBackground)

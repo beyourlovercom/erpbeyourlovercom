@@ -58,7 +58,11 @@ final class SupportMailTriageTest extends TestCase
         $input=['op'=>'create_ticket','revision'=>0,'order_id'=>$order,'order_number'=>'DEMO-43631',
             'subject'=>'Manual synthetic issue','issue'=>'return_refund','priority'=>'normal','note'=>'Synthetic internal note','allow_existing'=>false];
         $this->actingAs($other->fresh())->postJson($url($ids[0]),$input)->assertForbidden();
-        $this->actingAs($vita->fresh())->postJson($url($ids[0]),['op'=>'list'])->assertOk()->assertJsonPath('manualCreateEnabled',true);
+        $this->actingAs($vita->fresh())->postJson($url($ids[0]),['op'=>'list'])->assertOk()->assertJsonPath('manualCreateEnabled',true)->assertJsonCount(0,'boundOrders');
+        DB::table('mail_business_links')->insert(['mailbox'=>$mailbox,'message'=>$ids[0],'object_type'=>'order','object_id'=>$order,'actor_id'=>$vita->id,'linked_at'=>now()]);
+        $this->postJson($url($ids[0]),['op'=>'list'])->assertOk()->assertJsonCount(1,'boundOrders')
+            ->assertJsonPath('boundOrders.0.id',$order)->assertJsonPath('boundOrders.0.openTickets',0);
+        $this->assertSame($order,app(\App\Modules\Support\Application\SupportMailTicketPreview::class)->snapshot($vita->fresh(),$mailbox,$ids[0])['boundOrders'][0]['id']);
         $this->postJson($url($ids[0]),['op'=>'search_orders','query'=>'43631'])->assertOk()
             ->assertJsonCount(1,'orders')->assertJsonPath('orders.0.id',$order)->assertJsonPath('orders.0.openTickets',0);
         $this->assertDatabaseCount('support_tickets',$before);
@@ -120,6 +124,39 @@ final class SupportMailTriageTest extends TestCase
         $this->postJson($url($ids[4]),['op'=>'search','query'=>'43632'])->assertOk()->assertJsonPath('tickets.0.orderNumber','ERP-ONLY-43632');
         $this->postJson($url($ids[4]),['op'=>'add','revision'=>0,'query'=>'ERP-ONLY-43632','ids'=>[$erpTicket]])->assertOk()
             ->assertJsonPath('tickets.0.id',$erpTicket);
+    }
+
+    public function test_explicit_unbound_mail_ticket_has_mail_navigation_and_can_bind_later(): void
+    {
+        $this->withoutVite();
+        $mailbox=str_repeat('b',32);$mid=str_repeat('a',32);
+        $vita=User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        $other=User::factory()->create(['is_active'=>true,'permission_mode'=>'custom']);
+        foreach(['customers.view','customers.operate','orders.view'] as $permission){
+            $p=Permission::query()->firstOrCreate(['key'=>$permission],['label'=>$permission]);
+            $vita->customPermissions()->attach($p);$other->customPermissions()->attach($p);
+        }
+        config(['support_triage.enabled'=>true,'support_triage.mailbox'=>$mailbox,'support_triage.vita_actor_id'=>$vita->id,
+            'ticket_os.enabled'=>true,'ticket_os.support_mail_integration_enabled'=>true,'ticket_os.public_ticket_numbers_enabled'=>true]);
+        DB::table('support_ticket_number_sequences')->where('scope','public')->update(['last_number'=>100]);
+        DB::table('support_mail_index')->insert(['id'=>$mid,'received_at'=>100,'direction'=>'inbox','subject'=>'Synthetic no order']);
+        $url='/exmail/support-triage/'.$mid.'/tickets';
+        $input=['op'=>'create_ticket','revision'=>0,'without_order'=>true,'subject'=>'Unknown order','issue'=>'other','priority'=>'normal','allow_existing'=>false];
+        $order=DB::table('orders')->insertGetId(['internal_order_number'=>'FIXTURE-123','external_order_number'=>'WEB-123','source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-15','order_status'=>'completed']);
+        DB::table('mail_business_links')->insert(['mailbox'=>$mailbox,'message'=>$mid,'object_type'=>'order','object_id'=>$order,'actor_id'=>$vita->id,'linked_at'=>now()]);
+        $this->actingAs($vita->fresh())->postJson($url,$input)->assertConflict();
+        DB::table('mail_business_links')->where('message',$mid)->update(['removed_at'=>now()]);
+        $ticket=$this->postJson($url,$input)->assertOk()->assertJsonPath('tickets.0.subject','Unknown order')->json('tickets.0.id');
+        $this->assertDatabaseCount('support_ticket_order_links',0);
+        $this->get('/ticket-os/'.$ticket)->assertOk()->assertInertia(fn(Page $p)=>$p->has('orders',0)->where('mailTimeline.total',1)
+            ->where('mailTimeline.entries.0.url', route('mail.workspace.show',['mailbox'=>$mailbox,'message'=>$mid])));
+        $this->postJson($url,['op'=>'preview','ticket_id'=>$ticket])->assertOk()->assertJsonCount(0,'orders')->assertJsonPath('conversation.inboundTotal',1);
+        $this->actingAs($other->fresh())->get('/ticket-os/'.$ticket)->assertOk()->assertInertia(fn(Page $p)=>$p->where('mailTimeline',null));
+        $this->postJson($url,['op'=>'preview','ticket_id'=>$ticket])->assertForbidden();
+        $this->actingAs($vita->fresh())->post('/ticket-os/'.$ticket.'/orders',['order_id'=>$order])->assertRedirect();
+        $this->get('/ticket-os/'.$ticket)->assertOk()->assertInertia(fn(Page $p)=>$p->has('orders',1)->where('mailTimeline.total',1));
+        $this->postJson($url,$input)->assertConflict();
+        $this->assertDatabaseCount('support_tickets',1);
     }
 
     public function test_route_is_disabled_and_exact_binding_rejects_other_actors(): void
@@ -345,6 +382,7 @@ final class SupportMailTriageTest extends TestCase
         $this->get($triage)->assertOk()->assertInertia(fn (Page $p) => $p->where('messages.total', 0));
         $this->get('/ticket-os/'.$first)->assertOk()->assertHeaderContains('Cache-Control', 'no-store')->assertInertia(fn (Page $p) => $p
             ->where('mailTimeline.total', 2)->where('mailTimeline.entries.0.id', $message)->where('mailTimeline.entries.1.id', $older)
+            ->where('mailTimeline.entries.0.url',route('mail.workspace.show',['mailbox'=>$mailbox,'message'=>$message]))
             ->missing('mailTimeline.entries.0.body'));
         $this->postJson($link, ['op' => 'replace', 'query' => 'EXACT-R1', 'ids' => [$second], 'revision' => 0])->assertConflict();
         $this->postJson($link, ['op' => 'replace', 'query' => 'EXACT', 'ids' => [$second], 'revision' => 1])->assertNotFound();

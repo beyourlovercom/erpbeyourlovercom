@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TicketOrderPicker from './TicketOrderPicker.vue'
 import { Head, Link, router, useForm } from '@inertiajs/vue3'
 import { computed,ref,onMounted,onUnmounted,nextTick } from 'vue'
 import type { CellClickedEvent, ICellRendererParams, SuppressKeyboardEventParams } from 'ag-grid-community'
@@ -18,6 +19,7 @@ const status=ref(props.filters.status??'')
 const assignee=ref(props.filters.assignee??'')
 const perPage=ref(props.filters.per_page??20)
 const creating=ref(false)
+const orderPending=ref(false)
 const priority=ref(props.filters.priority??'')
 const category=ref(props.filters.category??'')
 const unbound=ref(!!props.filters.unbound)
@@ -49,7 +51,7 @@ function canLeave() {
   if(panel.value?.inFlight || create.processing)return false
   return !(panel.value?.dirty || (creating.value && create.isDirty)) || window.confirm('有尚未保存的内容，确定放弃并切换吗？')
 }
-const toggleCreate=()=>{if(!canLeave())return;if(creating.value)create.reset();creating.value=!creating.value}
+const toggleCreate=()=>{if(!canLeave())return;if(creating.value)create.reset();orderPending.value=false;creating.value=!creating.value}
 let stopBefore:(()=>void)|undefined
 const unload=(e:BeforeUnloadEvent)=>{if(panel.value?.dirty || (creating.value && create.isDirty)){e.preventDefault();e.returnValue=''}}
 onMounted(()=>{stopBefore=router.on('before',event=>{if(event.detail.visit.method==='get' && !canLeave())return false});window.addEventListener('beforeunload',unload)})
@@ -100,7 +102,7 @@ const keyboardOrder=(e:SuppressKeyboardEventParams<GridListRow>)=>{
 }
 const exportPage=()=>{const fields=['number','subject','order_number','customer_name','assignee','priority','status','opened_at'] as const;const cell=(v:unknown)=>{let text=String(v??'');if(/^(?:[\s]*[=+@-]|[\t\r\n])/.test(text))text="'"+text;return '"'+text.replace(/"/g,'""')+'"'};const lines=[['工单编号','主题','前台订单号','客户','负责人','优先级','状态','创建时间'].map(cell).join(','),...rows.value.map(r=>fields.map(k=>cell(r[k])).join(','))];const url=URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='ticket-page-'+props.tickets.current_page+'.csv';a.click();URL.revokeObjectURL(url)}
 
-const submit=()=>create.post('/ticket-os')
+const submit=()=>{if(!orderPending.value)create.post('/ticket-os')}
 const rows=computed(()=>props.tickets.data.map(t=>({...t,order_number:t.order_numbers.join('、')||'—',assignee:t.assignee??'未分配',status:label(t.status),priority:label(t.priority),opened_at:t.opened_at?.slice(0,10)??'—'})))
 const columns=[
  gridColumn<GridListRow>({hide:false,field:'number',headerName:'工单编号',initialWidth:120,onCellClicked:activateCell,suppressKeyboardEvent:keyboardPreview}),
@@ -127,16 +129,16 @@ const pageSize=(v:number|'all')=>{if(typeof v==='number'&&[20,50,100].includes(v
           <label>主题<input v-model="create.subject" required maxlength="255" class="erp-input"/></label>
           <label>优先级<select v-model="create.priority" class="erp-select"><option v-for="p in priorities" :key="p" :value="p">{{ label(p) }}</option></select></label>
           <label>负责人<select v-model="create.assigned_user_id" class="erp-select"><option value="">未分配</option><option v-for="u in users" :key="u.id" :value="u.id">{{ u.name }}</option></select></label>
-          <label v-if="!orderContext">完整订单号<input v-model="create.order_number" type="text" maxlength="100" required class="erp-input"/></label>
+          <div v-if="!orderContext" class="wide"><label>关联订单（可选）</label><TicketOrderPicker v-model="create.order_id" :disabled="create.processing" @pending="orderPending=$event"/><small v-if="orderPending">请先选择匹配订单，或清空搜索后不关联。</small></div>
           <label class="wide">客户反馈与处理描述<textarea v-model="create.description" class="erp-textarea" rows="3" maxlength="10000"/></label>
           <p v-for="(e,k) in create.errors" :key="k" class="erp-field-error wide">{{ e }}</p>
-          <div class="wide"><button class="erp-btn erp-btn-primary" :disabled="create.processing">保存工单</button> <button type="button" class="erp-btn erp-btn-secondary" @click="toggleCreate">取消</button></div>
+          <div class="wide"><button class="erp-btn erp-btn-primary" :disabled="create.processing||orderPending">保存工单</button> <button type="button" class="erp-btn erp-btn-secondary" @click="toggleCreate">取消</button></div>
         </form>
       </article>
       <article class="erp-form-card" v-if="!creating">
         <div class="ticket-tabs" role="group" aria-label="工单视图"><button v-for="t in tabs" :key="t.key" type="button" :class="{active:activeTab===t.key}" :aria-pressed="activeTab===t.key" @click="selectTab(t.key)">{{t.name}}</button></div>
         <form class="filters" @submit.prevent="filter()">
-          <input v-model="q" class="erp-input" placeholder="搜索工单编号、主题、客户"/>
+          <input v-model="q" class="erp-input" placeholder="搜索工单编号、前台订单号、主题、客户"/>
           <select v-model="assignee" class="erp-select"><option value="">全部负责人</option><option v-for="u in users" :key="u.id" :value="u.id">{{ u.name }}</option></select>
           <select v-model="category" aria-label="问题类型" class="erp-select"><option value="">历史归因分类</option><option v-for="c in categories" :key="c" :value="c">{{label(c)}}</option></select><select v-model="priority" aria-label="优先级筛选" class="erp-select"><option value="">全部优先级</option><option v-for="p in priorities" :key="p" :value="p">{{label(p)}}</option></select><button class="erp-btn erp-btn-secondary">筛选</button><button type="button" class="erp-btn erp-btn-secondary" @click="reset">重置</button><button type="button" class="erp-btn erp-btn-secondary" @click="exportPage">导出本页 CSV</button>
         </form>

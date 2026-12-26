@@ -30,6 +30,16 @@ final class SupportMailTimeline
             ->whereNull('links.removed_at')->where('mail.direction', 'inbox');
     }
 
+    private function explicitUnboundIds(User $actor, array $ids): array
+    {
+        if (!$this->availableTo($actor)) return [];
+        return DB::table('support_tickets')->whereIn('id',$ids)->whereNull('customer_id')
+            ->where('source_provider','support_mail_unbound')
+            ->whereNotExists(fn($q)=>$q->selectRaw('1')->from('support_ticket_order_links')->whereColumn('support_ticket_id','support_tickets.id'))
+            ->whereIn('id',$this->active(SupportTriageAccess::mailbox())->select('links.object_id'))
+            ->pluck('id')->map(fn($id)=>(int)$id)->all();
+    }
+
     public function viewableTicketIds(User $actor, array $ids): array
     {
         if ($ids === [] || !$this->availableTo($actor) || !Schema::hasTable('support_ticket_order_links')) return [];
@@ -37,9 +47,10 @@ final class SupportMailTimeline
             ->get(['support_ticket_id', 'order_id'])->groupBy('support_ticket_id');
         $orders = Order::query()->with('fulfillmentParent')->whereIn('id', $links->flatten(1)->pluck('order_id')->unique())
             ->get()->keyBy('id');
-        return $links->filter(fn ($group) => $group->every(fn ($link) => isset($orders[$link->order_id])
+        $bound = $links->filter(fn ($group) => $group->every(fn ($link) => isset($orders[$link->order_id])
             && TicketWorkbenchAccess::orderAllowed($actor, $orders[$link->order_id])))
             ->keys()->map(fn ($id) => (int) $id)->all();
+        return array_values(array_unique([...$bound,...$this->explicitUnboundIds($actor,$ids)]));
     }
 
     private function accepted(User $actor, string $mailbox): ?Builder
@@ -68,14 +79,15 @@ final class SupportMailTimeline
 
     public function detail(User $actor, int $ticket, bool $hasVisibleOrder): ?array
     {
-        if (!$hasVisibleOrder || !$this->availableTo($actor)) return null;
+        if (!$this->availableTo($actor) || (!$hasVisibleOrder && !in_array($ticket,$this->explicitUnboundIds($actor,[$ticket]),true))) return null;
         $mailbox = SupportTriageAccess::mailbox();
         $query = $this->active($mailbox)->where('links.object_id', $ticket);
         $inboundTotal = (clone $query)->distinct()->count('mail.id');
         $inbound = $query->select(['mail.id', 'mail.subject', 'mail.received_at', 'mail.direction'])
             ->distinct()->orderByDesc('mail.received_at')->orderByDesc('mail.id')->limit(50)
             ->get()->map(fn ($row) => ['id' => $row->id, 'subject' => $row->subject,
-                'receivedAt' => (int) $row->received_at, 'direction' => $row->direction])->all();
+                'receivedAt' => (int) $row->received_at, 'direction' => $row->direction,
+                'url' => route('mail.workspace.show', ['mailbox'=>$mailbox,'message'=>$row->id])])->all();
         $accepted = $this->accepted($actor, $mailbox);
         $acceptedTotal = 0;
         $outbound = [];
@@ -86,7 +98,8 @@ final class SupportMailTimeline
                 ->distinct()->orderByDesc('reply.accepted_at')->orderByDesc('reply.job_id')->limit(50)->get()
                 ->map(fn ($row) => ['id' => 'reply:'.$row->job_id, 'sourceId' => $row->source_message_id,
                     'actorId' => (int) $row->actor_id, 'subject' => $row->subject,
-                    'receivedAt' => (int) $row->accepted_at, 'direction' => 'sent'])->all();
+                    'receivedAt' => (int) $row->accepted_at, 'direction' => 'sent',
+                    'url' => route('mail.workspace.show', ['mailbox'=>$mailbox,'message'=>$row->source_message_id])])->all();
         }
         $entries = array_merge($inbound, $outbound);
         usort($entries, static fn ($a, $b) => ($b['receivedAt'] <=> $a['receivedAt'])

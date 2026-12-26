@@ -37,6 +37,7 @@ final class SupportMailTicketPreview
             return ['tickets'=>$tickets,'revision'=>(int)$row->revision,
                 'restricted'=>$restricted,'manualLinksEnabled'=>$manual,'manualCreateEnabled'=>$manual && SupportMailManualTicket::allowed($actor,$mailbox),
                 'suggestionsEnabled'=>$suggestions,'canManageTickets'=>$suggestions && $manual,
+                'boundOrders'=>$manual ? app(SupportMailManualTicket::class)->boundOrders($actor,$mailbox,$message) : [],
                 'suggestion'=>$suggestions && !$tickets ? app(SupportMailThreadProjection::class)->suggestionsFor($actor,$mailbox,$message) : null];
         });
     }
@@ -52,7 +53,7 @@ final class SupportMailTicketPreview
         $ticket=SupportTicket::query()->with('assignee:id,name')->findOrFail($id);
         $ids=DB::table('support_ticket_order_links')->where('support_ticket_id',$id)->pluck('order_id')->unique();
         $orders=Order::query()->with('fulfillmentParent')->whereIn('id',$ids)->get();
-        abort_unless($ids->isNotEmpty() && $orders->count()===$ids->count(),403);
+        abort_unless($orders->count()===$ids->count(),403); // Explicit unbound mail already passed viewableTicketIds above.
         foreach ($orders as $order) {
             abort_unless(TicketWorkbenchAccess::orderAllowed($actor,$order),403);
             KolOrderAccessScope::authorize($actor,$order);

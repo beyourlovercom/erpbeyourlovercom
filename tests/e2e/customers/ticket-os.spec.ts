@@ -11,7 +11,9 @@ test('Ticket OS creates, diagnoses, updates and reloads a real local support tic
     await expect(page.getByRole('heading', { name: '全部工单', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '新建工单', exact: true }).click();
     await page.getByLabel('主题', { exact: true }).fill('E2E synthetic complaint');
-    await page.getByLabel('完整订单号', { exact: true }).fill('TICKET-E2E-ORDER');
+    await page.getByLabel('搜索关联订单',{exact:true}).fill('TICKET-E2E-ORDER');
+    await page.getByRole('button',{name:'搜索',exact:true}).first().click();
+    await page.getByRole('button',{name:'选择',exact:true}).click();
     await page.getByLabel('客户反馈与处理描述').fill('Synthetic failure');
     await page.getByRole('button', { name: '保存工单', exact: true }).click();
     await expect(page).toHaveURL(/\/ticket-os\/\d+$/u);
@@ -33,6 +35,8 @@ test('Ticket OS creates, diagnoses, updates and reloads a real local support tic
     await expect(page.getByLabel('状态', { exact: true })).toHaveValue('resolved');
     await expect(page.getByText('Synthetic malfunction', { exact: true })).toBeVisible();
     await expect(page.getByText('Synthetic internal note', { exact: true })).toBeVisible();
+    await page.goto('/ticket-os?q=E2E-ORDER');
+    await expect(page.getByRole('button',{name:'E2E synthetic complaint',exact:true})).toBeVisible();
     await page.goto('/ticket-os/quality');
     await expect(page.locator('#main-content').getByRole('heading', {name:'产品质量分析',exact:true})).toBeVisible();
     await expect(page.getByRole('row').filter({hasText:'功能失效'}).filter({hasText:'工厂'})).toHaveCount(1);
@@ -47,7 +51,9 @@ test('Core workspace preview and release boundary', async ({ context,page })=>{
       await page.goto('/ticket-os')
       await page.getByRole('button',{name:'新建工单',exact:true}).click()
       await page.getByLabel('主题',{exact:true}).fill(name)
-      await page.getByLabel('完整订单号',{exact:true}).fill('TICKET-E2E-ORDER')
+      await page.getByLabel('搜索关联订单',{exact:true}).fill('TICKET-E2E-ORDER')
+    await page.getByRole('button',{name:'搜索',exact:true}).first().click()
+    await page.getByRole('button',{name:'选择',exact:true}).click()
       await page.getByRole('button',{name:'保存工单',exact:true}).click()
       await expect(page).toHaveURL(/\/ticket-os\/\d+$/u)
     }
@@ -128,7 +134,9 @@ test('Linked order side drawer opens from both list and ticket detail without re
     await page.goto('/ticket-os')
     await page.getByRole('button',{name:'新建工单',exact:true}).click()
     await page.getByLabel('主题',{exact:true}).fill('Quick order drawer synthetic')
-    await page.getByLabel('完整订单号',{exact:true}).fill('TICKET-E2E-ORDER')
+    await page.getByLabel('搜索关联订单',{exact:true}).fill('TICKET-E2E-ORDER')
+    await page.getByRole('button',{name:'搜索',exact:true}).first().click()
+    await page.getByRole('button',{name:'选择',exact:true}).click()
     await page.getByRole('button',{name:'保存工单',exact:true}).click()
     await expect(page).toHaveURL(/\/ticket-os\/\d+$/u)
     const prefPath='/ui/preferences/grid.ticket-os.all.v1'
@@ -246,7 +254,9 @@ test('T5–T7 uses the existing ERP workspace and keeps external send and financ
     await page.setViewportSize({width:1440,height:900})
     await page.getByRole('button',{name:'新建工单',exact:true}).click()
     await page.getByLabel('主题',{exact:true}).fill('T57 browser fixture')
-    await page.getByLabel('完整订单号',{exact:true}).fill('TICKET-E2E-ORDER')
+    await page.getByLabel('搜索关联订单',{exact:true}).fill('TICKET-E2E-ORDER')
+    await page.getByRole('button',{name:'搜索',exact:true}).first().click()
+    await page.getByRole('button',{name:'选择',exact:true}).click()
     await page.getByRole('button',{name:'保存工单',exact:true}).click()
     await expect(page).toHaveURL(/\/ticket-os\/\d+$/u)
     await expect(page.getByRole('heading',{name:'中国工厂补产品',exact:true})).toBeVisible()
@@ -381,3 +391,23 @@ test('R4–R5 authorized conversation suggestions, confirmation, withdrawal and 
     expect((await relinkResponse).ok()).toBeTruthy()
     await guard.assertClean()
 })
+
+test('V1.1 mobile unbound ticket can bind an order later and is searchable by number',async({context,page})=>{
+    const guard=await installBrowserGuards(context,page)
+    await loginThroughUi(page,syntheticUsers().authorized)
+    await page.setViewportSize({width:390,height:844})
+    await page.goto('/ticket-os')
+    await page.getByRole('button',{name:'新建工单',exact:true}).click()
+    await page.getByLabel('主题',{exact:true}).fill('V11 mobile unbound fixture')
+    await page.getByRole('button',{name:'保存工单',exact:true}).click()
+    await expect(page).toHaveURL(/\/ticket-os\/\d+$/)
+    await expect(page.getByRole('heading',{name:'关联订单 (0)',exact:true})).toBeVisible()
+    await page.getByLabel('搜索关联订单',{exact:true}).fill('E2E-ORDER')
+    await page.getByRole('button',{name:'搜索',exact:true}).click()
+    await page.getByRole('button',{name:'选择',exact:true}).click()
+    await page.getByRole('button',{name:'绑定订单',exact:true}).click()
+    await expect(page.getByRole('heading',{name:'关联订单 (1)',exact:true})).toBeVisible()
+    await page.goto('/ticket-os?q=E2E-ORDER')
+    await expect(page.getByRole('button',{name:'V11 mobile unbound fixture',exact:true})).toBeVisible()
+    await guard.assertClean()
+});

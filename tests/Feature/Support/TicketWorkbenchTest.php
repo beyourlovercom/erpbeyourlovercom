@@ -207,7 +207,35 @@ final class TicketWorkbenchTest extends TestCase
         self::assertSame(3, (int) DB::table('support_ticket_diagnoses')->where('order_item_id',$item->id)->sum('verified_defective_units'));
     }
 
-    public function test_order_required_and_guest_order_preserves_null_customer_without_fake_profile(): void
+    public function test_order_number_search_is_independent_of_subject_and_preserves_scope(): void
+    {
+        $actor=$this->user(['customers.view','customers.operate','orders.view']);
+        $customer=Customer::query()->create(['name'=>'Sample buyer','email'=>'buyer@example.invalid']);
+        $root=$this->order($customer,['external_order_number'=>'WEB-42821','erp_order_id'=>'ERP-007-42821']);
+        $child=$this->order($customer,['external_order_number'=>'WEB-42821B','fulfillment_parent_id'=>$root->id,'fulfillment_role'=>'replacement','fulfillment_reason'=>'lost','order_kind'=>'fulfillment_derived']);
+        $hidden=$this->order(null,['external_order_number'=>'HIDDEN-42821','order_kind'=>'kol_fulfillment']);
+        $this->actingAs($actor)->post('/ticket-os',['subject'=>'Renamed issue','priority'=>'normal','order_id'=>$root->id])->assertRedirect();
+        $ticket=SupportTicket::query()->firstOrFail();
+        $this->patch('/ticket-os/'.$ticket->id,['subject'=>'Unrelated title','status'=>'open','priority'=>'normal'])->assertRedirect();
+        foreach(['42821','#WEB-42821','ERP-007','WEB-42821B'] as $term){
+            $this->get('/ticket-os?q='.rawurlencode($term))->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1)->where('tickets.data.0.id',$ticket->id));
+        }
+        $this->get('/ticket-os?order='.$child->id)->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',1));
+        $this->get('/ticket-os?q=HIDDEN')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',0));
+        $this->postJson('/ticket-os/orders/search',['q'=>'42821'])->assertOk()->assertJsonCount(1,'orders')->assertJsonPath('orders.0.id',$root->id);
+        $this->postJson('/ticket-os/orders/search',['q'=>'42821','include_children'=>true])->assertOk()->assertJsonCount(2,'orders');
+        $this->postJson('/ticket-os/orders/search',['q'=>'buyer@example.invalid'])->assertOk()->assertJsonPath('orders.0.id',$root->id);
+        $this->postJson('/ticket-os/orders/search',['q'=>'%%%'])->assertOk()->assertJsonCount(0,'orders');
+        $this->post('/ticket-os',['subject'=>'No order','priority'=>'normal'])->assertRedirect();
+        $unbound=SupportTicket::query()->latest('id')->firstOrFail();
+        $this->post('/ticket-os/'.$unbound->id.'/orders',['order_id'=>$root->id])->assertRedirect();
+        $this->get('/ticket-os?q=WEB-42821')->assertOk()->assertInertia(fn($p)=>$p->has('tickets.data',2));
+        $this->assertDatabaseCount('support_ticket_order_links',2);
+        $reader=$this->user(['customers.view','orders.view']);
+        $this->actingAs($reader)->postJson('/ticket-os/orders/search',['q'=>'42821'])->assertForbidden();
+    }
+
+    public function test_order_optional_and_guest_order_preserves_null_customer_without_fake_profile(): void
     {
         $actor=$this->user(['customers.view','customers.operate','orders.view']);
         $order=$this->order(null,['external_order_number'=>'GUEST-12345']);
@@ -215,13 +243,17 @@ final class TicketWorkbenchTest extends TestCase
         $other=$this->order(null,['external_order_number'=>'OTHER-12345']);
         $initialCustomers=Customer::query()->count();
 
-        $this->actingAs($actor)->postJson('/ticket-os',['subject'=>'No order','priority'=>'normal'])->assertUnprocessable();
+        $this->actingAs($actor)->post('/ticket-os',['subject'=>'No order','priority'=>'normal'])->assertRedirect();
+        $unbound=SupportTicket::query()->firstOrFail();
+        $this->assertNull($unbound->customer_id);
+        $this->assertDatabaseCount('support_ticket_order_links',0);
+        $this->get('/ticket-os?unbound=1')->assertOk()->assertInertia(fn($p)=>$p->where('tickets.data.0.id',$unbound->id));
         $this->postJson('/ticket-os',['subject'=>'Unsupported partial','priority'=>'normal','order_number'=>'GUEST'])->assertUnprocessable();
         $this->postJson('/ticket-os',['subject'=>'Mismatched identity','priority'=>'normal','order_id'=>$order->id,'order_number'=>'OTHER-12345'])->assertUnprocessable();
-        $this->assertDatabaseCount('support_tickets',0);
+        $this->assertDatabaseCount('support_tickets',1);
 
         $this->post('/ticket-os',['subject'=>'Guest order issue','priority'=>'normal','order_number'=>'#GUEST-12345'])->assertRedirect();
-        $ticket=SupportTicket::query()->firstOrFail(); $url='/ticket-os/'.$ticket->id;
+        $ticket=SupportTicket::query()->latest('id')->firstOrFail(); $url='/ticket-os/'.$ticket->id;
         $this->assertNull($ticket->customer_id);
         $this->get($url)->assertOk()->assertInertia(fn ($p) => $p->where('ticket.customer_id',null)->where('orders.0.number','GUEST-12345'));
         $this->get('/ticket-os?order='.$order->id)->assertOk()->assertInertia(fn($p)=>$p->where('tickets.data.0.id',$ticket->id));

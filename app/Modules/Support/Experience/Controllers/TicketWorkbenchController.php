@@ -9,6 +9,7 @@ use App\Modules\Support\Application\SupportTicketService;
 use App\Modules\Support\Application\SupportMailTimeline;
 use App\Modules\Support\Application\TicketOS\TicketDiagnosisService;
 use App\Modules\Support\Application\TicketOS\TicketOrderLinkService;
+use App\Modules\Support\Application\TicketOS\TicketOrderSearch;
 use App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess;
 use App\Modules\Support\Infrastructure\Models\SupportTicket;
 use Illuminate\Http\Request;
@@ -65,19 +66,20 @@ final class TicketWorkbenchController
         ]);
         abort_if(in_array($f['view'] ?? '', ['mail', 'settings'], true), 404);
         $order = ! empty($f['order']) ? $this->order($request, (int) $f['order']) : null;
-        $orderIds = $order ? [$order->id] : [];
         if ($order?->fulfillment_parent_id) {
             $order = $this->order($request, (int) $order->fulfillment_parent_id);
-            $orderIds[] = $order->id;
         }
         $query = SupportTicket::query()->with(['customer:id,name', 'assignee:id,name']);
         if ($order) {
-            $query->whereIn('id', DB::table('support_ticket_order_links')->whereIn('order_id', $orderIds)->select('support_ticket_id'));
+            $query->whereIn('id', TicketOrderSearch::linkedTickets($actor, TicketOrderSearch::visible($actor)->whereKey($order->id)));
         }
         if (filled($f['q'] ?? null)) {
             $search = trim($f['q']);
-            $query->where(function ($q) use ($search): void {
+            $query->where(function ($q) use ($search, $actor): void {
                 $q->where('subject', 'like', '%'.$search.'%')->orWhereHas('customer', fn ($c) => $c->where('name', 'like', '%'.$search.'%'));
+                if (ltrim($search, '#') !== '') {
+                    $q->orWhereIn('id', TicketOrderSearch::linkedTickets($actor, TicketOrderSearch::matching(TicketOrderSearch::visible($actor), $search)));
+                }
                 if (preg_match('/^TKT-([0-9]+)$/D', $search, $m)) {
                     $q->orWhere(fn ($legacy) => $legacy->where('id', (int) $m[1])->whereNull('public_ticket_number'));
                 } elseif (preg_match('/^#?([1-9][0-9]{2,17})$/D', $search, $m)) {
@@ -113,12 +115,12 @@ final class TicketWorkbenchController
         $linked = $links->groupBy('support_ticket_id');
         $tickets->through(fn (SupportTicket $t) => [
             ...$this->ticketRow($t),
-            'order_numbers' => $linked->get($t->id, collect())->map(fn ($l) => $visibleOrders->get($l->order_id)?->external_order_number)
+            'order_numbers' => $linked->get($t->id, collect())->map(fn ($l) => ($o = $visibleOrders->get($l->order_id)) ? TicketOrderSearch::number($o) : null)
                 ->filter()->unique()->values()->all(),
             // Exact same authorized page projection; keep stable order identities for read-only quick view.
             'order_previews' => $linked->get($t->id, collect())->map(fn ($l) => $visibleOrders->get($l->order_id))
-                ->filter(fn ($o) => $o && filled($o->external_order_number))->unique('id')
-                ->map(fn ($o) => ['id' => (int) $o->id, 'number' => $o->external_order_number])->values()->all(),
+                ->filter(fn ($o) => $o && filled(TicketOrderSearch::number($o)))->unique('id')
+                ->map(fn ($o) => ['id' => (int) $o->id, 'number' => TicketOrderSearch::number($o)])->values()->all(),
         ]);
         $preview=null;
         $previewId=$f['preview']??($tickets->getCollection()->first()['id']??null);
@@ -127,7 +129,7 @@ final class TicketWorkbenchController
             if($selected)$preview=$this->detailData($actor,$selected);
         }
         $response = Inertia::render('Customers/Support/Workbench', [
-            'tickets' => $tickets, 'filters' => $f, 'preview'=>$preview, 'actorId'=>$actor->id, 'categories'=>TicketDiagnosisService::CATEGORIES, 'unboundCount'=>SupportTicket::query()->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'))->count(), 'orderContext' => $order ? ['id' => $order->id, 'number' => $order->external_order_number ?: $order->erp_order_id, 'customer_id' => $order->customer_id] : null,
+            'tickets' => $tickets, 'filters' => $f, 'preview'=>$preview, 'actorId'=>$actor->id, 'categories'=>TicketDiagnosisService::CATEGORIES, 'unboundCount'=>SupportTicket::query()->whereNotIn('id',DB::table('support_ticket_order_links')->select('support_ticket_id'))->count(), 'orderContext' => $order ? ['id' => $order->id, 'number' => TicketOrderSearch::number($order), 'customer_id' => $order->customer_id] : null,
             'counts' => SupportTicket::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'canOperate' => $actor->can('customers.operate'),
@@ -190,27 +192,28 @@ final class TicketWorkbenchController
     {
         $actor = $this->actor($request, true);
         $data = $request->validate([...$this->rules(),
-            'order_id' => ['required_without:order_number', 'nullable', 'integer', 'min:1'],
-            'order_number' => ['required_without:order_id', 'nullable', 'string', 'max:100'],
+            'order_id' => ['nullable', 'integer', 'min:1'],
+            'order_number' => ['nullable', 'string', 'max:100'],
             'customer_id' => ['prohibited'],
         ]);
+        $order = null;
         if (! empty($data['order_id'])) {
             $order = $this->order($request, (int) $data['order_id']);
             abort_if(! empty($data['order_number']) && (int) $this->orderByNumber($actor, $data['order_number'])->id !== (int) $order->id,
                 422, '所选订单和填写的订单号不一致。');
-        } else {
+        } elseif (!empty($data['order_number'])) {
             $order = $this->orderByNumber($actor, $data['order_number']);
         }
         // New tickets start from the original order; a derivative can still be linked later.
-        if ($order->fulfillment_parent_id) $order = $this->order($request, (int) $order->fulfillment_parent_id);
-        abort_if($order->archived_at !== null, 422, '不能从已归档订单创建工单。');
+        if ($order?->fulfillment_parent_id) $order = $this->order($request, (int) $order->fulfillment_parent_id);
+        abort_if($order?->archived_at !== null, 422, '不能从已归档订单创建工单。');
         unset($data['order_id'], $data['order_number'], $data['customer_id']);
-        $data['customer_id'] = $order->customer_id && Customer::query()->whereKey($order->customer_id)->whereNull('archived_at')->exists()
+        $data['customer_id'] = $order?->customer_id && Customer::query()->whereKey($order->customer_id)->whereNull('archived_at')->exists()
             ? $order->customer_id : null;
 
         $ticket = DB::transaction(function () use ($service, $actor, $data, $order, $links) {
             $ticket = $service->create($data, $actor);
-            $links->link($actor, $ticket, $order);
+            if ($order) $links->link($actor, $ticket, $order);
             return $ticket;
         }, 5);
         return redirect()->route('ticket-os.show', $ticket);
@@ -237,8 +240,11 @@ final class TicketWorkbenchController
     public function link(Request $request, SupportTicket $ticket, TicketOrderLinkService $service): RedirectResponse
     {
         $actor = $this->actor($request, true);
-        $data = $request->validate(['order_number'=>['required','string','max:100']]);
-        $service->link($actor, $ticket, $this->orderByNumber($actor, $data['order_number']));
+        $data = $request->validate(['order_number'=>['required_without:order_id','nullable','string','max:100'],'order_id'=>['required_without:order_number','nullable','integer','min:1']]);
+        $order = !empty($data['order_id']) ? $this->order($request,(int)$data['order_id']) : $this->orderByNumber($actor,$data['order_number']);
+        abort_if(!empty($data['order_id']) && !empty($data['order_number']) && (int)$this->orderByNumber($actor,$data['order_number'])->id !== (int)$order->id,422,'所选订单和订单号不一致。');
+        if ($order->fulfillment_parent_id && !DB::table('support_ticket_order_links')->where('support_ticket_id',$ticket->id)->exists()) $order = $this->order($request,(int)$order->fulfillment_parent_id);
+        $service->link($actor, $ticket, $order);
         return $this->afterWrite($request, $ticket);
     }
 
@@ -247,10 +253,17 @@ final class TicketWorkbenchController
         $term = trim($raw);
         $terms = array_values(array_unique([$term, ltrim($term, '#')]));
         abort_if($terms[count($terms) - 1] === '', 422, '请输入完整订单号。');
-        $orders = Order::query()->where(fn ($q) => $q->whereIn('external_order_number', $terms)->orWhereIn('erp_order_id', $terms))
+        $orders = Order::query()->where(fn ($q) => $q->whereIn('external_order_number', $terms)->orWhereIn('erp_order_id', $terms)->orWhereIn('internal_order_number', $terms))
             ->limit(2)->get();
         abort_unless($orders->count() === 1 && TicketWorkbenchAccess::orderAllowed($actor, $orders->first()), 422, '没有找到唯一可访问订单，请核对完整订单号。');
         return $orders->first();
+    }
+
+    public function searchOrders(Request $request): HttpResponse
+    {
+        $actor = $this->actor($request, true);
+        $data = $request->validate(['q'=>['required','string','max:100'],'include_children'=>['nullable','boolean']]);
+        return response()->json(['orders'=>TicketOrderSearch::candidates($actor,$data['q'],(bool)($data['include_children']??false))])->header('Cache-Control','private, no-store');
     }
 
     public function diagnose(Request $request, SupportTicket $ticket, TicketDiagnosisService $service): RedirectResponse
