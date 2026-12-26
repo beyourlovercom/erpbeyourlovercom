@@ -306,6 +306,7 @@ onBeforeUnmount(() => {
                                     <span v-if="reader.status" class="exmail-label">{{ reader.status }}</span>
                                 </div>
                             </header>
+                            <slot name="reader-context-tabs" :message="reader" />
                             <p v-if="loadingMessage" class="exmail-muted" role="status">{{ reader.body == null && !reader.bodyHtml ? '正在读取邮件…' : '正在确认最新内容…' }}</p>
                             <p v-if="outbox" class="exmail-muted">SMTP 接受不代表对方收到；结果待核实时，请先核对发送记录，不要自动重发。</p>
                             <slot v-if="conversationMode" name="reader-conversation" :message="reader" />

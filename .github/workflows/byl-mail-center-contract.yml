@@ -84,6 +84,7 @@ jobs:
         run: |
           node tests/e2e/mail-ticket-manual-browser.mjs
           node tests/e2e/mail-conversation-browser.mjs
+          node tests/e2e/mail-customer-communication-browser.mjs
 
   windows-candidate:
     runs-on: windows-2022
@@ -112,6 +113,8 @@ jobs:
           python -m unittest discover -s tests -p "test_first_mailbox_worker.py" -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_conversation.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_customer_communication.py" -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_support_triage_index.py" -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

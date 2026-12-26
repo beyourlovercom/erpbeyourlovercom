@@ -36,14 +36,19 @@ def main():
     start=canonical.index("# This metadata cache")
     function=canonical[start:canonical.index("def outbox_page(",start)]
     s=files["mailbox_workspace.py"]
+    s=s.replace("from protocols import message_preview","from protocols import message_preview, address",1)
     s=s.replace("from mail_store import checked_id","from mail_store import checked_id, MID, exact_mid\nfrom collections import OrderedDict\nfrom threading import Lock",1)
     predicate=" or include_ids is not None or has_attachments" if options.kind=="support" else ""
     old="read_ids=None, include_ids=None, has_attachments=False):" if options.kind=="support" else "read_ids=None):"
-    new=old[:-2]+", conversation_anchor=None, reply_jobs=None):"
+    new=old[:-2]+", conversation_anchor=None, reply_jobs=None, customer_context=None):"
     if s.count(old)!=1:raise SystemExit("Signature mismatch.")
     s=s.replace(old,new,1)
     marker="    query=query.strip().casefold()\n"
-    body=f'''    if conversation_anchor is not None:
+    body=f'''    if customer_context is not None:
+        if folder!='all_mail' or query or read_ids is not None{predicate} or conversation_anchor is not None or reply_jobs is not None or sort!='desc':
+            raise ValueError("customer query cannot mix folder predicates")
+        return customer_search(store,actor,mailbox,customer_context,page,limit)
+    if conversation_anchor is not None:
         if folder!='all_mail' or query or read_ids is not None{predicate} or sort!='desc':
             raise ValueError("conversation query cannot mix folder predicates")
         return conversation_search(store,actor,mailbox,conversation_anchor,page,limit,reply_jobs)
@@ -52,7 +57,7 @@ def main():
     if s.count(marker)!=1:raise SystemExit("Search marker mismatch.")
     s=s.replace(marker,body+marker,1);i=s.index("def outbox_page(");files["mailbox_workspace.py"]=s[:i]+function+s[i:]
     s=files["service_api.py"];old='("read_ids","include_ids","has_attachments"))' if options.kind=="support" else '("read_ids",))'
-    new=old[:-2]+(',"conversation_anchor","reply_jobs"))' if options.kind=="support" else '"conversation_anchor","reply_jobs"))')
+    new=old[:-2]+(',"conversation_anchor","reply_jobs","customer_context"))' if options.kind=="support" else '"conversation_anchor","reply_jobs","customer_context"))')
     if s.count(old)!=1:raise SystemExit("Signed API marker mismatch.")
     files["service_api.py"]=s.replace(old,new,1)
     for fn,s in files.items():compile(s,fn,"exec")

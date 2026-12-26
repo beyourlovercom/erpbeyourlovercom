@@ -2,6 +2,7 @@
 
 return [
     'conversation_enabled' => env('BYL_MAIL_CONVERSATION_ENABLED', false),
+    'customer_communication_enabled' => env('BYL_MAIL_CUSTOMER_COMMUNICATION_ENABLED', false),
     'read_sync' => [
         'enabled' => env('BYL_MAIL_READ_SYNC_ENABLED', false),
         'historical_enabled' => env('BYL_MAIL_READ_SYNC_HISTORY_ENABLED', false),

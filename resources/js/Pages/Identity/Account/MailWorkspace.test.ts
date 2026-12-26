@@ -23,10 +23,10 @@ const rows = [
     { id: 'fixture-b', subject: 'Synthetic B', from: 'B@example.test', to: 'support@example.test', date_header: '2026-12-21T00:00:00Z', snippet: 'B', files: 0 },
 ]
 const body = (text: string) => ({ data: { text, message_id: 'opaque', attachments: [], linked_orders: [] } })
-const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false, supportSync = false, supportReadOnly = true, statusIconsEnabled=false, readOnlySupport=false, conversationEnabled=false) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
+const view = (send = false, canLinkTickets = false, fixtureRows = rows, signatureEnabled = false, supportSync = false, supportReadOnly = true, statusIconsEnabled=false, readOnlySupport=false, conversationEnabled=false,customerCommunicationEnabled=false) => { transport.post.mockResolvedValueOnce({ data: { items: fixtureRows, total: fixtureRows.length } }); return mount(MailWorkspace, { props: {
     account: { id: 'fixture', address: 'support@example.test', send, manage: false, sync_days: 30, enabled: true, support_readonly: supportReadOnly, support_sync: supportSync,
         send_address: send ? 'vita@beyourlover.com' : undefined },
-    canOrders: true, canLinkTickets, signatureEnabled,statusIconsEnabled,readOnlySupport,conversationEnabled,
+    canOrders: true, canLinkTickets, signatureEnabled,statusIconsEnabled,readOnlySupport,conversationEnabled,customerCommunicationEnabled,
 }, global: { stubs: {
     AuthenticatedLayout: { template: '<main><slot /></main>' },
     OrderQuickView: true,
@@ -1117,9 +1117,13 @@ describe('Mail conversation exact membership reader',()=>{
         await w.get('input[aria-label="搜索邮件"]').setValue('41946')
         await w.findAll('button').find(x=>x.text()==='搜索')!.trigger('click');await flushPromises()
         await rowButton(w,'First message').trigger('click');await flushPromises()
-        expect(w.findAll('.conversation-card')).toHaveLength(2)
+        expect(w.findAll('[aria-label="邮件会话"] .conversation-card')).toHaveLength(2)
+        expect(w.findAll('[aria-label="相关邮件卡片"] .conversation-card')).toHaveLength(1)
         expect(w.text()).toContain('当前搜索的其他邮件（1 封，未确认为同一会话）')
-        expect(w.findAll('.conversation-card').some(r=>r.text().includes('Same order unrelated'))).toBe(false)
+        expect(w.findAll('[aria-label="邮件会话"] .conversation-card').some(r=>r.text().includes('Same order unrelated'))).toBe(false)
+        await w.get('[aria-label="相关邮件卡片"] .conversation-toggle').trigger('click');await flushPromises()
+        expect(w.get('[aria-label="相关邮件卡片"]').text()).toContain('BODY Same order unrelated')
+        expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/read-state'))).toHaveLength(1)
         f.deny()
         await rowButton(w,'Same order unrelated').trigger('click');await flushPromises()
         expect(w.findAll('.conversation-card')).toHaveLength(0)
@@ -1130,10 +1134,11 @@ describe('Mail conversation exact membership reader',()=>{
         await w.get('input[aria-label="搜索邮件"]').setValue('41946')
         await w.findAll('button').find(x=>x.text()==='搜索')!.trigger('click');await flushPromises()
         await rowButton(w,'First message').trigger('click');await flushPromises()
-        expect(w.findAll('.conversation-card')).toHaveLength(2)
+        expect(w.findAll('[aria-label="邮件会话"] .conversation-card')).toHaveLength(2)
+        expect(w.findAll('[aria-label="相关邮件卡片"] .conversation-card')).toHaveLength(1)
         expect(w.text()).toContain('已关联订单或工单的其他邮件（1 封，不属于本会话）')
         expect(w.text()).not.toContain('当前搜索的其他邮件（1 封')
-        expect(w.findAll('.conversation-card').some(r=>r.text().includes('Same order unrelated'))).toBe(false)
+        expect(w.findAll('[aria-label="邮件会话"] .conversation-card').some(r=>r.text().includes('Same order unrelated'))).toBe(false)
     })
     it('new accepted reply appears on explicit conversation refresh, without changing the original read operation',async()=>{
         const f=fixture();const w=current=view(true,false,sample,false,false,true,true,false,true);await flushPromises()
@@ -1145,5 +1150,120 @@ describe('Mail conversation exact membership reader',()=>{
         expect(w.get('.conversation-card').text()).toContain('Confirmed sent body')
         expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/read-state'))).toHaveLength(1)
         expect(transport.post.mock.calls.some(([url])=>String(url).endsWith('/outbox'))).toBe(false)
+    })
+})
+
+describe('Exact customer mailbox communication view',()=>{
+    const a='1'.repeat(32), b='2'.repeat(32), c='3'.repeat(32), sent='4'.repeat(32), job='5'.repeat(32)
+    const buyer='Buyer@example.test',second='Second@example.test'
+    const sample=[
+        {...rows[0],id:a,subject:'Order one original',from:buyer,folder:'inbox' as const,unread:true,date_header:'2026-12-23T00:00:00Z',sort_at:1797984000},
+        {...rows[1],id:b,subject:'Order two newer',from:buyer,folder:'inbox' as const,unread:true,date_header:'2026-12-25T00:00:00Z',sort_at:1798156800},
+        {...rows[0],id:c,subject:'Other customer',from:second,folder:'inbox' as const,unread:true},
+        {...rows[0],id:sent,subject:'Archived outgoing',to:buyer,from:'support@example.test',folder:'sent' as const,unread:false,sort_at:1798070400}
+    ]
+    const outboxRow={id:job,subject:'Actual accepted sent',from:'vita@beyourlover.com',to:buyer+', '+second,recipient_addresses:[buyer,second],
+        date_header:'2026-12-25T01:00:00Z',snippet:'',files:0,state:'accepted',accepted_at:1798160000,text:'Confirmed outgoing body'}
+    const order1={id:11,number:'WEB-ONE'},order2={id:22,number:'WEB-TWO'}
+    function fixture(){
+        let denied=false;const calls:any[]=[]
+        transport.post.mockImplementation((url:string,data:any)=>{
+            if(url.endsWith('/customer-communication')){
+                calls.push(data)
+                if(denied)return Promise.reject({response:{status:403}})
+                if(!data.address)return Promise.resolve({data:{choices:data.kind==='receipt'?[buyer,second]:[buyer],items:[],member_ids:[],all_member_ids:[],outgoing:[],order_options:[],complete:true}})
+                const matches=data.address===second?[sample[2]]:data.order_id===11?[{...sample[0],orders:[order1]}]:
+                    [{...sample[1],orders:[order2]},{...sample[3],orders:[]},{...sample[0],orders:[order1]}]
+                const outgoing={id:'reply:'+job,job_id:job,folder:'sent',state:'accepted',accepted_at:1798160000,sort_at:1798160000,subject:'Actual accepted sent',to:outboxRow.to,orders:[order1]}
+                return Promise.resolve({data:{choices:data.kind==='receipt'?[buyer,second]:[buyer],address:data.address,items:matches,
+                    member_ids:matches.map(r=>r.id),all_member_ids:data.address===second?[c]:[a,b,sent],outgoing:[outgoing],total:matches.length,next:null,order_options:[order1,order2],complete:true,sender_recent_only:true}})
+            }
+            if(url.endsWith('/conversation')){
+                const id=url.split('/').at(-2),row=sample.find(r=>r.id===id)!
+                return Promise.resolve({data:{items:[row],member_ids:[id],outgoing:[],related:[],complete:true,next:null}})
+            }
+            if(url.endsWith('/read-state'))return Promise.resolve({data:{id:url.split('/').at(-2),unread:!data.read}})
+            if(url.endsWith('/statuses'))return Promise.resolve({data:{items:{}}})
+            if(url.includes('/folders/'))return Promise.resolve({data:{items:sample,total:sample.length,next:null}})
+            return Promise.resolve({data:{}})
+        })
+        transport.get.mockImplementation((url:string)=>{
+            if(url.endsWith('/outbox'))return Promise.resolve({data:{items:[outboxRow],next:null}})
+            if(url.endsWith('/outbox/'+job))return Promise.resolve({data:outboxRow})
+            if(url.includes('/messages/')){
+                const id=url.split('/').at(-1),row=sample.find(r=>r.id===id)
+                if(!row)return Promise.reject({response:{status:404}})
+                return Promise.resolve({data:{...row,text:'BODY '+row.subject,message_id:'<fixture@example.test>',reply_target:buyer,attachments:[],linked_orders:[]}})
+            }
+            return Promise.resolve({data:{state:'idle',completed:0}})
+        })
+        return {calls,deny:()=>{denied=true}}
+    }
+    const customerTab=(w:ReturnType<typeof view>)=>w.findAll('button').find(x=>x.text()==='客户沟通（按邮箱）')!
+    it('opens customer history directly from any incoming without search, two orders and actual sent receipt, exact selected reply',async()=>{
+        const f=fixture();const w=current=view(true,false,sample,false,false,true,true,false,true,true);await flushPromises()
+        await rowButton(w,'Order one original').trigger('click');await flushPromises()
+        await customerTab(w).trigger('click');await flushPromises()
+        expect(f.calls).toEqual([{kind:'archive',page:0},{kind:'archive',page:0,address:buyer}])
+        const timeline=w.get('[aria-label="客户往来邮件"]')
+        expect(timeline.findAll('.conversation-card')).toHaveLength(4)
+        expect(timeline.text()).toContain('WEB-ONE');expect(timeline.text()).toContain('WEB-TWO')
+        expect(timeline.text()).toContain('Confirmed outgoing body')
+        expect(timeline.text()).not.toContain('Other customer')
+        expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/read-state'))).toHaveLength(1)
+        // Default reply in customer mode keeps the original selected mail,
+        // not the newer mail from another order.
+        await w.findAll('.exmail-reader-bar button').find(x=>x.text()==='回复')!.trigger('click');await flushPromises()
+        expect(w.findAll('.modal input').some(x=>(x.element as HTMLInputElement).value==='Re: Order one original')).toBe(true)
+        expect(transport.post.mock.calls.some(([url])=>String(url).endsWith('/outbox'))).toBe(false)
+    })
+    it('filters only explicit linked order, and switches back to original RFC reading',async()=>{
+        const f=fixture();const w=current=view(true,false,sample,false,false,true,true,false,true,true);await flushPromises()
+        await rowButton(w,'Order one original').trigger('click');await flushPromises()
+        await customerTab(w).trigger('click');await flushPromises()
+        await w.get('select[aria-label="客户沟通订单筛选"]').setValue('11');await flushPromises()
+        expect(f.calls.at(-1)).toEqual({kind:'archive',page:0,address:buyer,order_id:11})
+        expect(w.get('[aria-label="客户往来邮件"]').findAll('.conversation-card')).toHaveLength(2)
+        expect(w.get('[aria-label="客户往来邮件"]').text()).not.toContain('Order two newer')
+        await w.findAll('button').find(x=>x.text()==='邮件会话（回复链）')!.trigger('click');await flushPromises()
+        expect(w.find('[aria-label="客户往来邮件"]').exists()).toBe(false)
+        expect(w.text()).toContain('BODY Order one original')
+    })
+    it('accepted sent anchor requires explicit choice for multiple To recipients',async()=>{
+        const f=fixture();const w=current=view(true,false,sample,false,false,true,true,false,true,true);await flushPromises()
+        await w.findAll('button.exmail-tab').find(x=>x.text()==='已发送')!.trigger('click');await flushPromises()
+        await rowButton(w,'Actual accepted sent').trigger('click');await flushPromises()
+        await customerTab(w).trigger('click');await flushPromises()
+        expect(f.calls).toEqual([{kind:'receipt',page:0}])
+        expect(w.find('[aria-label="客户往来邮件"]').exists()).toBe(false)
+        await w.get('[aria-label="选择明确客户邮箱"]').findAll('button').find(x=>x.text()===second)!.trigger('click');await flushPromises()
+        expect(f.calls.at(-1)).toEqual({kind:'receipt',page:0,address:second})
+        expect(w.get('[aria-label="客户往来邮件"]').text()).toContain('Other customer')
+        expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/read-state'))).toHaveLength(0)
+    })
+    it('denied customer scope removes active data without a real read-state mutation of any other mail',async()=>{
+        const f=fixture();const w=current=view(true,false,sample,false,false,true,true,false,true,true);await flushPromises()
+        await rowButton(w,'Order one original').trigger('click');await flushPromises()
+        f.deny();await customerTab(w).trigger('click');await flushPromises()
+        expect(w.find('[aria-label="客户往来邮件"]').exists()).toBe(false)
+        expect(w.text()).not.toContain('BODY Order one original')
+        expect(w.findAll('.exmail-message-row')).toHaveLength(0)
+    })
+    it('search context keeps other customer identities separately expandable alongside exact customer history',async()=>{
+        fixture();const w=current=view(true,false,sample,false,false,true,true,false,true,true);await flushPromises()
+        await w.get('input[aria-label="搜索邮件"]').setValue('41946')
+        await w.findAll('button').find(x=>x.text()==='搜索')!.trigger('click');await flushPromises()
+        await rowButton(w,'Order one original').trigger('click');await flushPromises()
+        await customerTab(w).trigger('click');await flushPromises()
+        expect(w.get('[aria-label="客户往来邮件"]').text()).not.toContain('Other customer')
+        const related=w.get('[aria-label="相关邮件卡片"]')
+        expect(related.findAll('.conversation-card')).toHaveLength(1)
+        expect(related.text()).toContain('Other customer')
+        await related.get('.conversation-toggle').trigger('click');await flushPromises()
+        expect(related.text()).toContain('BODY Other customer')
+        expect(transport.post.mock.calls.filter(([url])=>String(url).endsWith('/read-state'))).toHaveLength(1)
+        await w.get('select[aria-label="客户沟通订单筛选"]').setValue('11');await flushPromises()
+        expect(w.get('[aria-label="相关邮件卡片"]').findAll('.conversation-card')).toHaveLength(1)
+        expect(w.get('[aria-label="相关邮件卡片"]').text()).not.toContain('Order two newer')
     })
 })

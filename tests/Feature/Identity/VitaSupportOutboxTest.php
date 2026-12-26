@@ -611,4 +611,64 @@ class VitaSupportOutboxTest extends TestCase
         $this->assertDatabaseCount('mail_business_links',5);
         $this->assertDatabaseCount('mail_center_read_marks',0);
     }
+
+    public function test_customer_context_matches_actual_to_receipts_and_keeps_orders_separate():void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        config(['byl_mail_center.conversation_enabled'=>true,'byl_mail_center.customer_communication_enabled'=>true]);
+        $this->vita->forceFill(['permission_mode'=>'custom'])->save();
+        $this->vita->customPermissions()->attach(\App\Modules\Identity\Infrastructure\Models\Permission::query()->firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
+        $db=\Illuminate\Support\Facades\DB::class;
+        $a=str_repeat('1',32);$b=str_repeat('2',32);$sent=str_repeat('3',32);
+        $job=str_repeat('a',32);$copy=str_repeat('b',32);$wrong=str_repeat('c',32);$pending=str_repeat('d',32);$compose=str_repeat('e',32);
+        $time=1797591900;
+        $orders=[];
+        foreach([1,2] as $i)$orders[]=$db::table('orders')->insertGetId(['internal_order_number'=>'FIXTURE-CUST-'.$i,'external_order_number'=>'WEB-CUST-'.$i,'source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-15','order_status'=>'completed']);
+        foreach([[$a,$orders[0]],[$b,$orders[1]]] as [$m,$order])$db::table('mail_business_links')->insert(['mailbox'=>self::BOX,'message'=>$m,'object_type'=>'order','object_id'=>$order,'actor_id'=>$this->vita->id,'linked_at'=>now()]);
+        $db::table('mail_center_action_receipts')->insert(['mailbox'=>self::BOX,'actor_id'=>$this->vita->id,'job_id'=>$job,'source_message_id'=>$a,'kind'=>'reply','state'=>'accepted','accepted_at'=>$time,'created_at'=>now()]);
+        $mk=fn($id,$to,$state='accepted')=>['id'=>$id,'state'=>$state,'to'=>$to,'subject'=>'Synthetic job','accepted_at'=>$state==='accepted'?$time:null,'created_at'=>$time];
+        $jobs=[$mk($job,['Buyer@example.test']),$mk($copy,['Buyer@EXAMPLE.TEST']),$mk($wrong,['Other@example.test']),
+            $mk($pending,['Buyer@example.test'],'queued'),$mk($compose,['Buyer@example.test','Second@example.test'])];
+        $last=[];$senderDown=false;
+        Http::fake(function(Request $x)use($a,$b,$sent,$jobs,$copy,$job,$compose,$time,&$last,&$senderDown){
+            if(str_starts_with($x->url(),self::URL)){
+                if($senderDown)return Http::response([],503);
+                if(str_ends_with($x->url(),'/outbox'))return Http::response($this->attestation(['jobs'=>$jobs]));
+                $id=basename($x->url());$row=collect($jobs)->firstWhere('id',$id);
+                return $row?Http::response($row):Http::response([],404);
+            }
+            if(!str_ends_with($x->url(),'/folders/all_mail/search'))return Http::response([],503);
+            $last=$x['customer_context'];
+            if(!isset($last['address']))return Http::response(['customer_choices'=>$last['kind']==='receipt'?['Buyer@example.test','Second@example.test']:['Buyer@example.test'],
+                'customer_address'=>null,'items'=>[],'total'=>0,'next'=>null,'all_member_ids'=>[],'member_ids'=>[],'archived_receipt_jobs'=>[],'archived_receipt_links'=>[],'customer_complete'=>true]);
+            $all=[$a,$b,$sent];$members=isset($last['filter_ids'])?array_values(array_intersect($all,$last['filter_ids'])):$all;
+            $archived=in_array($sent,$members,true)&&in_array($copy,$last['receipt_jobs']??[],true);
+            return Http::response(['customer_choices'=>['Buyer@example.test'],'customer_address'=>$last['address'],
+                'items'=>array_map(fn($id)=>['id'=>$id,'folder'=>$id===$sent?'sent':'inbox','subject'=>'Fixture'],$members),
+                'total'=>count($members),'next'=>null,'all_member_ids'=>$all,'member_ids'=>$members,
+                'archived_receipt_jobs'=>$archived?[$copy]:[],'archived_receipt_links'=>$archived?[['job'=>$copy,'message'=>$sent]]:[],
+                'customer_complete'=>true]);
+        });
+        $base='/account/mailboxes/'.self::BOX.'/workspace/messages/';
+        $url=$base.$a.'/customer-communication';
+        $this->actingAs($this->vita->fresh())->postJson($url,['kind'=>'archive','page'=>0])
+            ->assertOk()->assertJsonPath('choices',['Buyer@example.test'])->assertJsonCount(0,'items');
+        $this->postJson($url,['kind'=>'archive','address'=>'Buyer@EXAMPLE.TEST','page'=>0])
+            ->assertOk()->assertJsonPath('address','Buyer@example.test')->assertJsonCount(3,'items')
+            ->assertJsonPath('items.2.accepted_at',$time)->assertJsonCount(2,'outgoing')
+            ->assertJsonPath('outgoing.0.job_id',$job)->assertJsonPath('outgoing.1.job_id',$compose)
+            ->assertJsonCount(2,'order_options')->assertJsonPath('items.0.orders.0.number','WEB-CUST-1');
+        self::assertEqualsCanonicalizing([$job,$copy,$compose],$last['receipt_jobs']);
+        $this->postJson($url,['kind'=>'archive','address'=>'Buyer@example.test','order_id'=>$orders[0],'page'=>0])
+            ->assertOk()->assertJsonPath('member_ids',[$a])->assertJsonCount(1,'items')->assertJsonCount(1,'outgoing')->assertJsonPath('outgoing.0.job_id',$job);
+        self::assertSame([$a],$last['filter_ids']);
+        $this->postJson($base.$compose.'/customer-communication',['kind'=>'receipt','page'=>0])->assertOk()
+            ->assertJsonPath('choices',['Buyer@example.test','Second@example.test']);
+        $this->assertDatabaseCount('mail_center_read_marks',0);
+        Http::assertNotSent(fn(Request $x)=>str_starts_with($x->url(),self::URL)&&$x->method()==='POST');
+        $senderDown=true;
+        $this->postJson($url,['kind'=>'archive','address'=>'Buyer@example.test','page'=>0])
+            ->assertOk()->assertJsonPath('complete',false)->assertJsonPath('reason','sender_unavailable')->assertJsonCount(0,'outgoing');
+        $this->actingAs($this->other)->postJson($url,['kind'=>'archive','page'=>0])->assertStatus(409);
+    }
 }
