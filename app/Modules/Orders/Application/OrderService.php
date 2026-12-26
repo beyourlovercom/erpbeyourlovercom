@@ -269,13 +269,13 @@ final class OrderService
      * Explicit one-order website refresh. Unlike import, never creates a new order,
      * changes warehouse assignment or status, or overwrites settlement receipts.
      */
-    public function refreshExistingInbound(Order $requested, NormalizedInboundOrder $data, Authenticatable $actor): array
+    public function refreshExistingInbound(Order $requested, NormalizedInboundOrder $data, Authenticatable $actor, array $addressFields): array
     {
         if (DB::connection()->getDriverName() === 'mysql') {
             DB::statement("SET time_zone = '+00:00'");
         }
 
-        return DB::transaction(function () use ($requested, $data, $actor): array {
+        return DB::transaction(function () use ($requested, $data, $actor, $addressFields): array {
             // Keep the same external-reference then order lock order as normal inbound sync.
             $reference = $requested->externalReferences()->where('provider', 'woocommerce')
                 ->where('connection_key', $data->connectionKey)->where('reference', $data->reference)
@@ -318,15 +318,15 @@ final class OrderService
                 && ! DB::table('audit_records')->where('entity_type', Order::class)
                     ->where('entity_id', (string) $order->id)->where('action', 'order.dispatch_export_result')
                     ->where('after->outcome', 'generated')->exists();
-            $addressChanges = array_filter(array_intersect_key($data->address, array_flip(self::ADDRESS_FIELDS)),
+            $addressChanges = array_filter(array_intersect_key($data->address, array_flip(array_intersect(self::ADDRESS_FIELDS, $addressFields))),
                 fn ($value, $field) => trim((string) $value) !== trim((string) $address?->{$field}), ARRAY_FILTER_USE_BOTH);
             if ($addressChanges !== []) {
                 if (! $pending) {
                     $conflicts['address'] = '物流已提交、已导出、已拆单或状态不可变更，保留现有履约地址。';
                 } elseif (collect(array_keys($addressChanges))->contains(fn ($field) => isset($protected['address.'.$field]))
                     || (filled($address?->recipient_customs_id) && isset($addressChanges['recipient_customs_id']))) {
-                    $conflicts['address'] = 'ERP 存在人工确认的收件资料，请核对后手工调整。';
-                } elseif (collect(['recipient_name', 'country', 'address_line_1', 'city', 'phone'])->contains(fn ($field) => blank($data->address[$field] ?? null))
+                    $conflicts['address'] = 'ERP 存在人工确认的收件资料。请核对官网后，在订单详情点击编辑 → 收件与地址 → 保存；此次未覆盖人工资料。';
+                } elseif (collect(['recipient_name', 'country', 'address_line_1', 'city', 'phone'])->contains(fn ($field) => ! in_array($field, $addressFields, true) || blank($data->address[$field] ?? null))
                     || ($data->address['recipient_name'] ?? '') === 'WooCommerce customer') {
                     $conflicts['address'] = '官网收件地址不完整，保留原地址。';
                 } else {

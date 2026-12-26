@@ -90,13 +90,24 @@ final class WooCommerceInboundService
         if ((string) ($payload['id'] ?? '') !== $reference || $this->isDevSandboxOrder($payload)) {
             throw new DomainException('WOO_REFRESH_SOURCE_MISMATCH');
         }
+        // Woo date_modified_gmt is a UTC timestamp, often without suffix.
+        // Do not let missing/relative/invalid values become creation time or now.
+        $modified = $payload['date_modified_gmt'] ?? null;
+        if (! is_string($modified)
+            || preg_match('/^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:Z|\+00:00)?$/D', $modified, $match) !== 1
+            || ! ($version = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s', $match[1], new \DateTimeZone('UTC')))
+            || $version->format('Y-m-d\TH:i:s') !== $match[1]) {
+            throw new DomainException('WOO_REFRESH_INVALID_SOURCE_DATA');
+        }
+        // Supply the validated absolute time to the existing normalizer.
+        $payload['date_modified_gmt'] = $version->format(DATE_ATOM);
         try {
             $normalized = $this->normalizer->normalize($payload, $descriptor['connection_key']);
         } catch (Throwable $e) {
             throw new DomainException('WOO_REFRESH_INVALID_SOURCE_DATA', 0, $e);
         }
 
-        return $this->orders->refreshExistingInbound($order, $normalized, $actor);
+        return $this->orders->refreshExistingInbound($order, $normalized, $actor, $this->normalizer->refreshAddressFieldNames($payload));
     }
 
     public function importIncremental(?Authenticatable $actor): array
