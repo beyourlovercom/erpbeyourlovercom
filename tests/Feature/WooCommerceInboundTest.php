@@ -8,6 +8,7 @@ use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\FulfillmentPlanPreviewService;
 use App\Modules\Orders\Application\Inbound\WooCommerceOrderNormalizer;
+use App\Modules\Orders\Application\OrderManualFieldProtection;
 use App\Modules\Orders\Application\OrderService;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderExternalReference;
@@ -536,11 +537,11 @@ final class WooCommerceInboundTest extends TestCase
         // Existing manual override and shipment must each keep the legacy row untouched.
         $address->newQuery()->whereKey($address->id)->update(['province_state' => 'B']);
         $order = Order::findOrFail($address->order_id);
-        app(\App\Modules\Orders\Application\OrderManualFieldProtection::class)->protect($order, ['address.province_state'], $user);
+        app(OrderManualFieldProtection::class)->protect($order, ['address.province_state'], $user);
         $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $order->id, '--apply' => true, '--expect-plan' => $plan])->assertExitCode(1);
         self::assertSame('B', $address->fresh()->getRawOriginal('province_state'));
-        \Illuminate\Support\Facades\DB::table('order_manual_field_overrides')->where('order_id', $order->id)->delete();
-        $order->shipment()->create(['shipment_status' => 'pending', 'warehouse_id' => \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->firstOrFail()->id]);
+        DB::table('order_manual_field_overrides')->where('order_id', $order->id)->delete();
+        $order->shipment()->create(['shipment_status' => 'pending', 'warehouse_id' => Warehouse::query()->firstOrFail()->id]);
         $this->artisan('orders:preview-province-normalization', ['--order-id' => (string) $order->id, '--apply' => true, '--expect-plan' => $plan])->assertExitCode(1);
         self::assertSame('B', $address->fresh()->getRawOriginal('province_state'));
     }
@@ -715,6 +716,157 @@ final class WooCommerceInboundTest extends TestCase
         $payload = $this->wooOrder(882, '882', 'processing', '10.00', 0, 'M1 && A1');
         $this->expectExceptionMessage('WOO_INVALID_COMPOSITE_SKU');
         app(WooCommerceOrderNormalizer::class)->normalize($payload, 'shop-a');
+    }
+
+    private function refreshFixture(int $id = 9901): array
+    {
+        $payload = $this->wooOrder($id, 'WC-'.$id, 'processing', '20.00', 0, 'SYNTHETIC-SKU');
+        $payload['total'] = '20.00';
+        $payload['refunds'] = [];
+        $order = app(OrderService::class)->upsertInbound(app(WooCommerceOrderNormalizer::class)->normalize($payload, 'shop-a'), null)['order'];
+        $next = $payload;
+        $next['date_modified_gmt'] = '2026-08-28T01:05:03';
+        $next['shipping']['address_1'] = '2 Example Street';
+        $next['line_items'][0]['quantity'] = 2;
+        $next['refunds'] = [['id' => 100, 'total' => '-5.00', 'total_tax' => '0.00']];
+
+        return [$order, $next];
+    }
+
+    public function test_manual_website_refresh_updates_exact_existing_order_and_receipt_without_duplicate_or_outbound(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        $before = $order->items()->firstOrFail()->id;
+        $user = $this->userWith(['orders.view', 'sync.operate']);
+        Http::preventStrayRequests();
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/9901' => Http::response($next)]);
+        $this->actingAs($user)->postJson('/customers/orders/'.$order->id.'/refresh-website', ['woo_order_id' => 888])
+            ->assertOk()->assertJsonPath('updated', ['address', 'items', 'refund'])
+            ->assertJsonPath('source_refund_amount', '5.00');
+        $this->assertSame(1, Order::count());
+        $this->assertSame($before, $order->items()->firstOrFail()->id);
+        $this->assertSame(2, $order->items()->firstOrFail()->quantity);
+        $this->assertSame('2 Example Street', $order->fresh()->address->address_line_1);
+        $this->assertSame('5.00', $order->fresh()->financials->refund_amount);
+        $this->assertSame('15.00', (string) $order->fresh()->order_total);
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $r) => $r->method() === 'GET' && str_ends_with($r->url(), '/9901'));
+        $this->assertDatabaseHas('audit_records', ['action' => 'order.website_refresh', 'entity_id' => (string) $order->id]);
+    }
+
+    public function test_pending_assigned_order_refreshes_address_but_preserves_items_warehouse_and_receipt(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        $warehouse = Warehouse::query()->where('code', 'US-LA')->firstOrFail();
+        $shipment = $order->shipment()->create(['warehouse_id' => $warehouse->id, 'shipment_status' => 'pending', 'carrier' => 'USPS', 'service' => 'Priority']);
+        $reservationId = DB::table('inventory_reservations')->insertGetId([
+            'reservation_key' => 'website-refresh-test-reservation', 'payload_hash' => str_repeat('a', 64),
+            'order_id' => $order->id, 'warehouse_id' => $warehouse->id, 'status' => 'reserved', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $reservationBefore = DB::table('inventory_reservations')->find($reservationId);
+        $financial = $order->financials;
+        $financial->forceFill(['payment_transaction_id' => 'ORIGINAL-RECEIPT', 'revenue_provenance' => 'confirmed_manual'])->save();
+        Http::preventStrayRequests();
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/9901' => Http::response($next)]);
+        $this->actingAs($this->userWith(['orders.view', 'sync.operate']))
+            ->postJson('/customers/orders/'.$order->id.'/refresh-website')
+            ->assertOk()->assertJsonPath('updated', ['address'])->assertJsonStructure(['conflicts' => ['items', 'refund'], 'warnings' => [0]]);
+        $this->assertSame('2 Example Street', $order->fresh()->address->address_line_1);
+        $this->assertSame(1, $order->items()->firstOrFail()->quantity);
+        $this->assertSame($warehouse->id, $shipment->fresh()->warehouse_id);
+        $this->assertSame('Priority', $shipment->fresh()->service);
+        $this->assertEquals($reservationBefore, DB::table('inventory_reservations')->find($reservationId));
+        $this->assertSame('ORIGINAL-RECEIPT', $financial->fresh()->payment_transaction_id);
+        $this->assertSame('0.00', $financial->fresh()->refund_amount);
+    }
+
+    public function test_shipped_order_address_and_sku_unchanged_but_provider_refund_may_refresh(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        $warehouse = Warehouse::query()->where('code', 'US-LA')->firstOrFail();
+        $order->shipment()->create(['warehouse_id' => $warehouse->id, 'shipment_status' => 'shipped', 'carrier' => 'USPS', 'tracking_number' => 'SYNTHETIC-TRACK', 'shipped_at' => now()]);
+        $order->forceFill(['order_status' => 'shipped'])->save();
+        Http::preventStrayRequests();
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/9901' => Http::response($next)]);
+        $this->actingAs($this->userWith(['orders.view', 'sync.operate']))
+            ->postJson('/customers/orders/'.$order->id.'/refresh-website')
+            ->assertOk()->assertJsonPath('updated', ['refund'])->assertJsonStructure(['conflicts' => ['address', 'items']]);
+        $this->assertSame('1 Test Str', $order->fresh()->address->address_line_1);
+        $this->assertSame(1, $order->items()->firstOrFail()->quantity);
+        $this->assertSame('SYNTHETIC-TRACK', $order->fresh()->shipment->tracking_number);
+        $this->assertSame('5.00', $order->fresh()->financials->refund_amount);
+    }
+
+    public function test_refresh_unauthorized_wrong_connection_child_and_historical_identity_never_contact_website(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        Http::preventStrayRequests();
+        Http::fake();
+        $this->actingAs($this->userWith(['orders.view']))->postJson('/customers/orders/'.$order->id.'/refresh-website')->assertForbidden();
+        $operator = $this->userWith(['orders.view', 'sync.operate']);
+        $order->externalReferences()->update(['connection_key' => 'other-shop']);
+        $this->actingAs($operator)->postJson('/customers/orders/'.$order->id.'/refresh-website')->assertConflict();
+        $order->externalReferences()->update(['connection_key' => 'shop-a']);
+        $order->forceFill(['order_kind' => 'fulfillment_derived'])->save();
+        $this->actingAs($operator)->postJson('/customers/orders/'.$order->id.'/refresh-website')->assertConflict();
+        $order->forceFill(['order_kind' => 'customer', 'archived_at' => now()])->save();
+        $this->actingAs($operator)->postJson('/customers/orders/'.$order->id.'/refresh-website')->assertConflict();
+        Http::assertNothingSent();
+    }
+
+    public function test_refresh_wrong_provider_id_stale_or_connection_failure_preserves_order(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        $wrong = [...$next, 'id' => 9902];
+        $stale = [...$next, 'date_modified_gmt' => '2026-08-26T01:05:03'];
+        Http::preventStrayRequests();
+        Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders/9901')->push($wrong)->push($stale)->pushStatus(503)->pushStatus(503)->pushStatus(503);
+        $this->actingAs($this->userWith(['orders.view', 'sync.operate']));
+        $url = '/customers/orders/'.$order->id.'/refresh-website';
+        $this->postJson($url)->assertConflict();
+        $this->postJson($url)->assertConflict();
+        $this->postJson($url)->assertServiceUnavailable();
+        $this->assertSame('1 Test Str', $order->fresh()->address->address_line_1);
+        $this->assertSame(1, Order::count());
+        $this->assertDatabaseMissing('audit_records', ['action' => 'order.website_refresh']);
+    }
+
+    public function test_manual_refresh_does_not_regress_its_own_source_version_or_advance_global_import_cursor(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        $referenceDate = $order->externalReferences()->firstOrFail()->provider_modified_at;
+        $stale = [...$next, 'date_modified_gmt' => '2026-08-27T10:00:00'];
+        $stale['shipping']['address_1'] = 'STALE';
+        Http::preventStrayRequests();
+        Http::fakeSequence('https://shop.test/wp-json/wc/v3/orders/9901')->push($next)->push($stale);
+        $url = '/customers/orders/'.$order->id.'/refresh-website';
+        $this->actingAs($this->userWith(['orders.view', 'sync.operate']))->postJson($url)->assertOk();
+        $this->postJson($url)->assertConflict();
+        $this->assertSame('2 Example Street', $order->fresh()->address->address_line_1);
+        $this->assertTrue($referenceDate->eq($order->externalReferences()->firstOrFail()->provider_modified_at));
+    }
+
+    public function test_website_refresh_preserves_pending_exported_order_and_authorizes_operations_preset(): void
+    {
+        [$order,$next] = $this->refreshFixture();
+        $warehouse = Warehouse::query()->where('code', 'US-LA')->firstOrFail();
+        $order->shipment()->create(['warehouse_id' => $warehouse->id, 'shipment_status' => 'pending', 'carrier' => 'USPS']);
+        DB::table('audit_records')->insert([
+            'action' => 'order.dispatch_export_result', 'entity_type' => Order::class, 'entity_id' => (string) $order->id,
+            'after' => json_encode(['outcome' => 'generated', 'route' => 'logistics.oversea.export']), 'created_at' => now(),
+        ]);
+        $role = Role::create(['key' => RolePreset::Operations->roleKey(), 'label' => 'Operations']);
+        foreach (['sync.view', 'orders.view'] as $key) {
+            $role->permissions()->firstOrCreate(['key' => $key], ['label' => $key]);
+        }
+        $operator = User::factory()->create(['permission_mode' => 'role', 'is_active' => true]);
+        $operator->roles()->attach($role);
+        Http::preventStrayRequests();
+        Http::fake(['https://shop.test/wp-json/wc/v3/orders/9901' => Http::response($next)]);
+        $this->actingAs($operator)->postJson('/customers/orders/'.$order->id.'/refresh-website')
+            ->assertOk()->assertJsonPath('updated', ['refund'])->assertJsonStructure(['conflicts' => ['address', 'items']]);
+        $this->assertSame('1 Test Str', $order->fresh()->address->address_line_1);
+        $this->assertSame(1, $order->items()->firstOrFail()->quantity);
     }
 
     private function userWith(array $permissions): User

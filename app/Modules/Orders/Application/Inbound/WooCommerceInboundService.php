@@ -3,7 +3,11 @@
 namespace App\Modules\Orders\Application\Inbound;
 
 use App\Modules\Orders\Application\Contracts\WooCommerceOrderGateway;
+use App\Modules\Orders\Application\OrderKind;
 use App\Modules\Orders\Application\OrderService;
+use App\Modules\Orders\Application\OrderSourceType;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Orders\Infrastructure\Models\OrderExternalReference;
 use App\Modules\Sync\Application\Contracts\SyncRunTracker;
 use Carbon\CarbonImmutable;
 use DomainException;
@@ -47,6 +51,52 @@ final class WooCommerceInboundService
         $payload = $this->gateway->fetchOrder($providerOrderId);
 
         return $this->importPayloads([$payload], $actor);
+    }
+
+    /** Exact stored identifier, never an ERP/display number or a client-supplied Woo ID. */
+    public function existingReference(Order $order): ?string
+    {
+        if ($order->source_type !== OrderSourceType::WooCommerce || $order->order_kind !== OrderKind::Customer
+            || $order->fulfillment_parent_id !== null || $order->trashed() || $order->isOperationallyArchived()
+            || $order->archived_at !== null) {
+            return null;
+        }
+        $connection = (string) $this->gateway->descriptor()['connection_key'];
+        $refs = $order->externalReferences()->where('provider', 'woocommerce')->get(['connection_key', 'reference']);
+        if ($connection === '' || $refs->count() !== 1 || $refs->first()->connection_key !== $connection) {
+            return null;
+        }
+        $reference = (string) $refs->first()->reference;
+
+        return preg_match('/^[1-9][0-9]*$/D', $reference) && filter_var($reference, FILTER_VALIDATE_INT)
+            ? $reference : null;
+    }
+
+    public function refreshExisting(Order $order, Authenticatable $actor): array
+    {
+        $reference = $this->existingReference($order);
+        if ($reference === null) {
+            throw new DomainException('WOO_REFRESH_SOURCE_MISMATCH');
+        }
+        $descriptor = $this->gateway->descriptor();
+        if (! $descriptor['configured']) {
+            throw new \RuntimeException('WOO_REFRESH_UNAVAILABLE');
+        }
+        try {
+            $payload = $this->gateway->fetchOrder((int) $reference);
+        } catch (Throwable $e) {
+            throw new \RuntimeException('WOO_REFRESH_UNAVAILABLE', 0, $e);
+        }
+        if ((string) ($payload['id'] ?? '') !== $reference || $this->isDevSandboxOrder($payload)) {
+            throw new DomainException('WOO_REFRESH_SOURCE_MISMATCH');
+        }
+        try {
+            $normalized = $this->normalizer->normalize($payload, $descriptor['connection_key']);
+        } catch (Throwable $e) {
+            throw new DomainException('WOO_REFRESH_INVALID_SOURCE_DATA', 0, $e);
+        }
+
+        return $this->orders->refreshExistingInbound($order, $normalized, $actor);
     }
 
     public function importIncremental(?Authenticatable $actor): array
@@ -393,7 +443,7 @@ final class WooCommerceInboundService
             return false;
         }
 
-        return ! \App\Modules\Orders\Infrastructure\Models\OrderExternalReference::query()
+        return ! OrderExternalReference::query()
             ->where('provider', 'woocommerce')
             ->where('connection_key', $connectionKey)
             ->where('reference', (string) $id)

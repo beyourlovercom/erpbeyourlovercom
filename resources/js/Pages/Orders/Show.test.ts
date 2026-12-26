@@ -165,6 +165,53 @@ const openShipmentReview = async (wrapper: ReturnType<typeof mountShipmentReview
 }
 
 describe('Orders/Show V2', () => {
+  it('refreshes the exact ERP website order from the address card and displays category conflicts', async () => {
+    const post=vi.spyOn(axios,'post').mockResolvedValueOnce({data:{
+      updated:['address'],conflicts:{items:'商品已分仓，保留原商品。'},warnings:['请核对原仓库及运费'],
+      source_refund_amount:'5.00',source_currency:'EUR',
+    }})
+    const wrapper=mount(Show,{props:{order:baseOrder,audit,canRefreshWebsite:true}})
+    try {
+      const card=wrapper.get('#order-section-address .ord-section-header')
+      expect(card.get('[data-testid="refresh-website"]').text()).toBe('更新网站信息')
+      expect(card.get('[data-testid="copy-recipient-address"]').text()).toBe('一键复制')
+      await card.get('[data-testid="refresh-website"]').trigger('click')
+      await flushPromises()
+      expect(post).toHaveBeenCalledWith('/customers/orders/1/refresh-website',{},expect.anything())
+      expect(wrapper.get('[data-testid="website-refresh-result"]').text()).toContain('已更新：收件地址')
+      expect(wrapper.get('[data-testid="website-refresh-result"]').text()).toContain('商品已分仓')
+      expect(wrapper.get('[data-testid="website-refresh-result"]').text()).toContain('EUR 5.00')
+      expect(router.reload).toHaveBeenCalled()
+    } finally { post.mockRestore() }
+  })
+  it('copies persisted address to clipboard without website access and hides refresh for unauthorized order',async()=>{
+    const previous=Object.getOwnPropertyDescriptor(navigator,'clipboard')
+    const write=vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:write}})
+    const post=vi.spyOn(axios,'post')
+    try{
+      const wrapper=mount(Show,{props:{order:baseOrder,audit,canRefreshWebsite:false}})
+      expect(wrapper.find('[data-testid="refresh-website"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="copy-recipient-address"]').trigger('click')
+      expect(write).toHaveBeenCalledWith('Test Recipient\n+1 555 0100\n100 Main St\nLos Angeles, CA\nUS 90001')
+      expect(post).not.toHaveBeenCalled()
+    }finally{
+      post.mockRestore()
+      if(previous)Object.defineProperty(navigator,'clipboard',previous)
+      else Reflect.deleteProperty(navigator,'clipboard')
+    }
+  })
+  it('shows controlled website refresh error rather than claiming success',async()=>{
+    const post=vi.spyOn(axios,'post').mockRejectedValueOnce({response:{data:{message:'官网暂不可用'}}})
+    try{
+      const wrapper=mount(Show,{props:{order:baseOrder,audit,canRefreshWebsite:true}})
+      await wrapper.get('[data-testid="refresh-website"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="website-refresh-error"]').text()).toBe('官网暂不可用')
+      expect(wrapper.find('[data-testid="website-refresh-result"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="refresh-website"]').attributes('disabled')).toBeUndefined()
+    }finally{post.mockRestore()}
+  })
   it('records collaboration shipment notification independently from fulfillment', async () => {
     const patch=vi.spyOn(axios,'patch').mockResolvedValue({data:{message:'已标记 1 笔订单为已通知。'}})
     const order={...baseOrder, shipment_notification_status:'未通知',shipment:{...baseOrder.shipment,tracking_number:'TRACK-1'}}
