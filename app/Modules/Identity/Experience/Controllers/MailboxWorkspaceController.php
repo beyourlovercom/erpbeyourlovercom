@@ -129,6 +129,7 @@ final class MailboxWorkspaceController
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','support_sync','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
             'signatureEnabled' => true,
+            'conversationEnabled' => config('byl_mail_center.conversation_enabled') === true,
             'readOnlySupport' => $mailbox === SupportTriageAccess::mailbox() && !SupportTriageAccess::allows($request->user()),
             'statusIconsEnabled' => app(MailCenterStatus::class)->enabled($request->user(),$mailbox),
             'initialFolder' => $request->query('view') === 'unread' ? 'unread' : 'inbox',
@@ -339,6 +340,104 @@ final class MailboxWorkspaceController
         }
         return $this->respond($this->gateway->call($actor,$request->isMethod('POST') ? 'POST' : 'GET',
             '/v1/mailboxes/'.$mailbox.'/sync/'.$folder));
+    }
+
+    /** Read-only, exact RFC-header conversation. Existing mail and sending ACLs remain separate. */
+    public function conversation(Request $request,string $mailbox,string $message):JsonResponse
+    {
+        $actor=$this->actor($request);
+        abort_unless(config('byl_mail_center.conversation_enabled')===true,409);
+        $query=$request->validate(['page'=>['required','integer','min:0','max:50']]);
+        $receiptRows=collect();
+        if(app(MailCenterStatus::class)->enabled($actor,$mailbox)){
+            $receiptRows=\Illuminate\Support\Facades\DB::table('mail_center_action_receipts')
+                ->where(['mailbox'=>$mailbox,'actor_id'=>$actor->id,'kind'=>'reply','state'=>'accepted'])
+                ->whereNotNull('accepted_at')->orderByDesc('accepted_at')->orderByDesc('job_id')->limit(201)
+                ->get(['job_id','source_message_id','accepted_at']);
+        }
+        $receiptIncomplete=$receiptRows->count()>200;
+        $receiptRows=$receiptRows->take(200)->filter(fn($row)=>is_string($row->job_id)&&preg_match('/^[a-f0-9]{32}$/D',$row->job_id)
+            &&is_string($row->source_message_id)&&preg_match('/^[a-f0-9]{32}$/D',$row->source_message_id)
+            &&(int)$row->accepted_at>0&&(int)$row->accepted_at<=4102444800)->values();
+        $replyJobs=$receiptRows->map(fn($row)=>['job'=>$row->job_id,'source'=>$row->source_message_id])->all();
+        $result=$this->call($request,$mailbox,'POST','folders/all_mail/search',[
+            'query'=>'','page'=>(int)$query['page'],'limit'=>20,'sort'=>'desc',
+            'conversation_anchor'=>$message,'reply_jobs'=>$replyJobs,
+        ]);
+        if($result['status']!==200)return $this->respond($result);
+        $d=$result['data']??[];
+        // An old sidecar or malformed response cannot be mistaken for a thread.
+        if(!is_bool($d['conversation_complete']??null)||!is_array($d['items']??null)||!array_is_list($d['items'])
+            ||!is_array($d['member_ids']??null)||!array_is_list($d['member_ids'])||!is_int($d['total']??null)
+            ||$d['total']<1||$d['total']>1000||count($d['member_ids'])!==$d['total']
+            ||!in_array($message,$d['member_ids'],true)
+            ||!is_array($d['archived_receipt_jobs']??null)||!array_is_list($d['archived_receipt_jobs']))
+            return $this->respond(['status'=>503,'data'=>[]]);
+        $memberSet=[];
+        foreach($d['member_ids'] as $id){if(!is_string($id)||!preg_match('/^[a-f0-9]{32}$/D',$id)||isset($memberSet[$id]))return $this->respond(['status'=>503,'data'=>[]]);$memberSet[$id]=true;}
+        $page=(int)$query['page'];
+        $next=($page+1)*20<$d['total']?$page+1:null;
+        if(count($d['items'])!==max(0,min(20,$d['total']-$page*20))||!array_key_exists('next',$d)||$d['next']!==$next)
+            return $this->respond(['status'=>503,'data'=>[]]);
+        $seen=[];
+        foreach($d['items'] as $row){
+            if(!is_array($row)||!is_string($row['id']??null)||!isset($memberSet[$row['id']])||isset($seen[$row['id']])
+                ||!in_array($row['folder']??null,['inbox','sent'],true))return $this->respond(['status'=>503,'data'=>[]]);
+            $seen[$row['id']]=true;
+        }
+        $accepted=$receiptRows->keyBy('job_id');
+        $duplicates=[];
+        foreach($d['archived_receipt_jobs'] as $id){
+            if(!is_string($id)||!isset($accepted[$id])||!isset($memberSet[$accepted[$id]->source_message_id]))
+                return $this->respond(['status'=>503,'data'=>[]]);
+            $duplicates[$id]=true;
+        }
+        // The read-only provider has independently scoped every member. Only
+        // accepted replies with a genuine source ID in that set are projected.
+        // Forwarded/failed/pending jobs never become a successful reply card.
+        $outgoing=$receiptRows->filter(fn($r)=>isset($memberSet[$r->source_message_id])&&!isset($duplicates[$r->job_id]))
+            ->map(fn($r)=>['id'=>'reply:'.$r->job_id,'job_id'=>$r->job_id,'source_id'=>$r->source_message_id,
+                'folder'=>'sent','state'=>'accepted','accepted_at'=>(int)$r->accepted_at,'sort_at'=>(int)$r->accepted_at,
+                'subject'=>'已发回复','date_header'=>gmdate(DATE_RFC2822,(int)$r->accepted_at)])->values()->all();
+        $result=$this->readProjection(['status'=>200,'data'=>['items'=>$d['items']]],$mailbox,'all_mail',$actor);
+        $related=$page===0?$this->conversationBusinessRelated($request,$actor,$mailbox,$message,$d['member_ids']):[];
+        return $this->respond(['status'=>200,'data'=>['items'=>$result['data']['items'],'member_ids'=>$d['member_ids'],'total'=>$d['total'],'next'=>$next,
+            'related'=>$related,
+            'outgoing'=>$outgoing,'complete'=>$d['conversation_complete']&&!$receiptIncomplete,
+            'reason'=>$receiptIncomplete?'receipt_limit':($d['conversation_reason']??null)]]);
+    }
+
+    /** Optional, exact business-link context. Never adds members to a conversation. */
+    private function conversationBusinessRelated(Request $request,User $actor,string $mailbox,string $anchor,array $members):array
+    {
+        // The older generic archive search does not expose include_ids yet.
+        if($mailbox!==SupportTriageAccess::mailbox())return [];
+        try{
+            $db=\Illuminate\Support\Facades\DB::table('mail_business_links')->where('mailbox',$mailbox)->whereNull('removed_at');
+            $orderIds=$actor->can('orders.view')?array_column(app(\App\Modules\Orders\Application\MailOrderLinks::class)
+                ->run($actor,$mailbox,$anchor,['op'=>'list']),'id'):[];
+            $timeline=app(\App\Modules\Support\Application\SupportMailTimeline::class);
+            $ticketIds=$timeline->availableTo($actor)?$timeline->viewableTicketIds($actor,(clone $db)
+                ->where('message',$anchor)->where('object_type','support_ticket')->pluck('object_id')->map(fn($id)=>(int)$id)->all()):[];
+            if(!$orderIds&&!$ticketIds)return [];
+            $links=(clone $db)->whereNotIn('message',$members)->where(fn($q)=>$q
+                ->where(fn($x)=>$x->where('object_type','order')->whereIn('object_id',$orderIds))
+                ->orWhere(fn($x)=>$x->where('object_type','support_ticket')->whereIn('object_id',$ticketIds)))
+                ->orderByDesc('linked_at')->limit(101)->get(['message','object_type']);
+            $linked=$links->groupBy('message');$ids=$linked->keys()->filter(fn($id)=>is_string($id)&&preg_match('/^[a-f0-9]{32}$/D',$id))->take(100)->values()->all();
+            if(!$ids)return [];
+            $result=$this->call($request,$mailbox,'POST','folders/all_mail/search',['query'=>'','page'=>0,'limit'=>20,'sort'=>'desc','include_ids'=>$ids]);
+            if($result['status']!==200||!is_array($result['data']['items']??null))return [];
+            $allowed=array_fill_keys($ids,true);$out=[];
+            foreach($result['data']['items'] as $row){
+                if(!is_array($row)||!is_string($row['id']??null)||!isset($allowed[$row['id']])
+                    ||!in_array($row['folder']??null,['inbox','sent'],true))continue;
+                $out[$row['id']]=['id'=>$row['id'],'subject'=>(string)($row['subject']??''),'from'=>(string)($row['from']??''),
+                    'to'=>(string)($row['to']??''),'date_header'=>(string)($row['date_header']??''),'folder'=>$row['folder'],
+                    'files'=>(int)($row['files']??0),'snippet'=>'','relation'=>$linked[$row['id']]->pluck('object_type')->unique()->values()->all()];
+            }
+            return array_values($out);
+        }catch(\Throwable){return [];}
     }
 
     public function message(Request $request, string $mailbox, string $message): JsonResponse

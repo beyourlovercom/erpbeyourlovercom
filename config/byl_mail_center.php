@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'conversation_enabled' => env('BYL_MAIL_CONVERSATION_ENABLED', false),
     'read_sync' => [
         'enabled' => env('BYL_MAIL_READ_SYNC_ENABLED', false),
         'historical_enabled' => env('BYL_MAIL_READ_SYNC_HISTORY_ENABLED', false),

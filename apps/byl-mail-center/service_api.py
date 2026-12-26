@@ -121,7 +121,7 @@ class Service:
                     return 202,self.sync_jobs.request(actor,mailbox,parts[5])
                 return 200,self.sync_jobs.status(actor,mailbox,parts[5])
             if method == "POST" and action == "folders" and len(parts)==7 and parts[6]=="search":
-                strict_fields(data, ("query","page","limit","sort"), ("read_ids","include_ids","has_attachments"))
+                strict_fields(data, ("query","page","limit","sort"), ("read_ids","include_ids","has_attachments","conversation_anchor","reply_jobs"))
                 return 200, folder_search(self.store,actor,mailbox,parts[5],**data)
             if method == "GET" and action == "folders" and len(parts) in (6,8):
                 if parts[5] not in ("inbox","sent"):

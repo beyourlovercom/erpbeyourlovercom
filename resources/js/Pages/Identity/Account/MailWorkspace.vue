@@ -8,6 +8,8 @@ import OrderQuickView from '../../../Components/Orders/OrderQuickView.vue'
 import TicketQuickView from '../../../Components/Support/TicketQuickView.vue'
 import MailReplyQuote from './components/MailReplyQuote.vue'
 import MailHtmlBody from './components/MailHtmlBody.vue'
+import MailConversation from './components/MailConversation.vue'
+import type {ConversationCard,ConversationBody} from './components/mailConversationTypes'
 import DraftMailSignature from './components/DraftMailSignature.vue'
 import MailFrequentContacts from './components/MailFrequentContacts.vue'
 import { buildOutgoingMail } from './mailOutgoingHtml'
@@ -22,6 +24,7 @@ import { createMailReadCache } from './mailReadCache'
 type Tag = { id: string; name: string; color: string; count: number }
 type Row = {
     id: string
+    thread_id?:string
     subject: string
     from: string
     to: string
@@ -59,6 +62,7 @@ type Sync = {
     pending?: { uid: number; reason: string }[]
 }
 const props = defineProps<{
+    conversationEnabled?: boolean
     signatureEnabled?: boolean
     statusIconsEnabled?: boolean
     readOnlySupport?: boolean
@@ -182,6 +186,7 @@ function statusPatch(id:string,patch:StatusPatch) {
     rows.value=rows.value.map(r=>r.id===id?{...r,...patch}:r)
     if(activeRow.value?.id===id)activeRow.value={...activeRow.value,...patch}
     if(selected.value?.id===id)selected.value={...selected.value,...patch}
+    conversationCards.value=conversationCards.value.map(r=>r.id===id?{...r,...patch}:r)
 }
 let statusRefreshBusy=false
 async function refreshStatuses(signal?: AbortSignal) {
@@ -200,6 +205,9 @@ async function refreshStatuses(signal?: AbortSignal) {
         if(updated.some((row,i)=>row!==rows.value[i]))rows.value=updated
         if(activeRow.value)activeRow.value=update(activeRow.value)
         if(selected.value)selected.value=update(selected.value)
+        const receiptChanged=conversationCards.value.some(c=>patches[c.id]?.reply_accepted_at&&patches[c.id].reply_accepted_at!==c.reply_accepted_at)
+        conversationCards.value=conversationCards.value.map(c=>patches[c.id]?{...c,...patches[c.id]}:c)
+        if(receiptChanged&&activeRow.value&&props.conversationEnabled&&!panel.value)void loadConversation(activeRow.value.id)
         if(data.receipt_available===false)notice.value='发送回执暂不可核验，保留已确认状态。'
     } catch(e) {if(!signal?.aborted&&scope===accountRevision&&accessDenied(e))invalidateAccess()}
     finally{statusRefreshBusy=false}
@@ -233,7 +241,7 @@ const methods = computed(() => ({
     bulkUnread: statusIcons.value && ['inbox','all_mail','unread'].includes(view.value),
     sync: props.account.enabled && (!props.account.support_readonly || supportSyncAvailable.value) && !supportSyncActive.value,
     compose: sendMode.value.write,
-    reply: sendMode.value.write && !!selected.value?.message_id,
+    reply: sendMode.value.write && (!!selected.value?.message_id || (conversationMode.value&&conversationCards.value.some(r=>r.folder==='inbox'))),
     forward: sendMode.value.forward && !!selected.value,
     tag: props.account.manage && !!selected.value, order: props.canOrders && !!selected.value,
     ticket: props.canLinkTickets === true && !!selected.value && (activeRow.value?.folder || view.value) === 'inbox',
@@ -335,7 +343,10 @@ function toolbarAction(action: ExmailAction) {
     if (!selected.value || action.messageId !== selected.value.id) return
     if (action.kind === 'read' && methods.value.read) return run(() => setReadState(action.messageId!, true))
     if (action.kind === 'unread' && methods.value.unread) return run(() => setReadState(action.messageId!, false))
-    if (action.kind === 'reply' && methods.value.reply) compose('回复')
+    if (action.kind === 'reply' && methods.value.reply) {
+        if(conversationMode.value)return run(()=>replyConversation())
+        compose('回复')
+    }
     if (action.kind === 'forward' && methods.value.forward) compose('转发')
     if (action.kind === 'tag' && methods.value.tag) open('标注')
     if (action.kind === 'ticket' && methods.value.ticket) open('关联工单')
@@ -537,6 +548,7 @@ async function refreshUnreadPage(signal?:AbortSignal,manual=false):Promise<boole
             }
         }
     }
+    if(manual&&active&&unchanged()&&props.conversationEnabled)void loadConversation(active)
     return true
 }
 // Never persist mail in browser storage. A cached body is a previously authorized
@@ -554,6 +566,7 @@ function stopPrefetch() {
     prefetchTimer = undefined
 }
 function closeReader() {
+    clearConversation()
     readRevision++
     stopPrefetch()
     readCache.cancelExcept()
@@ -590,6 +603,123 @@ function invalidateAccess() {
     confirmation.value = false
     gretaShareStatus.value = ''
     error.value = '邮箱访问权限已变更，请刷新后重新确认'
+}
+// A separate, cancellable projection: ordinary reader opens first, and
+// fetching thread metadata/bodies never calls the read-state mutation.
+const conversationCards=ref<ConversationCard[]>([]),conversationMembers=ref<string[]>([]),conversationLoadedIds=ref<string[]>([]),conversationRelated=ref<(Row&{relation:string[]})[]>([])
+const conversationBodies=ref<Record<string,ConversationBody & Partial<Detail>>>({})
+const conversationErrors=ref<Record<string,string>>({}),conversationBusyIds=ref<string[]>([])
+const conversationNext=ref<number|null>(null),conversationComplete=ref(false)
+const conversationLoading=ref(false),conversationError=ref('')
+const conversationMode=computed(()=>props.conversationEnabled&&conversationCards.value.length>1)
+let conversationRevision=0,conversationAbort:AbortController|undefined
+const detailControllers=new Map<string,AbortController>()
+function clearConversation(){
+    conversationRevision++
+    conversationAbort?.abort();conversationAbort=undefined
+    for(const ctrl of detailControllers.values())ctrl.abort()
+    detailControllers.clear();conversationCards.value=[];conversationMembers.value=[];conversationLoadedIds.value=[];conversationRelated.value=[];conversationBodies.value={}
+    conversationErrors.value={};conversationBusyIds.value=[];conversationNext.value=null;conversationComplete.value=false
+    conversationLoading.value=false;conversationError.value=''
+}
+const relatedSearchRows=computed(()=>props.conversationEnabled&&appliedQuery.value.trim()&&selected.value
+    ? rows.value.filter(r=>!r.state&&r.id!==selected.value?.id&&!conversationMembers.value.includes(r.id)&&!conversationRelated.value.some(c=>c.id===r.id)):[])
+async function loadConversation(anchor:string,append=false){
+    if(!props.conversationEnabled||blocked.value||activeRow.value?.id!==anchor)return
+    if(append&&conversationNext.value===null)return
+    conversationAbort?.abort()
+    const ctrl=new AbortController();conversationAbort=ctrl
+    const revision=conversationRevision,scope=accountRevision
+    const current=()=>!ctrl.signal.aborted&&revision===conversationRevision&&scope===accountRevision&&!blocked.value&&activeRow.value?.id===anchor
+    conversationLoading.value=true;conversationError.value=''
+    try{
+        const data=await post('/messages/'+anchor+'/conversation',{page:append?conversationNext.value:0},ctrl.signal)
+        if(!current())return
+        if(!Array.isArray(data.items)||!Array.isArray(data.outgoing)||!validUnreadIds(data.member_ids)
+            ||!data.member_ids.includes(anchor)||data.items.some((r:ConversationCard)=>!data.member_ids.includes(r.id))
+            ||data.outgoing.some((r:ConversationCard)=>!r.job_id||r.id!=='reply:'+r.job_id||!data.member_ids.includes(r.source_id)))
+            throw Error('会话身份未核实')
+        const entries=[...data.items,...data.outgoing] as ConversationCard[]
+        const nextCards=new Map<string,ConversationCard>()
+        if(append)for(const c of conversationCards.value)if(data.member_ids.includes(c.id)||data.outgoing.some((r:ConversationCard)=>r.id===c.id))nextCards.set(c.id,c)
+        for(const c of entries)nextCards.set(c.id,c)
+        // Preserve the active original even if its old message lies outside
+        // the first 20 cards; never invent a member not confirmed by the provider.
+        if(selected.value?.id===anchor&&!nextCards.has(anchor))nextCards.set(anchor,{...selected.value,folder:activeRow.value?.folder||'inbox'})
+        conversationCards.value=[...nextCards.values()];conversationMembers.value=data.member_ids
+        conversationLoadedIds.value=[...new Set([...(append?conversationLoadedIds.value.filter(id=>data.member_ids.includes(id)):[]),...data.items.map((r:ConversationCard)=>r.id)])]
+        if(!append)conversationRelated.value=Array.isArray(data.related)?data.related.filter((r:Row)=>/^[a-f0-9]{32}$/.test(r.id)&&!data.member_ids.includes(r.id)):[]
+        conversationNext.value=typeof data.next==='number'?data.next:null
+        conversationComplete.value=data.complete===true
+        const retained=new Set(conversationCards.value.map(c=>c.id))
+        conversationBodies.value=Object.fromEntries(Object.entries(conversationBodies.value).filter(([id])=>retained.has(id)))
+        if(selected.value?.id===anchor)conversationBodies.value={...conversationBodies.value,[anchor]:selected.value}
+    }catch(e){
+        if(!current())return
+        if(axios.isAxiosError(e)&&[401,403,419].includes(e.response?.status??0)){invalidateAccess();return}
+        if(axios.isAxiosError(e)&&e.response?.status===404){closeReader();readCache.clear();notice.value='原邮件已不可用。';return}
+        conversationError.value='会话暂未完整读取，仍可查看原邮件。'
+    }finally{if(current())conversationLoading.value=false}
+}
+async function refreshConversation(){
+    const anchor=activeRow.value?.id
+    if(!anchor||blocked.value||panel.value||!props.conversationEnabled)return
+    await refreshStatuses()
+    if(activeRow.value?.id===anchor&&!blocked.value)await loadConversation(anchor)
+}
+async function expandConversation(id:string):Promise<(ConversationBody & Partial<Detail>)|undefined>{
+    const row=conversationCards.value.find(c=>c.id===id)
+    if(!row||blocked.value)return
+    if(conversationBodies.value[id])return conversationBodies.value[id]
+    if(detailControllers.has(id))return
+    const ctrl=new AbortController();detailControllers.set(id,ctrl)
+    const scope=accountRevision,revision=conversationRevision,anchor=activeRow.value?.id
+    const current=()=>!ctrl.signal.aborted&&scope===accountRevision&&revision===conversationRevision&&!blocked.value&&activeRow.value?.id===anchor&&conversationCards.value.some(c=>c.id===id)
+    conversationBusyIds.value=[...conversationBusyIds.value,id]
+    conversationErrors.value={...conversationErrors.value,[id]:''}
+    try{
+        const {data}=await axios.get(row.job_id?base+'/outbox/'+row.job_id:base+'/messages/'+id,{signal:ctrl.signal})
+        if(!current())return
+        if(row.job_id&&(data.id!==row.job_id||data.state!=='accepted'||data.accepted_at!==row.accepted_at))throw Error('发送回执仍未核实')
+        const detail={...data,id,attachments:row.job_id?[]:(data.attachments||[])}
+        conversationBodies.value={...conversationBodies.value,[id]:detail}
+        return detail
+    }catch(e){
+        if(!current())return
+        if(axios.isAxiosError(e)&&[401,403,419].includes(e.response?.status??0)){invalidateAccess();return}
+        if(axios.isAxiosError(e)&&e.response?.status===404){
+            if(row.job_id){
+                // The durable accepted receipt remains true even if its old
+                // sender body is no longer retained. Do not fabricate text.
+                conversationBodies.value={...conversationBodies.value,[id]:{}}
+            }else{
+                conversationCards.value=conversationCards.value.filter(c=>c.id!==id)
+                const next={...conversationBodies.value};delete next[id];conversationBodies.value=next
+            }
+        }else conversationErrors.value={...conversationErrors.value,[id]:'正文暂不可用，请重试。'}
+    }finally{
+        if(detailControllers.get(id)===ctrl)detailControllers.delete(id)
+        if(scope===accountRevision&&revision===conversationRevision)conversationBusyIds.value=conversationBusyIds.value.filter(x=>x!==id)
+    }
+}
+async function replyConversation(id?:string){
+    if(!sendMode.value.write||panel.value||blocked.value)return
+    const candidates=conversationCards.value.filter(c=>c.folder==='inbox'&&(id?id===c.id:conversationLoadedIds.value.includes(c.id)))
+        .sort((a,b)=>(b.sort_at||Date.parse(b.date_header||'')/1000||0)-(a.sort_at||Date.parse(a.date_header||'')/1000||0)||b.id.localeCompare(a.id))
+    for(const candidate of candidates){
+        let body:(ConversationBody & Partial<Detail>)|undefined=conversationBodies.value[candidate.id]
+        if(!body&&detailControllers.has(candidate.id)){error.value='正在读取来信，请稍后重试回复。';return}
+        if(!body)body=await expandConversation(candidate.id)
+        if(!body){error.value='来信暂未成功读取，请重试。';return}
+        if(!body.message_id||replyRecipient(body as Detail,'inbox',sendMode.value.vita).warning)continue
+        if(selected.value?.id!==candidate.id){
+            // Only this deliberate reply choice opens/marks that exact incoming
+            // message. Other expanded cards remain at their own true read state.
+            await read({...candidate,...body,id:candidate.id,folder:'inbox',files:candidate.files||0,snippet:'',subject:candidate.subject||'',from:candidate.from||'',to:candidate.to||'',date_header:candidate.date_header||''} as Row)
+        }
+        if(selected.value?.id===candidate.id&&!blocked.value){compose('回复');return}
+    }
+    error.value=!id&&conversationNext.value!==null?'请先加载更早邮件，核实最近一封可回复的来信。':'未核实可回复的来信，请选择具体邮件重新读取。'
 }
 const readCache = createMailReadCache<DetailResponse>(async (id, signal) => {
     const response = await axios.get<DetailResponse>(base + '/messages/' + id, { signal })
@@ -655,6 +785,7 @@ async function read(row: Row) {
     const started = performance.now(), revision = ++readRevision
     const scope = accountRevision
     const current = () => revision === readRevision && scope === accountRevision && activeRow.value?.id === row.id && !blocked.value
+    clearConversation()
     stopPrefetch()
     readCache.cancelExcept(row.id)
     activeRow.value = row
@@ -681,6 +812,7 @@ async function read(row: Row) {
         if(statusIcons.value)statusPatch(row.id,{reply_accepted_at:data.reply_accepted_at,forward_accepted_at:data.forward_accepted_at,send_pending:data.send_pending,send_failed:data.send_failed,starred:data.starred,ticket_linked:data.ticket_linked,reply_unknown:data.reply_unknown})
         loadingMessage.value = false
         observeRender(started, 'fresh')
+        if(props.conversationEnabled)void loadConversation(row.id)
         if (!props.readOnlySupport && (row.folder || view.value) !== 'sent' && data.unread === true) void setReadState(row.id, true)
         else if ((row.folder || view.value) !== 'sent' && data.unread === false) rows.value = rows.value.map(r => r.id === row.id ? {...r, unread: false} : r)
         if (props.canOrders) {
@@ -717,6 +849,7 @@ function forgetCachedOnHide() {
         // Preserve only the open, already authorized reader/draft; discard cache
         // and all background requests while tab is hidden.
         readCache.clear()
+        clearConversation()
         if (loadingMessage.value) closeReader()
     } else if (activeRow.value && !panel.value && !busy.value && !blocked.value) {
         void read(activeRow.value)
@@ -974,6 +1107,7 @@ function applyRecovery(op:SendOperation,result:{state?:unknown;id?:unknown;accep
         removeOperation(op.key)
         if(activeRecoveryKey.value===op.key&&panel.value==='发送结果')panel.value=''
         notice.value='原发送编号已核实：SMTP 已接受（不代表已送达），无需重发。'
+        if(props.conversationEnabled&&op.kind==='reply'&&activeRow.value&&(op.source===activeRow.value.id||conversationMembers.value.includes(op.source||'')))void loadConversation(activeRow.value.id)
         return
     }
     if(state==='cancelled'){
@@ -1190,7 +1324,7 @@ async function send() {
       :subtitle="account.support_readonly ? (supportSyncAvailable ? 'Support 邮件 · 每 5 分钟自动同步' : 'Support 邮件 · 同步状态暂不可用') : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
       :folders="folderOptions"
       :folder="view" :rows="viewRows" :active-id="activeRow?.id ?? viewMessage?.id" :message="viewMessage"
-      :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
+      :conversation-mode="conversationMode" :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
       :search="q"  :search-placeholder="view === 'vita_sent' ? '搜索已发送邮件' : view === 'outbox' ? '搜索当前发送记录' : sendMode.vita && view === 'sent' ? '搜索 Support 历史已发送' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="!isOutboxView(view)" :sort-direction="selectedSort" :total-count="view === 'vita_sent' && folderTotal !== null ? filtered.length : folderTotal"
       :folder-link-selected="canOpenSupportAllMail && view === 'unread'" :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
       :notice="notice" :status-icons="statusIcons" :show-outbox-body="sendMode.vita && view === 'vita_sent'" :can-select="view !== 'vita_sent'" :can-previous="!!history.length" :can-next="!!next"
@@ -1253,8 +1387,27 @@ async function send() {
         <button v-if="!account.support_readonly" class="exmail-button" type="button" :disabled="!account.manage || busy" @click="open('管理标签')">管理标签</button>
         <button class="exmail-button" type="button" :disabled="busy" @click="run(async()=>{if(view==='unread')await refreshUnreadPage(undefined,true);else await load(view)})">刷新</button>
       </template>
+      <template #reader-conversation>
+        <MailConversation v-if="activeRow" :anchor="activeRow.id" :entries="conversationCards" :bodies="conversationBodies"
+          :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel"
+          :complete="conversationComplete" :has-more="conversationNext!==null" :loading="conversationLoading"
+          @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" @more="activeRow&&loadConversation(activeRow.id,true)" />
+        <button type="button" class="exmail-button" :disabled="busy||conversationLoading||!!panel" @click="run(refreshConversation)">刷新会话</button>
+      </template>
       <template #reader-extra>
         <div v-if="selected && !loadingMessage" class="reader-extra">
+          <button v-if="conversationEnabled&&!conversationMode&&!conversationError&&!conversationLoading" type="button" class="exmail-button" :disabled="busy||!!panel" @click="run(refreshConversation)">刷新会话</button>
+          <p v-if="conversationError" role="status">{{ conversationError }} <button class="exmail-button" type="button" @click="loadConversation(selected.id)">重新读取会话</button></p>
+          <p v-else-if="conversationLoading&&!conversationMode" role="status">正在读取邮件会话…</p>
+          <p v-else-if="conversationEnabled&&conversationCards.length&&!conversationComplete&&!conversationMode">仅当前已同步的可核实邮件，可能还有历史邮件未同步。</p>
+          <details v-if="conversationRelated.length" class="more-actions" open>
+            <summary>已关联订单或工单的其他邮件（{{ conversationRelated.length }} 封，不属于本会话）</summary>
+            <button v-for="row in conversationRelated" :key="row.id" type="button" class="exmail-button" @click="run(()=>read(row))">{{row.relation.includes('order')?'订单 · ':''}}{{row.relation.includes('support_ticket')?'工单 · ':''}}{{ row.subject || '（无主题）' }} · {{ row.date_header }}</button>
+          </details>
+          <details v-if="relatedSearchRows.length" class="more-actions" open>
+            <summary>当前搜索的其他邮件（{{ relatedSearchRows.length }} 封，未确认为同一会话）</summary>
+            <button v-for="row in relatedSearchRows" :key="row.id" type="button" class="exmail-button" @click="run(()=>read(row))">{{ row.subject || '（无主题）' }} · {{ row.date_header }}</button>
+          </details>
           <SupportTicketSuggestion v-if="canSuggestTickets && panel !== '关联工单' && !ticketAssociation?.tickets.length && !ticketAssociation?.restricted && (activeRow?.folder || view) === 'inbox'" :message-id="selected.id" :initial-snapshot="ticketAssociation" @association="updateTicketAssociation"/>
           <small v-if="orderNotice" role="status">{{ orderNotice }}</small>
           <details v-if="canShareWithGreta && (activeRow?.folder || view) === 'inbox' && selected.message_id" :key="'greta-'+selected.id" class="more-actions">
