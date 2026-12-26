@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { forwardPlainBody } from '../mailWorkspacePresentation'
 import MailHtmlBody from './MailHtmlBody.vue'
 
-const props = withDefaults(defineProps<{ html?: string; plain?: string; attribution: string; confirm?: boolean }>(), {
+const props = withDefaults(defineProps<{ html?: string; plain?: string; attribution: string; confirm?: boolean; forward?: boolean }>(), {
     html: '', plain: '', confirm: false,
 })
 const emit = defineEmits<{ remove: [] }>()
 const expanded = ref(false)
 const hasQuote = computed(() => props.confirm ? Boolean(props.plain) : Boolean(props.html || props.plain))
 watch(hasQuote, value => { if (!value) expanded.value = false })
-const plainBody = computed(() => props.plain.startsWith(props.attribution + '\n')
+const plainBody = computed(() => props.forward && !props.confirm ? forwardPlainBody(props.plain,props.attribution) : props.plain.startsWith(props.attribution + '\n')
     ? props.plain.slice(props.attribution.length + 1) : props.plain)
 function updateExpanded(event: Event) { expanded.value = (event.currentTarget as HTMLDetailsElement).open }
 </script>

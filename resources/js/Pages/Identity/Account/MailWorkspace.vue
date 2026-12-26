@@ -15,7 +15,7 @@ import MailTicketManualFlow from './components/MailTicketManualFlow.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow, MailTicketAssociation, MailTicketLink } from './components/exmailWorkspaceTypes'
-import { mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
+import { mailForwardAttribution, mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 import { replyRecipient, sendFailureText } from './mailReplyRecipient'
 import { createMailReadCache } from './mailReadCache'
 
@@ -855,9 +855,9 @@ function compose(mode: string) {
         quoteAttribution.value = mailQuoteAttribution(m.from, m.date_header)
     }
     if (forward && m && sendMode.value.vita) {
-        quote.value = makeMailQuote(m.from, m.date_header, m.text)
+        quoteAttribution.value = mailForwardAttribution(m.from, m.date_header, m.subject)
+        quote.value = makeMailQuote(m.from, m.date_header, m.text, quoteAttribution.value)
         quoteHtml.value = typeof m.body_html === 'string' ? m.body_html : ''
-        quoteAttribution.value = mailQuoteAttribution(m.from, m.date_header)
     }
     void loadDraftSignature(draft.value.key)
 }
@@ -1134,7 +1134,7 @@ async function send() {
                             ><label class="field">正文<textarea v-model="draft.body" /></label>
                             <DraftMailSignature :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
                             <MailReplyQuote v-if="quote || quoteHtml" :html="quoteHtml" :plain="quote"
-                                :attribution="quoteAttribution" @remove="clearQuote" />
+                                :attribution="quoteAttribution" :forward="panel==='转发' && sendMode.vita" @remove="clearQuote" />
                             <template v-if="panel === '转发' && !account.send_address"
                                 ><label v-for="a in selected?.attachments" :key="a.part"
                                     ><input v-model="include" type="checkbox" :value="a.part" />附带

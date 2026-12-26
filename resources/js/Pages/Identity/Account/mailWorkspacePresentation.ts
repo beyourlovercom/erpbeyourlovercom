@@ -3,7 +3,7 @@ export function mailSnippet(value: string): string {
     return value?.split(/\r?\n/).find((line) => line.trim())?.trim() ?? ''
 }
 
-export function makeMailQuote(sender: string, sentAt: string, text: string): string {
+export function makeMailQuote(sender: string, sentAt: string, text: string, attribution = mailQuoteAttribution(sender, sentAt)): string {
     const original = text?.replace(/\r\n?/g, '\n').trim()
     if (!original) return ''
     // Trim long originals only; never discard the user's typed body or decode entity literals.
@@ -34,7 +34,7 @@ export function makeMailQuote(sender: string, sentAt: string, text: string): str
         used += bytes
         lines.push(quoted)
     }
-    return [mailQuoteAttribution(sender, sentAt),
+    return [attribution,
         ...lines, ...(truncated ? ['> [其余引用已省略]'] : [])].join('\n')
 }
 
@@ -43,6 +43,19 @@ export function mailQuoteAttribution(sender: string, sentAt: string): string {
     const who = headerPart(sender)
     const when = headerPart(sentAt)
     return when && who ? when + '，' + who + ' 写道：' : (who || when) ? (who || when) + ' 写道：' : '原邮件：'
+}
+
+/** The forwarding envelope is derived only from the selected source, not the new recipient. */
+export function mailForwardAttribution(sender: string, sentAt: string, subject: string): string {
+    const line = (v: string) => (v ?? '').replace(/[\r\n]+/g, ' ').trim()
+    return ['---------- Forwarded message ----------',
+        'From: ' + line(sender), 'Date: ' + line(sentAt), 'Subject: ' + line(subject)].join('\n')
+}
+
+/** Remove one composer-generated marker per line for HTML only. Preserve literal source markers. */
+export function forwardPlainBody(quote: string, attribution: string): string {
+    const body = quote.startsWith(attribution+'\n') ? quote.slice(attribution.length+1) : quote
+    return body.split('\n').map(line => line === '>' ? '' : line.startsWith('> ') ? line.slice(2) : line).join('\n')
 }
 
 export function appendMailQuote(body: string, quote: string): string {
