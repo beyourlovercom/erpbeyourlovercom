@@ -14,3 +14,7 @@ Route::middleware(['web', 'auth', 'can:marketing.view'])
 Route::middleware(['web', 'auth', 'can:marketing.view'])
     ->get('/ana/native', [\App\Modules\Traffic\Experience\Controllers\AnalyticsEntryController::class, 'native'])
     ->name('analytics.native');
+
+Route::middleware(['web', 'auth', 'can:marketing.view'])
+    ->get('/ana/workspace', [\App\Modules\Traffic\Experience\Controllers\AnalyticsEntryController::class, 'workspace'])
+    ->name('analytics.workspace');
