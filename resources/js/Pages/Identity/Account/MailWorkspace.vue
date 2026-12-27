@@ -1669,14 +1669,15 @@ async function send() {
                                     placeholder="多个地址以逗号分隔" /></label
                             >
                             <MailFrequentContacts v-if="panel !== '回复'" v-model="draft.to" :disabled="busy || uncertain" />
-                            <template v-if="!sendMode.vita">
+                            <details v-if="!sendMode.vita" :key="draft.key" class="compose-copy-fields">
+                                <summary>抄送 / 密送<span v-if="draft.cc.trim() || draft.bcc.trim()" class="compose-copy-indicator">（{{ draft.cc.trim() && draft.bcc.trim() ? '均已填写' : draft.cc.trim() ? '抄送已填写' : '密送已填写' }}）</span></summary>
                                 <label class="field">抄送<input v-model="draft.cc" /></label>
                                 <label class="field">密送<input v-model="draft.bcc" /></label>
-                            </template>
+                            </details>
                             <label class="field"
                                 >主题<input v-model="draft.subject" required maxlength="250" /></label
                             ><label class="field">正文<textarea v-model="draft.body" /></label>
-                            <DraftMailSignature :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
+                            <DraftMailSignature :key="draft.key" :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
                             <MailReplyQuote v-if="quote || quoteHtml" :html="quoteHtml" :plain="quote"
                                 :attribution="quoteAttribution" @remove="clearQuote" />
                             <template v-if="panel === '转发' && !account.send_address"
@@ -1720,6 +1721,7 @@ async function send() {
 .modalbody{padding:12px 15px}.modalbody p[role=alert]:empty{display:none}.modalbody p[role=alert]{color:#903422}.modalbody label.field{display:grid;gap:3px;margin:7px 0;font-size:13px}
 .modalbody input:not([type=checkbox]),.modalbody textarea,.modalbody select{border:1px solid #e1e9e4;border-radius:7px;padding:6px 8px;width:100%;min-width:0;background:#fff;color:#182723}.modalbody textarea{min-height:112px}
 .modalbody .actions input:not([type=checkbox]),.modalbody .actions select{width:auto}.modalbody form.search{display:flex;gap:6px;margin-bottom:8px}.modalbody button,.modalheader button{border:1px solid #e1e9e4;border-radius:7px;background:white;padding:5px 9px;white-space:nowrap}.modalbody button.primary{color:white;background:#116354}.modalfooter{padding:8px 0 0;justify-content:flex-end}
+.compose-copy-fields{margin:6px 0;color:#435e55;font-size:12px}.compose-copy-fields summary{cursor:pointer;width:fit-content;padding:3px 0}.compose-copy-indicator{color:#17633f;font-weight:600}
 .reply-send-preview{margin:10px 0;color:#52645d}.reply-send-preview>pre{max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;padding:6px;border-left:2px solid #e1e9e4}
 .send-confirm dl{display:grid;grid-template-columns:48px minmax(0,1fr);gap:3px 8px}.send-confirm dd{overflow-wrap:anywhere}.send-confirm h3{margin-top:0}
 </style>

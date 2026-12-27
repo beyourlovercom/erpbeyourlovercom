@@ -1,0 +1,7 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:system-ui;margin:0;background:#f4f5f8}*{box-sizing:border-box}button,input,textarea,select{font:inherit}</style>
+<div id="fixture"></div><script type="module">
+import {createApp,h} from 'vue'
+import MailWorkspace from '../../../resources/js/Pages/Identity/Account/MailWorkspace.vue'
+createApp({render:()=>h(MailWorkspace,{account:{id:'fixture',address:'sender@example.test',send:true,manage:false,sync_days:2,enabled:true,support_readonly:false},canOrders:true,signatureEnabled:true})}).mount('#fixture')
+</script></html>
