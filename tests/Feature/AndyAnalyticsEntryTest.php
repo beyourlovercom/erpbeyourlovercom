@@ -80,4 +80,74 @@ final class AndyAnalyticsEntryTest extends TestCase
         $items=app(ErpShellNavigation::class)->for($denied);
         $this->assertNull(collect($items)->firstWhere('key','marketing'));
     }
+
+    public function test_direct_native_entry_requires_actual_app_binding_and_preserves_fallback(): void
+    {
+        $owner = $this->actor(['marketing.view'], 'analytics-mapped');
+        $unmapped = $this->actor(['marketing.view'], 'analytics-unmapped');
+        $url = 'https://synthetic-node.tail123.ts.net:10443/';
+        config([
+            'analytics-native.enabled' => true, 'analytics-native.private_access_verified' => true,
+            'analytics-native.origin' => $url,
+            'andy-app-access.enabled' => true, 'andy-app-access.private_transport_verified' => true,
+            'andy-app-access.apps.analytics.enabled' => true,
+            'andy-app-access.apps.analytics.allowed_erp_ids' => [(string) $owner->getKey()],
+            'andy-app-access.apps.seo.enabled' => true,
+            'andy-app-access.apps.seo.allowed_erp_ids' => [(string) $owner->getKey()],
+            'seo-native.enabled' => true, 'seo-native.private_access_verified' => true,
+            'seo-native.origin' => 'https://synthetic-node.tail123.ts.net:10444',
+        ]);
+        $this->actingAs($owner)->get('/ana')->assertRedirect($url);
+        $this->get('/ana/workspace')->assertOk()->assertSee('href="/ana/native"', false)->assertSee('<option value="seo">Andy SEO OS</option>', false);
+        $this->withHeader('X-Inertia', 'true')->get('/ana')->assertStatus(409)->assertHeader('X-Inertia-Location', $url);
+        $this->withHeader('X-Inertia', '')->actingAs($unmapped)->get('/ana')->assertOk()->assertDontSee('href="/ana/native"', false)->assertDontSee('<option value="seo">', false);
+        $this->get('/ana/native')->assertForbidden();
+        config(['andy-app-access.apps.analytics.allowed_erp_ids' => []]);
+        $this->actingAs($owner)->get('/ana')->assertOk()->assertDontSee('href="/ana/native"', false);
+        $this->get('/ana/native')->assertForbidden();
+    }
+
+    public function test_native_entry_is_disabled_until_private_access_is_verified(): void
+    {
+        config(['analytics-native.enabled' => false, 'analytics-native.private_access_verified' => false,
+            'analytics-native.origin' => 'https://synthetic-node.tail123.ts.net:10443',
+            'andy-app-access.enabled' => true, 'andy-app-access.private_transport_verified' => true,
+            'andy-app-access.apps.analytics.enabled' => true]);
+        $this->get('/ana/native')->assertRedirect('/login');
+        $reader = $this->actor(['dashboard.view'], 'native-denied');
+        $this->actingAs($reader)->get('/ana/native')->assertForbidden();
+        $external = $this->actor(['marketing.view'], 'dealer_external');
+        $this->actingAs($external)->get('/ana/native')->assertForbidden();
+        $authorized = $this->actor(['marketing.view'], 'native-reader');
+        config(['andy-app-access.apps.analytics.allowed_erp_ids' => [(string) $authorized->getKey()]]);
+        $this->actingAs($authorized)->get('/ana/native')->assertNotFound();
+        $this->get('/ana')->assertOk()->assertDontSee('href="/ana/native"', false)
+            ->assertSee('Andy Analytics OS')->assertSee('Andy ERP')->assertSee('Andy Mail');
+
+        config(['analytics-native.enabled' => true]);
+        $this->get('/ana/native')->assertNotFound();
+        config(['analytics-native.private_access_verified' => true]);
+        $this->get('/ana')->assertRedirect('https://synthetic-node.tail123.ts.net:10443/');
+        $this->get('/ana/workspace')->assertOk()->assertSee('href="/ana/native"', false);
+        $response = $this->get('/ana/native?next=https://untrusted.example.test');
+        $response->assertRedirect('https://synthetic-node.tail123.ts.net:10443/')
+            ->assertHeader('Referrer-Policy', 'no-referrer')
+            ->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+        $this->withHeader('X-Inertia', 'true')->get('/ana/native')
+            ->assertStatus(409)->assertHeader('X-Inertia-Location', 'https://synthetic-node.tail123.ts.net:10443/');
+
+        config(['analytics-native.origin' => 'https://synthetic-node.tail123.ts.net:10443']);
+        $this->get('/ana/native')->assertStatus(409)
+            ->assertHeader('X-Inertia-Location', 'https://synthetic-node.tail123.ts.net:10443/');
+        $this->withHeader('X-Inertia', '')->get('/ana/native')
+            ->assertRedirect('https://synthetic-node.tail123.ts.net:10443/');
+
+        foreach (['https://analytics-private.example.test', 'https://synthetic-node.tail123.ts.net', 'http://analytics-private.example.test', 'https://user:password@analytics-private.example.test',
+            'https://synthetic-node.tail123.ts.net:10443/path', 'https://synthetic-node.tail123.ts.net:10443/?token=x',
+            'https://127.0.0.1', 'https://localhost', 'https://analytics-private.example.test:9999'] as $bad) {
+            config(['analytics-native.origin' => $bad]);
+            $this->get('/ana/native')->assertNotFound();
+        }
+    }
 }
