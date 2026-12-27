@@ -16,3 +16,8 @@ Route::middleware(['web', 'auth'])->get('/dealer/workspace', function (Request $
 
     return Inertia::render('Identity/DealerPending');
 })->name('dealer.workspace.pending');
+
+Route::post('/internal/andy-app-access/check', \App\Modules\Identity\Experience\Controllers\AndyAppAccessController::class)
+    ->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class)
+    ->middleware('throttle:240,1,andy-app-access')
+    ->name('andy-app-access.check');
