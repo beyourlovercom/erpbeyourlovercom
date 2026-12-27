@@ -18,6 +18,29 @@ const defaults = [
 ].map(([key, label, emoji]) => ({ key, label, emoji, path: key === 'dashboard' ? '/dashboard' : `/${key}`, route: key, placeholder: key !== 'dashboard', children: [] }))
 
 describe('GlobalNavigation', () => {
+  it('opens the independent analytics page as a plain document link, never an ERP cached workspace tab', () => {
+    const previous = mockPage.props.workspaceKeepAlivePilot
+    mockPage.props.workspaceKeepAlivePilot = true
+    const wrapper = mount(GlobalNavigation, { props: {
+      items: [{ ...defaults[0], key:'marketing',label:'营销',path:'/marketing',children:[
+        {key:'marketing-analytics',label:'分析系统',path:'/ana',route:'analytics.entry',placeholder:false,full_page:true,children:[]}
+      ] }], currentPath:'/marketing',mobileHidden:false,collapsed:false,user
+    }})
+    const opened = vi.fn()
+    window.addEventListener('erp:workspace-sidebar-open',opened)
+    try {
+      const link=wrapper.get('a[href="/ana"]')
+      expect(link.text()).toContain('分析系统')
+      link.element.addEventListener('click',e=>e.preventDefault())
+      link.element.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,button:0}))
+      expect(opened).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('erp:workspace-sidebar-open',opened)
+      wrapper.unmount()
+      mockPage.props.workspaceKeepAlivePilot=previous
+    }
+  })
+
   it('renders every default emoji beside its label without exposing emoji to accessibility APIs', () => {
     const wrapper = mount(GlobalNavigation, { props: { items: defaults, currentPath: '/inventory', mobileHidden: false, collapsed: false, user } })
     const links = wrapper.findAll('.shell-primary-link')

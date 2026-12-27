@@ -19,11 +19,11 @@ const hasActiveChild = (item: ShellNavigationItem, currentPath: string): boolean
 
 <template>
   <div class="shell-navigation-group">
-    <Link v-if="!item.group" :href="item.path" @mouseenter="warm(item.path)" @mouseleave="cancelWarm" @focus="warm(item.path)" @blur="cancelWarm" @click.capture="cachedClick($event,item.path)" class="shell-primary-link" :class="{ 'is-active': isActive(item, currentPath) }" :aria-current="isActive(item, currentPath) ? 'page' : undefined" :aria-label="collapsed ? item.label : undefined" :title="collapsed ? item.label : undefined">
+    <component :is="item.full_page ? 'a' : Link" v-if="!item.group" :href="item.path" @mouseenter="!item.full_page && warm(item.path)" @mouseleave="!item.full_page && cancelWarm()" @focus="!item.full_page && warm(item.path)" @blur="!item.full_page && cancelWarm()" @click.capture="!item.full_page && cachedClick($event,item.path)" class="shell-primary-link" :class="{ 'is-active': isActive(item, currentPath) }" :aria-current="isActive(item, currentPath) ? 'page' : undefined" :aria-label="collapsed ? item.label : undefined" :title="collapsed ? item.label : undefined">
       <span class="shell-nav-marker" aria-hidden="true"></span>
       <span class="shell-primary-emoji" aria-hidden="true">{{ item.emoji ?? '' }}</span>
       <span class="shell-primary-label">{{ item.label }}</span>
-    </Link>
+    </component>
     <div v-else class="shell-primary-link shell-primary-link-group" role="presentation">
       <span class="shell-nav-marker" aria-hidden="true"></span>
       <span class="shell-primary-emoji" aria-hidden="true">{{ item.emoji ?? '' }}</span>

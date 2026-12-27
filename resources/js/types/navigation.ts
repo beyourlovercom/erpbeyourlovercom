@@ -8,6 +8,7 @@ export type ShellNavigationItem = {
     route: string | null
     placeholder: boolean
     group?: boolean
+    full_page?: boolean
     children: ShellNavigationItem[]
 }
 

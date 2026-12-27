@@ -14,7 +14,16 @@ final class ErpShellNavigation
 
     public function for(Authenticatable $user): array
     {
-        $items = collect(config('erp_shell_navigation'));
+        $items = collect(config('erp_shell_navigation'))->map(function (array $item): array {
+            if (($item['key'] ?? null) === 'marketing') {
+                $item['children'][] = [
+                    'key' => 'marketing-analytics', 'label' => '分析系统', 'path' => '/ana',
+                    'route' => 'analytics.entry', 'permission' => 'marketing.view',
+                    'internal_only' => true, 'full_page' => true, 'placeholder' => false,
+                ];
+            }
+            return $item;
+        });
         if (config('ticket_os.enabled')) {
             $ticket = config('ticket_os.navigation');
             // Remove the legacy duplicate even when production is using cached configuration.
@@ -123,6 +132,7 @@ final class ErpShellNavigation
             'route' => $item['route'],
             'placeholder' => $item['placeholder'],
             'group' => $item['group'] ?? false,
+            ...(($item['full_page'] ?? false) ? ['full_page' => true] : []),
             'children' => $children,
         ];
     }
