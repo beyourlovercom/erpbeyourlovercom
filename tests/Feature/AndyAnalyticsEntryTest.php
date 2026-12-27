@@ -107,6 +107,12 @@ final class AndyAnalyticsEntryTest extends TestCase
         $this->withHeader('X-Inertia', 'true')->get('/ana/native')
             ->assertStatus(409)->assertHeader('X-Inertia-Location', 'https://analytics-private.example.test/');
 
+        config(['analytics-native.origin' => 'https://analytics-private.example.test:10443']);
+        $this->get('/ana/native')->assertStatus(409)
+            ->assertHeader('X-Inertia-Location', 'https://analytics-private.example.test:10443/');
+        $this->withHeader('X-Inertia', '')->get('/ana/native')
+            ->assertRedirect('https://analytics-private.example.test:10443/');
+
         foreach (['http://analytics-private.example.test', 'https://user:password@analytics-private.example.test',
             'https://analytics-private.example.test/path', 'https://analytics-private.example.test/?token=x',
             'https://127.0.0.1', 'https://localhost', 'https://analytics-private.example.test:9999'] as $bad) {
