@@ -41,6 +41,7 @@ final class WorkspacePreference
                 $path = explode('?', (string) ($item['path'] ?? ''))[0];
                 if (preg_match('~^/[a-zA-Z0-9/_-]+$~D', $path)
                     && ! ($item['placeholder'] ?? false)
+                    && ! ($item['full_page'] ?? false)
                     && ! preg_match('~/(?:create|import|edit|backup)$~D', $path)) {
                     $allowed[$path] = (string) ($item['label'] ?? '工作页面');
                 }

@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict'
+import { readFile, mkdir } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import path from 'node:path'
+import { chromium } from '@playwright/test'
+
+const html=await readFile('resources/content/analytics/andy-analytics-workspace.html','utf8')
+const script=html.match(/<script>([\s\S]*?)<\/script>/)[1]
+const hash=createHash('sha256').update(script).digest('base64')
+const headers={'content-type':'text/html; charset=UTF-8','content-security-policy':"default-src 'none'; script-src 'sha256-"+hash+"'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"}
+const entry='http://127.0.0.1:4198/ana'
+const browser=await chromium.launch({headless:true})
+try{
+ for(const width of [1440,390]){
+  const page=await browser.newPage({viewport:{width,height:844}})
+  const errors=[],external=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  page.on('console',m=>{if(m.type()==='error'&&m.text().includes('Content Security Policy'))errors.push(m.text())})
+  await page.route('**/*',async route=>{
+   const u=new URL(route.request().url())
+   if(u.origin==='http://127.0.0.1:4198'&&u.pathname==='/ana')return route.fulfill({status:200,headers,body:html})
+   if(u.origin==='http://127.0.0.1:4198'&&u.pathname==='/marketing')return route.fulfill({status:200,contentType:'text/html',body:'<h1>ERP marketing return fixture</h1>'})
+   external.push(route.request().url());return route.abort()
+  })
+  await page.goto(entry)
+  await page.locator('.metric').first().waitFor()
+  assert.equal(await page.locator('#mode-badge').innerText(),'数据待接入')
+  assert.equal(await page.locator('#mode').isVisible(),false)
+  assert.equal(await page.locator('#mobile-mode').isVisible(),false)
+  const ids=await page.locator('[data-page]').evaluateAll(els=>els.map(e=>e.dataset.page))
+  assert.equal(ids.length,31)
+  for(const id of ids){
+   if(width===390)await page.locator('#mobile-toggle').click()
+   await page.locator('[data-page="'+id+'"]').click()
+   assert.equal(await page.locator('[data-page="'+id+'"]').getAttribute('aria-current'),'page')
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'overflow '+width+' '+id)
+   for(const metric of await page.locator('.metric strong').allTextContents())assert.equal(metric,'—')
+  }
+  if(width===390)await page.locator('#mobile-toggle').click()
+  await page.locator('[data-page="overview"]').click()
+  if(process.env.ANDY_ANALYTICS_ARTIFACT_DIR){
+   await mkdir(process.env.ANDY_ANALYTICS_ARTIFACT_DIR,{recursive:true})
+   await page.waitForTimeout(250);await page.screenshot({path:path.join(process.env.ANDY_ANALYTICS_ARTIFACT_DIR,'Analytics-Entry-'+width+'.png')})
+  }
+  if(width===390)await page.locator('#mobile-toggle').click()
+  await page.getByRole('link',{name:'返回 ERP',exact:true}).click()
+  await page.getByRole('heading',{name:'ERP marketing return fixture'}).waitFor()
+  assert.equal(new URL(page.url()).pathname,'/marketing')
+  assert.deepEqual(errors,[]);assert.deepEqual(external,[])
+  await page.close()
+  console.log('ANDY_ANALYTICS_ENTRY_BROWSER_PASS width='+width)
+ }
+}finally{await browser.close()}
