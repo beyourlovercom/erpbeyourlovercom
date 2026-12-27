@@ -21,6 +21,13 @@ final class ErpShellNavigation
                     'route' => 'analytics.entry', 'permission' => 'marketing.view',
                     'internal_only' => true, 'full_page' => true, 'placeholder' => false,
                 ];
+                if (\App\Modules\Marketing\Experience\Controllers\SeoNativeEntryController::nativeEntryUrl() !== null) {
+                    $item['children'][] = [
+                        'key' => 'marketing-seo', 'label' => 'SEO 系统', 'path' => '/seo',
+                        'route' => 'seo.native.entry', 'permission' => 'marketing.view',
+                        'internal_only' => true, 'full_page' => true, 'placeholder' => false,
+                    ];
+                }
             }
             return $item;
         });
