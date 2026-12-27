@@ -1,0 +1,41 @@
+name: Andy Private App Access Policy V1
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/Identity/Experience/Controllers/AndyAppAccessController.php'
+      - 'app/Modules/Identity/Experience/Routes/web.php'
+      - 'app/Modules/Identity/Infrastructure/Models/User.php'
+      - 'app/Modules/Identity/Application/DealerAccountAccess.php'
+      - 'config/andy-app-access.php'
+      - 'tests/Feature/AndyAppAccessPolicyTest.php'
+      - '.github/workflows/andy-app-access-policy-v1.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  private-app-policy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, bcmath, pdo_sqlite, sqlite3, zip
+          coverage: none
+      - name: Install locked dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: HMAC, replay, identity and immediate revocation tests
+        env:
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ':memory:'
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php vendor/bin/phpunit tests/Feature/AndyAppAccessPolicyTest.php
+          vendor/bin/pint --test app/Modules/Identity/Experience/Controllers/AndyAppAccessController.php config/andy-app-access.php tests/Feature/AndyAppAccessPolicyTest.php
