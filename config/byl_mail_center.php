@@ -1,6 +1,8 @@
 <?php
 
 return [
+    // Enable only after the generic 007 MIME worker has the matching CID contract.
+    'inline_images_enabled' => env('BYL_MAIL_INLINE_IMAGES_ENABLED', false),
     'conversation_enabled' => env('BYL_MAIL_CONVERSATION_ENABLED', false),
     'customer_communication_enabled' => env('BYL_MAIL_CUSTOMER_COMMUNICATION_ENABLED', false),
     'read_sync' => [

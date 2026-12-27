@@ -217,7 +217,7 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         expect(w.get('.modal .reply-quote iframe').attributes('srcdoc')).toContain('Original synthetic table')
         expect(w.get('.modal .reply-quote iframe').attributes('sandbox')).toBe('')
         expect(w.get('.modal .reply-attribution').text()).toContain('B@example.test')
-        await w.get('.modal textarea').setValue('Typed reply')
+        await editCompose(w,'Typed reply')
         await w.get('.modal form').trigger('submit')
         await flushPromises()
         expect(w.get('.send-confirm').text()).toContain('本次实际发送正文（HTML')
@@ -238,10 +238,32 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         expect(data.message.attachments).toEqual([])
     })
 
+    it('preserves rich Vita reply through preview/back and does not grant attachments',async()=>{
+        const w=await openReply('Original plain body',originalHtml)
+        expect(w.get('.modal button[aria-label="添加附件"]').attributes('disabled')).toBeDefined()
+        expect(w.find('.modal input[type=file]').exists()).toBe(false)
+        const body=w.get('.modal [contenteditable]')
+        body.element.innerHTML='<b>Rich fixture</b><span style="color:#ff0000"> red</span>'
+        await body.trigger('input')
+        await w.get('.modal form').trigger('submit');await flushPromises()
+        expect(w.get('.send-confirm iframe').attributes('srcdoc')).toContain('<b>Rich fixture</b>')
+        await w.findAll('.send-confirm button').find(btn=>btn.text()==='返回编辑')!.trigger('click')
+        expect(w.get('.modal [contenteditable] b').text()).toBe('Rich fixture')
+        await w.get('.modal form').trigger('submit');await flushPromises()
+        transport.post.mockResolvedValue({data:{id:'synthetic-job',status:'queued'}})
+        await w.findAll('.send-confirm button').find(btn=>btn.text()==='确认发送')!.trigger('click')
+        await flushPromises()
+        const data=transport.post.mock.calls.at(-1)![1]
+        expect(data.message.body_html).toContain('<b>Rich fixture</b>')
+        expect(data.message.body_html).toContain('color:rgb(255, 0, 0)')
+        expect(data.message.body).toContain('Rich fixture red')
+        expect(data.message.attachments).toEqual([])
+    })
+
     it('does not silently use From when Reply-To is ambiguous', async()=>{
         const w=await openReply('Original',originalHtml,null,'reply_target_ambiguous')
         expect(w.get('.modal input[readonly]').element).toHaveProperty('value','')
-        await w.get('.modal textarea').setValue('Typed reply')
+        await editCompose(w,'Typed reply')
         await w.get('.modal form').trigger('submit');await flushPromises()
         expect(w.find('.send-confirm').exists()).toBe(false)
         expect(w.text()).toContain('原邮件包含多个或不明确的回复地址')
@@ -253,7 +275,7 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         await expandQuote(w)
         await w.findAll('.modal .reply-quote button').find(btn => btn.text() === '移除引用')!.trigger('click')
         expect(w.find('.modal .reply-quote').exists()).toBe(false)
-        await w.get('.modal textarea').setValue('Reply without quote')
+        await editCompose(w,'Reply without quote')
         await w.get('.modal form').trigger('submit')
         await flushPromises()
         expect(w.find('.send-confirm .reply-quote').exists()).toBe(false)
@@ -270,7 +292,7 @@ describe('Mail Workspace reply quote preview and exact outgoing transport', () =
         await expandQuote(w)
         expect(w.get('.modal .reply-quote iframe').attributes('srcdoc')).toContain('Original synthetic table')
         expect(w.get('.modal .reply-quote').text()).toContain('发送时保留原格式引用')
-        await w.get('.modal textarea').setValue('Body only')
+        await editCompose(w,'Body only')
         await w.get('.modal form').trigger('submit')
         await flushPromises()
         expect(w.get('.send-confirm iframe').attributes('srcdoc')).toContain('Original synthetic table')
@@ -303,7 +325,7 @@ describe('actual sender signature snapshot',()=>{
         expect(w.find('.draft-signature iframe').exists()).toBe(false)
         expect(w.find('.compose-copy-fields').exists()).toBe(false)
         if(removed)await w.get('.draft-signature .signature-head button').trigger('click')
-        await w.get('.modal textarea').setValue('Typed response')
+        await editCompose(w,'Typed response')
         await w.get('.modal form').trigger('submit');await flushPromises()
         const preview=w.get('.send-confirm iframe').attributes('srcdoc')!
         expect(preview.includes('Vita approved signature')).toBe(!removed)
@@ -336,7 +358,7 @@ describe('compact compose recipients', () => {
         await details.findAll('input')[1].setValue('bcc@example.test')
         ;(details.element as HTMLDetailsElement).open=false
         expect(details.get('summary').text()).toContain('均已填写')
-        await w.get('.modal textarea').setValue('Synthetic reply')
+        await editCompose(w,'Synthetic reply')
         await w.get('.modal form').trigger('submit');await flushPromises()
         expect(w.get('.send-confirm').text()).toContain('cc@example.test')
         expect(w.get('.send-confirm').text()).toContain('bcc@example.test')
@@ -884,7 +906,7 @@ describe('Vita operation-scoped uncertainty recovery',()=>{
     async function beginReply(w:ReturnType<typeof view>,subject='Synthetic A'){
         await rowButton(w,subject).trigger('click');await flushPromises()
         await w.findAll('.exmail-reader-bar button').find(b=>b.text()==='回复')!.trigger('click');await flushPromises()
-        await w.get('.modal textarea').setValue('Typed private fixture')
+        await editCompose(w,'Typed private fixture')
         await w.get('.modal form').trigger('submit');await flushPromises()
         await w.findAll('.send-confirm button').find(b=>b.text()==='确认发送')!.trigger('click');await flushPromises()
     }
@@ -902,7 +924,7 @@ describe('Vita operation-scoped uncertainty recovery',()=>{
         const other=w.findAll('.exmail-reader-bar button').find(b=>b.text()==='回复')!
         expect(other.attributes('disabled')).toBeUndefined()
         await other.trigger('click');await flushPromises()
-        expect(w.find('.modal textarea').exists()).toBe(true)
+        expect(w.find('.modal [contenteditable]').exists()).toBe(true)
         await w.findAll('.modalheader button').find(b=>b.text()==='关闭')!.trigger('click')
         await rowButton(w,'Synthetic A').trigger('click');await flushPromises()
         await w.findAll('.exmail-reader-bar button').find(b=>b.text()==='回复')!.trigger('click');await flushPromises()
@@ -951,7 +973,7 @@ describe('Vita operation-scoped uncertainty recovery',()=>{
         expect(t.sentPayloads).toHaveLength(1)
         expect(w.text()).toContain('发送已明确失败')
         await w.findAll('.modal button').find(b=>b.text()==='恢复编辑失败草稿')!.trigger('click');await flushPromises()
-        expect(w.get('.modal textarea').element).toHaveProperty('value','Typed private fixture')
+        expect(w.get('.modal [contenteditable]').element).toHaveProperty('textContent','Typed private fixture')
         expect(t.sentPayloads).toHaveLength(1)
         await w.get('.modal form').trigger('submit');await flushPromises()
         t.enableSend()
@@ -964,7 +986,7 @@ describe('Vita operation-scoped uncertainty recovery',()=>{
         const basePost=transport.post.getMockImplementation()!
         transport.post.mockImplementation((url:string,request:unknown)=>url.endsWith('/outbox')?Promise.reject({response:{status:422}}):basePost(url,request))
         const w=current=view(true,false,scopedRows,false,false,true,true);await flushPromises();await beginReply(w)
-        expect(w.get('.modal textarea').element).toHaveProperty('value','Typed private fixture')
+        expect(w.get('.modal [contenteditable]').element).toHaveProperty('textContent','Typed private fixture')
         expect(w.text()).toContain('请检查填写内容')
         expect(w.text()).not.toContain('待核实或失败的发送操作')
         expect(t.sentPayloads).toHaveLength(0)
@@ -1073,11 +1095,11 @@ describe('Unread handling session identity freeze',()=>{
         expect(w.findAll('.exmail-message-row')).toHaveLength(2)
         await rowButton(w,'Unread 1').trigger('click');await flushPromises()
         await w.findAll('.exmail-reader-bar button').find(b=>b.text()==='回复')!.trigger('click');await flushPromises()
-        await w.get('.modal textarea').setValue('Draft survives')
+        await editCompose(w,'Draft survives')
         const before=f.listCalls.length
         window.dispatchEvent(new Event('online'));await flushPromises()
         expect(f.listCalls).toHaveLength(before)
-        expect(w.get('.modal textarea').element).toHaveProperty('value','Draft survives')
+        expect(w.get('.modal [contenteditable]').element).toHaveProperty('textContent','Draft survives')
     })
     it('authoritative deletion and revocation remove ghost data rather than pinning content',async()=>{
         const f=fixture();const w=current=view(true,false,f.rows,false,false,true,true);await flushPromises()
@@ -1313,3 +1335,5 @@ describe('Exact customer mailbox communication view',()=>{
         expect(w.get('[aria-label="相关邮件卡片"]').text()).not.toContain('Order two newer')
     })
 })
+
+async function editCompose(w:any,text:string){const el=w.get('.modal [contenteditable]');el.element.textContent=text;await el.trigger('input')}

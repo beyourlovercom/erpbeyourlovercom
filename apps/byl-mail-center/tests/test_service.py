@@ -195,6 +195,29 @@ class TestService(unittest.TestCase):
         self.store.grant("admin","m1","alice",True,False,True)
         self.assertFalse(self.store.claim(res["id"]))
         self.assertEqual(403,self.call("POST",path,data=data)[0])
+    def test_inline_image_exact_queue_receipt_no_duplicate_mime(self):
+        from test_protocols import FakeSMTP
+        from protocols import send_one
+        from email import policy
+        from email.parser import BytesParser
+        cid="byl-"+"b"*32+"@inline.local"
+        item={"name":"pixel.png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+iV1sAAAAASUVORK5CYII=","cid":cid,"mime":"image/png"}
+        data={"idempotency_key":"inline-fixture","message":{"to":["recipient@example.test"],"subject":"Fixture","body":"[图片：pixel.png]","body_html":'<div><img src="cid:'+cid+'"></div>',"attachments":[item]}}
+        path="/v1/mailboxes/m1/outbox"
+        status,res=self.call("POST",path,data=data)
+        self.assertEqual(202,status)
+        self.assertEqual(res["id"],self.call("POST",path,data=data)[1]["id"])
+        self.assertEqual(403,self.call("POST",path,"bob",data)[0])
+        fake=FakeSMTP("ok")
+        self.assertEqual("accepted",send_one(self.store,res["id"],factory=fake))
+        self.assertEqual("accepted",self.call("GET",path+"/"+res["id"])[1]["status"])
+        self.assertIsNone(send_one(self.store,res["id"],factory=fake))
+        self.assertEqual(1,fake.data_calls)
+        msg=BytesParser(policy=policy.default).parsebytes(fake.raw)
+        self.assertEqual(1,len([part for part in msg.walk() if part.get("Content-ID")=="<"+cid+">"]))
+        self.assertEqual(res["id"],self.call("POST",path,data=data)[1]["id"])
+        self.assertEqual(1,fake.data_calls)
+
     def test_actual_loopback_http(self):
         server=make_server(self.service)
         t=threading.Thread(target=server.serve_forever,daemon=True)

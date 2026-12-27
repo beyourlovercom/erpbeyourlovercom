@@ -129,6 +129,7 @@ final class MailboxWorkspaceController
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','support_sync','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
             'signatureEnabled' => true,
+            'inlineImagesEnabled' => config('byl_mail_center.inline_images_enabled') === true && empty($row['send_address']),
             'conversationEnabled' => config('byl_mail_center.conversation_enabled') === true,
             'customerCommunicationEnabled' => config('byl_mail_center.customer_communication_enabled')===true && config('byl_mail_center.conversation_enabled')===true,
             'readOnlySupport' => $mailbox === SupportTriageAccess::mailbox() && !SupportTriageAccess::allows($request->user()),
@@ -602,15 +603,20 @@ final class MailboxWorkspaceController
             'message.body'=>['present','nullable','string','max:250000'],
             'message.body_html'=>['sometimes','required','string','max:250000'],
             'message.attachments'=>['sometimes','array','max:8'],
-            'message.attachments.*'=>['required','array:name,data'],
+            'message.attachments.*'=>['required','array:name,data,cid,mime'],
             'message.attachments.*.name'=>['required','string','max:200'],
             'message.attachments.*.data'=>['present','nullable','string','max:6990512'],
+            'message.attachments.*.cid'=>['sometimes','required','string','regex:/^byl-[a-f0-9]{32}@inline\\.local$/D'],
+            'message.attachments.*.mime'=>['sometimes','required','in:image/png,image/jpeg,image/gif'],
         ]);
         $forwardSource=$data['forward_source']??null;unset($data['forward_source']);
         abort_if($forwardSource!==null&&isset($data['reply_to']),422);
         abort_if($forwardSource!==null&&!$vita,403);
         $data['message']['body']??='';
         foreach ($data['message']['attachments']??[] as $i=>$item) {
+            if (array_key_exists('cid', $item) || array_key_exists('mime', $item)) {
+                abort_unless(config('byl_mail_center.inline_images_enabled') === true && isset($item['cid'], $item['mime']), 422);
+            }
             $data['message']['attachments'][$i]['data']??='';
         }
         // Canonical recipient, MIME, reply identity and aggregate-size checks

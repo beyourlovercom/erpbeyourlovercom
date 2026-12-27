@@ -334,6 +334,31 @@ final class MailboxSettingsTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_inline_image_gate_keeps_legacy_attachments_and_rejects_unpaired_metadata(): void
+    {
+        $this->pilot();
+        config(['byl_mail_center.workspace_pilot'=>true, 'byl_mail_center.inline_images_enabled'=>false]);
+        $u=User::factory()->create(['is_active'=>true]);
+        $path='/v1/mailboxes/'.self::MAILBOX.'/outbox';
+        Http::fake(['http://127.0.0.1:19876'.$path=>Http::response(['id'=>str_repeat('b',32),'status'=>'queued'],202)]);
+        $url='/account/mailboxes/'.self::MAILBOX.'/workspace/outbox';
+        $cid='byl-'.str_repeat('a',32).'@inline.local';
+        $message=['to'=>['recipient@example.test'],'subject'=>'Fixture','body'=>'[image]',
+            'body_html'=>'<div><img src="cid:'.$cid.'"></div>',
+            'attachments'=>[['name'=>'pixel.png','data'=>'YQ==','cid'=>$cid,'mime'=>'image/png']]];
+        $this->actingAs($u)->postJson($url,['idempotency_key'=>'inline-one','message'=>$message])->assertStatus(422);
+        Http::assertNothingSent();
+        config(['byl_mail_center.inline_images_enabled'=>true]);
+        $unpaired=$message;unset($unpaired['attachments'][0]['mime']);
+        $this->postJson($url,['idempotency_key'=>'inline-two','message'=>$unpaired])->assertStatus(422);
+        $this->postJson($url,['idempotency_key'=>'inline-three','message'=>$message])->assertStatus(202);
+        Http::assertSent(fn($r)=>$r['message']['attachments'][0]['cid']===$cid && $r['message']['attachments'][0]['mime']==='image/png');
+        config(['byl_mail_center.inline_images_enabled'=>false]);
+        $legacy=$message;unset($legacy['body_html'],$legacy['attachments'][0]['cid'],$legacy['attachments'][0]['mime']);
+        $this->postJson($url,['idempotency_key'=>'legacy','message'=>$legacy])->assertStatus(202);
+        Http::assertSentCount(2);
+    }
+
     public function test_admin_grant_only_existing_active_internal_user(): void
     {
         $this->pilot();

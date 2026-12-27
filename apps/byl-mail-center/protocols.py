@@ -67,16 +67,14 @@ def prepare(data, parent=None):
     if not isinstance(body, str) or "\x00" in body or len(body.encode("utf-8")) > 250000:
         raise ValueError("invalid body")
     result["body"] = body
-    if "body_html" in data:
-        from mail_outbound_html import validate_outbound_html
-        result["body_html"] = validate_outbound_html(data["body_html"])
     result["attachments"] = []
     items = data.get("attachments", [])
     if not isinstance(items, list) or len(items) > 8:
         raise ValueError("invalid attachments")
     total = 0
+    inline_ids = set()
     for item in items:
-        strict_fields(item, ("name", "data"))
+        strict_fields(item, ("name", "data"), ("cid", "mime"))
         name = header(item["name"], 200)
         if "/" in name or "\\" in name or name in (".", ".."):
             raise ValueError("invalid filename")
@@ -84,7 +82,22 @@ def prepare(data, parent=None):
         total += len(raw)
         if total > MAX_ATTACHMENT:
             raise ValueError("attachment total too large")
-        result["attachments"].append({"name": name, "data": base64.b64encode(raw).decode("ascii")})
+        attachment = {"name": name, "data": base64.b64encode(raw).decode("ascii")}
+        if "cid" in item or "mime" in item:
+            cid, mime = item.get("cid"), item.get("mime")
+            signatures = {"image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff", "image/gif": b"GIF8"}
+            if (not isinstance(cid, str) or not re.fullmatch(r"byl-[a-f0-9]{32}@inline\.local", cid)
+                    or cid in inline_ids or not isinstance(mime, str) or mime not in signatures
+                    or not raw.startswith(signatures[mime])):
+                raise ValueError("invalid inline raster attachment")
+            inline_ids.add(cid)
+            attachment.update(cid=cid, mime=mime)
+        result["attachments"].append(attachment)
+    if "body_html" in data:
+        from mail_outbound_html import validate_outbound_html
+        result["body_html"] = validate_outbound_html(data["body_html"], inline_ids)
+    elif inline_ids:
+        raise ValueError("inline image requires HTML body")
     if not body.strip() and not items:
         raise ValueError("empty content")
     if parent is not None:
@@ -121,7 +134,16 @@ def envelope(sender, job, payload):
     msg.set_content(validated["body"])
     if "body_html" in validated:
         msg.add_alternative(validated["body_html"], subtype="html")
+    inline = [item for item in validated["attachments"] if "cid" in item]
+    if inline:
+        html = msg.get_body(preferencelist=("html",))
+        for item in inline:
+            html.add_related(b64_decode(item["data"], MAX_ATTACHMENT), maintype="image",
+                             subtype=item["mime"].split("/")[1], cid="<"+item["cid"]+">",
+                             filename=item["name"], disposition="inline")
     for item in validated["attachments"]:
+        if "cid" in item:
+            continue
         msg.add_attachment(b64_decode(item["data"], MAX_ATTACHMENT),
                            maintype="application", subtype="octet-stream", filename=item["name"])
     raw = msg.as_bytes(policy=policy.SMTP)

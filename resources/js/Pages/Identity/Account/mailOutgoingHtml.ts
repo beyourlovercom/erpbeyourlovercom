@@ -1,7 +1,7 @@
 import { appendMailQuote } from './mailWorkspacePresentation'
 
 const escape = (s:string) => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#x27;')
-export function textHtmlBlock(text:string):string {
+export function textHtmlInline(text:string):string {
     // Only deliberate literal http(s) URLs in typed text become links.
     const out=text.replace(/\r\n?/g,'\n').split(/(https?:\/\/[^\s<>"']+)/gi).map((part,i)=>{
         if(i%2===0)return escape(part).replaceAll('\n','<br>')
@@ -13,16 +13,19 @@ export function textHtmlBlock(text:string):string {
         }catch{/* display as text */}
         return escape(part)
     }).join('')
-    return '<div style="white-space:pre-wrap;overflow-wrap:anywhere">'+out+'</div>'
+    return out
 }
-export function buildOutgoingMail(body:string,quote:string,richQuote:string,attribution:string,signature: string | {html:string;text:string} = '', allowQuoteOnly = false) {
+export function textHtmlBlock(text:string):string {
+    return '<div style="white-space:pre-wrap;overflow-wrap:anywhere">'+textHtmlInline(text)+'</div>'
+}
+export function buildOutgoingMail(body:string,quote:string,richQuote:string,attribution:string,signature: string | {html:string;text:string} = '', allowQuoteOnly = false, bodyRich = '') {
     const configured=typeof signature==='object'&&signature.html&&signature.text ? signature : null
     const withSignature=configured?body+'\n\n'+configured.text:body
     const includeQuote=Boolean((body.trim() || allowQuoteOnly) && (quote || richQuote))
     const plainQuote=quote || (richQuote ? attribution+"\n> [原格式引用，请查看 HTML 版本]" : "")
     const basePlain=includeQuote && !withSignature.trim() ? plainQuote : appendMailQuote(withSignature,includeQuote ? plainQuote : '')
     let plain=basePlain
-    let html=textHtmlBlock(body)
+    let html=bodyRich || textHtmlBlock(body)
     // The outbound validator grants fixed brand images and flex only within this single, top-level signature.
     if(configured)html+='<hr><div data-byl-signature="v1">'+configured.html+'</div>'
     if(includeQuote){

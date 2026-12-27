@@ -26,7 +26,9 @@ describe('delegated mailbox original-format parity',()=>{
             await quote.trigger('toggle')
             expect(w.find('.greta-form .reply-quote iframe').exists()).toBe(rich)
             if(rich) expect(w.get('.greta-form .reply-quote iframe').attributes('sandbox')).toBe('')
-            await w.get('.greta-form textarea').setValue('Synthetic reply')
+            expect(w.get('.greta-form button[aria-label="添加附件"]').attributes('disabled')).toBeDefined()
+            if(rich){const body=w.get('.greta-form [contenteditable]');body.element.innerHTML='<b>Synthetic reply</b>';await body.trigger('input')}
+            else await editCompose(w,'Synthetic reply')
             await w.get('.greta-form').trigger('submit')
             await flushPromises()
             const preview=w.get('.greta-form iframe').attributes('srcdoc')!
@@ -46,6 +48,7 @@ describe('delegated mailbox original-format parity',()=>{
             expect(payload.body_html).toContain('data-byl-signature="v1"')
             expect(payload.body_html).toContain('<img src="https://www.beyourlover.com/wp-content/uploads/2025/08/email-icon07.png"')
             expect(payload.body_html).not.toContain('data:image/png')
+            if(rich)expect(payload.body_html).toContain('<b>Synthetic reply</b>')
             expect(payload.body.split('Greta approved fixture signature')).toHaveLength(2)
             expect(payload.erp_signature).toBe(true)
             expect(payload).not.toHaveProperty('signature_token')
@@ -54,3 +57,5 @@ describe('delegated mailbox original-format parity',()=>{
         }finally{w.unmount()}
     })
 })
+
+async function editCompose(w:any,text:string){const el=w.get('.greta-form [contenteditable]');el.element.textContent=text;await el.trigger('input')}

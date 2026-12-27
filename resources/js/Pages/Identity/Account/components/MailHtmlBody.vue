@@ -13,7 +13,7 @@ const srcdoc = computed(() => '<!doctype html><html><head><meta charset="utf-8">
 </script>
 <template>
     <div class="mail-html-body">
-        <div class="mail-html-toolbar"><button type="button" @click="plainMode = !plainMode">{{ plainMode ? '原格式' : '纯文本' }}</button><span v-if="!plainMode">{{outgoing?'仅允许公司签名图标，其他外部图片与活动内容已隔离':'外部图片与活动内容已隔离'}}</span></div>
+        <div class="mail-html-toolbar"><button type="button" @click="plainMode = !plainMode">{{ plainMode ? '原格式' : '纯文本' }}</button><span v-if="!plainMode">{{outgoing?'本次正文图片与公司签名图标；其他外部图片与活动内容已隔离':'外部图片与活动内容已隔离'}}</span></div>
         <p v-if="plainMode" class="mail-html-plain">{{ plain || '（无纯文本正文）' }}</p>
         <iframe v-else title="邮件原格式正文" :tabindex="outgoing ? -1 : undefined" :inert="outgoing || undefined" sandbox="" referrerpolicy="no-referrer" :srcdoc="srcdoc"></iframe>
     </div>
