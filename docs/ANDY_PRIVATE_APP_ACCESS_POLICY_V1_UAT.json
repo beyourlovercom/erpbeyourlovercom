@@ -1,0 +1,16 @@
+{
+  "pass": true,
+  "realLaravelEndpoint": true,
+  "realRedis": true,
+  "tlsVerified": true,
+  "independentAppKeys": true,
+  "concurrentRequests": 16,
+  "accepted": 1,
+  "replayRejected": 15,
+  "liveFixtureRoleRevoke": true,
+  "fixtureRestored": true,
+  "disabledAccountDenied": true,
+  "production": false,
+  "actualErpCallback": false,
+  "checked_at_utc": "2026-12-27T04:52:31.777500+00:00"
+}
