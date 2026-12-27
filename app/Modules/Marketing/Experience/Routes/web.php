@@ -12,6 +12,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
 Route::middleware(['web', 'auth', 'can:marketing.view'])->group(function (): void {
     Route::get('/marketing', [MarketingController::class, 'overview'])->name('shell.marketing');
+    Route::get('/seo', \App\Modules\Marketing\Experience\Controllers\SeoNativeEntryController::class)->name('seo.native.entry');
     Route::middleware('can:marketing.operate')->prefix('marketing/reviews')->group(function (): void {
         Route::get('/', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'index'])->name('marketing.reviews');
         Route::post('/pull', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'pull'])->middleware('can:sync.operate')->name('marketing.reviews.pull');

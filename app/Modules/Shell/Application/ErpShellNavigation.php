@@ -14,13 +14,21 @@ final class ErpShellNavigation
 
     public function for(Authenticatable $user): array
     {
-        $items = collect(config('erp_shell_navigation'))->map(function (array $item): array {
+        $items = collect(config('erp_shell_navigation'))->map(function (array $item) use ($user): array {
             if (($item['key'] ?? null) === 'marketing') {
                 $item['children'][] = [
                     'key' => 'marketing-analytics', 'label' => '分析系统', 'path' => '/ana',
                     'route' => 'analytics.entry', 'permission' => 'marketing.view',
                     'internal_only' => true, 'full_page' => true, 'placeholder' => false,
                 ];
+                if (\App\Modules\Marketing\Experience\Controllers\SeoNativeEntryController::allows($user)
+                    && \App\Modules\Marketing\Experience\Controllers\SeoNativeEntryController::nativeEntryUrl() !== null) {
+                    $item['children'][] = [
+                        'key' => 'marketing-seo', 'label' => 'SEO 系统', 'path' => '/seo',
+                        'route' => 'seo.native.entry', 'permission' => 'marketing.view',
+                        'internal_only' => true, 'full_page' => true, 'placeholder' => false,
+                    ];
+                }
             }
             return $item;
         });

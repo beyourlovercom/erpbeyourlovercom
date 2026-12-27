@@ -47,6 +47,7 @@ final class MarketingController
         return Inertia::render('Marketing/Overview', [
             'canManageEmails' => $request->user()->can('marketing.emails.view') || $request->user()->can('system.permissions.manage'),
             'canAccessAnalytics' => \App\Modules\Traffic\Experience\Controllers\AnalyticsEntryController::allows($request->user()),
+            'canAccessSeo' => SeoNativeEntryController::allows($request->user()) && SeoNativeEntryController::nativeEntryUrl() !== null,
             'metrics' => [
                 'subscribers' => MarketingSubscriber::query()->count(),
                 'subscriptions' => DB::table('marketing_subscriptions')->count(),
