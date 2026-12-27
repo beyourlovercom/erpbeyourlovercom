@@ -11,13 +11,23 @@ final class SeoNativeEntryController
 {
     public static function allows(mixed $user): bool
     {
-        return $user instanceof User && $user->is_active
+        $allowedIds = config('andy-app-access.apps.seo.allowed_erp_ids', []);
+
+        return self::livePolicyReady() && $user instanceof User && $user->is_active
+            && is_array($allowedIds) && in_array((string) $user->getKey(), $allowedIds, true)
             && ! DealerAccountAccess::external($user) && $user->can('marketing.view');
+    }
+
+    private static function livePolicyReady(): bool
+    {
+        return config('andy-app-access.enabled') === true
+            && config('andy-app-access.private_transport_verified') === true
+            && config('andy-app-access.apps.seo.enabled') === true;
     }
 
     public static function nativeEntryUrl(): ?string
     {
-        if (config('seo-native.enabled') !== true || config('seo-native.private_access_verified') !== true) {
+        if (! self::livePolicyReady() || config('seo-native.enabled') !== true || config('seo-native.private_access_verified') !== true) {
             return null;
         }
         $origin = config('seo-native.origin');
