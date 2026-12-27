@@ -8,6 +8,7 @@ import MailHtmlBody from './components/MailHtmlBody.vue'
 import DraftMailSignature from './components/DraftMailSignature.vue'
 import MailFrequentContacts from './components/MailFrequentContacts.vue'
 import { buildOutgoingMail } from './mailOutgoingHtml'
+import MailComposeEditor from './components/MailComposeEditor.vue'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
 import { mailSnippet, makeMailQuote, mailQuoteAttribution } from './mailWorkspacePresentation'
 
@@ -41,10 +42,11 @@ async function open(id: string) {
   })
 }
 const view = ref<'inbox'|'compose'|'sent'|'outbox'>('inbox'), previousFolder = ref<'inbox'|'sent'|'outbox'>('inbox')
-type Draft = { to:string; subject:string; body:string; replyTo:string }
+type Draft = { to:string; subject:string; body:string; rich:string; replyTo:string }
 type Receipt = { id:string; status:string }
 type SentRow = { id:string; subject:string; to:string[]; text:string; body_html?:string; accepted_at:number }
-const draft=ref<Draft>({to:'',subject:'',body:'',replyTo:''}), receipt=ref<Receipt|null>(null), frozen=ref<Record<string,unknown>|null>(null)
+const composeVersion=ref(0)
+const draft=ref<Draft>({to:'',subject:'',body:'',rich:'',replyTo:''}), receipt=ref<Receipt|null>(null), frozen=ref<Record<string,unknown>|null>(null)
 const sent=ref<SentRow[]>([]), sentOpen=ref<SentRow|null>(null), validation=ref(false), quote=ref(''), quoteHtml=ref(''), quoteAttribution=ref(''), outboxSelected=ref(false), sort=ref<'asc'|'desc'>('desc')
 const outgoing=ref<{plain:string;html:string;basePlain:string}|null>(null)
 const signature=ref<{html:string;text:string}|null>(null),signatureLoading=ref(false),signatureError=ref('')
@@ -68,7 +70,8 @@ function composeNew(reply=false){
   if(view.value==='inbox'||view.value==='sent'||view.value==='outbox') previousFolder.value=view.value
   if(frozen.value){view.value='compose';return}
   if(reply&&(!active.value||!message.value))return
-  draft.value={to:'',subject:reply?message.value!.subject:'',body:'',replyTo:reply?active.value:''}
+  composeVersion.value++
+  draft.value={to:'',subject:reply?message.value!.subject:'',body:'',rich:'',replyTo:reply?active.value:''}
   clearQuote();outgoing.value=null
   if(reply&&message.value){
     quote.value=makeMailQuote(message.value.from,message.value.date_header??'',message.value.text)
@@ -93,7 +96,7 @@ async function queue(){
     if(!draft.value.body.trim()||(!draft.value.replyTo&&(!draft.value.to.trim()||!draft.value.subject.trim())))return
     if(!validation.value){
       if(signatureLoading.value||signatureError.value){error.value='请等签名读取完成，或选择本封不附签名。';return}
-      try{outgoing.value=buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'');validation.value=true}
+      try{outgoing.value=buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'',false,draft.value.rich);validation.value=true}
       catch(e){error.value=e instanceof Error?e.message:'签名或正文预览失败'}
       return
     }
@@ -194,10 +197,9 @@ function handleAction(a:ExmailAction){
                 <label>主题<input v-model="draft.subject" :disabled="!!frozen" maxlength="250" required /></label>
               </template>
               <p v-else>回复「{{ draft.subject }}」；使用原信的回复地址，不能手改。</p>
-              <label>正文<textarea v-model="draft.body" :disabled="!!frozen" rows="8" required /></label>
+              <MailComposeEditor :key="composeVersion" v-model="draft.body" v-model:rich="draft.rich" :disabled="!!frozen" />
               <DraftMailSignature v-if="!frozen" :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
               <MailReplyQuote v-if="(quote || quoteHtml) && !frozen" :html="quoteHtml" :plain="quote" :attribution="quoteAttribution" @remove="clearQuote" />
-              <label>附件<input type="file" disabled /></label>
             </template>
             <div class="greta-actions">
               <button v-if="validation && !frozen" type="button" @click="validation=false">返回编辑</button>

@@ -13,6 +13,8 @@ import type {ConversationCard,ConversationBody} from './components/mailConversat
 import DraftMailSignature from './components/DraftMailSignature.vue'
 import MailFrequentContacts from './components/MailFrequentContacts.vue'
 import { buildOutgoingMail } from './mailOutgoingHtml'
+import MailComposeEditor from './components/MailComposeEditor.vue'
+import { inlinePreviewHtml, type ComposeAttachment } from './mailComposeBody'
 import MailTicketManualFlow from './components/MailTicketManualFlow.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
@@ -65,6 +67,7 @@ const props = defineProps<{
     conversationEnabled?: boolean
     customerCommunicationEnabled?: boolean
     signatureEnabled?: boolean
+    inlineImagesEnabled?: boolean
     statusIconsEnabled?: boolean
     readOnlySupport?: boolean
     initialFolder?: string
@@ -596,7 +599,7 @@ function invalidateAccess() {
     appliedQuery.value = ''
     q.value = ''
     results.value = []
-    draft.value = { to: '', cc: '', bcc: '', subject: '', body: '', key: '' }
+    draft.value = { to: '', cc: '', bcc: '', subject: '', body: '', rich:'', key: '' }
     pendingSends.value = []
     clearQuote()
     files.value = []
@@ -1104,8 +1107,9 @@ async function change(op: string, ids: number[]) {
         else panel.value = ''
     } catch(e){orders.value=[];orderKnown.value=false;throw e}
 }
-const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', key: '' }),
-    files = ref<File[]>([]),
+const draft = ref({ to: '', cc: '', bcc: '', subject: '', body: '', rich:'', key: '' }),
+    files = ref<ComposeAttachment[]>([]),
+    imageReading=ref(false),
     include = ref<number[]>([]),
     uncertain = ref(false),
     confirmation = ref(false),
@@ -1132,7 +1136,7 @@ async function loadDraftSignature(key:string){
 // remain in volatile component memory and are never persisted in browser storage.
 type SendKind='reply'|'forward'|'compose'
 type SendState='unknown'|'not_claimed'|'pending'|'uncertain'|'failed'|'accepted'|'cancelled'
-type SendPayload={idempotency_key:string;message:{to:string[];cc:string[];bcc:string[];subject:string;body:string;body_html:string;attachments:{name:string;data:string}[]};reply_to?:string;forward_source?:string}
+type SendPayload={idempotency_key:string;message:{to:string[];cc:string[];bcc:string[];subject:string;body:string;body_html:string;attachments:{name:string;data:string;cid?:string;mime?:string}[]};reply_to?:string;forward_source?:string}
 type DraftSnapshot={draft:typeof draft.value;mode:string;quote:string;quoteHtml:string;quoteAttribution:string;signature:typeof signature.value}
 type SendOperation={key:string;kind:SendKind;source:string|null;at:number;state:SendState;job?:string;failureReason?:string|null;smtpCode?:number|null;payload?:SendPayload;snapshot?:DraftSnapshot}
 const RECOVERY_TTL=48*60*60*1000
@@ -1303,6 +1307,7 @@ function compose(mode: string) {
         cc: '',
         bcc: '',
         subject: m && (reply || forward) ? (reply ? (/^re:/i.test(m.subject) ? '' : 'Re: ') : 'Fwd: ') + m.subject : '',
+        rich:'',
         body: forward && m && !sendMode.value.vita ? '\n\n---------- 转发邮件 ----------\n' + m.from + '\n' + m.subject + '\n' + m.text : '',
     }
     if (reply && m) {
@@ -1328,7 +1333,7 @@ async function encoded(file: Blob) {
     })
 }
 function confirmCompose() {
-    if (!props.account.send || !props.account.enabled || uncertain.value || busy.value) return
+    if (!props.account.send || !props.account.enabled || uncertain.value || busy.value || imageReading.value) return
     if (panel.value === '转发' && sendMode.value.vita && !draft.value.body.trim() && !quote.value && !quoteHtml.value) { error.value='请输入转发说明或保留原邮件正文。';return }
     if (panel.value === '回复' && sendMode.value.vita) {
         const target=replyRecipient(selected.value,activeRow.value?.folder || view.value,true)
@@ -1337,8 +1342,9 @@ function confirmCompose() {
         }
     }
     if(signatureLoading.value||signatureError.value){error.value='请等签名读取完成，或选择本封不附签名。';return}
+    if(files.value.length+include.value.length>8||files.value.reduce((n,f)=>n+f.file.size,0)>5242880){error.value='附件与正文图片合计最多 8 件、5 MB';return}
     error.value = ''
-    try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'',panel.value==='转发' && sendMode.value.vita) }
+    try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'',panel.value==='转发' && sendMode.value.vita,draft.value.rich) }
     catch(e) { error.value=e instanceof Error?e.message:'邮件预览失败';return }
     confirmation.value = true
 }
@@ -1352,16 +1358,16 @@ async function send() {
     const addresses = (s: string) => s.split(/[,;，；\s]+/).filter(Boolean)
     const items = props.account.send_address ? [] : [...files.value]
     const check = () => {
-        if (items.length > 8 || items.reduce((n, f) => n + f.size, 0) > 5242880)
+        if (items.length > 8 || items.reduce((n, f) => n + f.file.size, 0) > 5242880)
             throw new Error('附件最多 8 件，合计 5 MB')
     }
     check()
     for (const part of props.account.send_address ? [] : include.value) {
         const blob = (await axios.get(attachment(part), { responseType: 'blob' })).data
-        items.push(new File([blob], selected.value!.attachments.find((a) => a.part === part)!.name))
+        items.push({file:new File([blob], selected.value!.attachments.find((a) => a.part === part)!.name)})
         check()
     }
-    const attachments = await Promise.all(items.map(async (f) => ({ name: f.name, data: await encoded(f) })))
+    const attachments = await Promise.all(items.map(async (f) => ({ name: f.file.name, data: await encoded(f.file), ...(f.cid?{cid:f.cid,mime:f.file.type}:{}) })))
     const message = {
         to: addresses(d.to),
         cc: addresses(d.cc),
@@ -1653,7 +1659,7 @@ async function send() {
                                 <dt>主题</dt><dd>{{ draft.subject }}</dd><dt>附件</dt><dd>{{ files.length + include.length }} 个</dd></dl>
                             <div v-if="outgoing" class="reply-send-preview">
                                 <strong>本次实际发送正文（HTML，附纯文本兼容版）</strong>
-                                <MailHtmlBody :html="outgoing.html" :plain="outgoing.plain" outgoing />
+                                <MailHtmlBody :html="inlinePreviewHtml(outgoing.html,files)" :plain="outgoing.plain" outgoing />
                             </div>
                             <p>提交结果不确定时，请先查发送记录，不要重复提交。</p>
                             <div class="modalfooter"><button type="button" @click="confirmation = false">返回编辑</button>
@@ -1676,7 +1682,7 @@ async function send() {
                             </details>
                             <label class="field"
                                 >主题<input v-model="draft.subject" required maxlength="250" /></label
-                            ><label class="field">正文<textarea v-model="draft.body" /></label>
+                            ><MailComposeEditor :key="draft.key" v-model="draft.body" v-model:rich="draft.rich" v-model:files="files" :allow-attachments="!account.send_address" :allow-inline-images="inlineImagesEnabled && !account.send_address" :forwarded-count="include.length" :disabled="uncertain" @update:reading="imageReading=$event" />
                             <DraftMailSignature :key="draft.key" :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
                             <MailReplyQuote v-if="quote || quoteHtml" :html="quoteHtml" :plain="quote"
                                 :attribution="quoteAttribution" @remove="clearQuote" />
@@ -1686,17 +1692,9 @@ async function send() {
                                     {{ a.name }}</label
                                 ></template
                             >
-                            <label v-if="!account.send_address" class="field"
-                                >附件<input
-                                    type="file"
-                                    multiple
-                                    @change="
-                                        files = Array.from(($event.target as HTMLInputElement).files || [])
-                                    " /></label
-                            ><small v-if="!account.send_address">最多 8 件，合计 5 MB</small>
                             <div class="modalfooter">
                                 <button type="button" @click="panel = ''">取消</button
-                                ><button class="primary" :disabled="uncertain || busy">下一步：确认发送</button>
+                                ><button class="primary" :disabled="uncertain || busy || imageReading">下一步：确认发送</button>
                             </div>
                         </form>
                     </div>

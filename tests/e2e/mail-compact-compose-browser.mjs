@@ -52,7 +52,7 @@ try {
   await sign.locator('summary').click();await sign.locator('iframe').waitFor()
   assert.ok((await sign.locator('iframe').getAttribute('srcdoc')).includes('Synthetic signature'))
   await sign.locator('summary').click()
-  await page.locator('.modal textarea').fill('Synthetic message')
+  await page.locator('.modal [contenteditable]').fill('Synthetic message')
   await page.getByRole('button',{name:'下一步：确认发送'}).click()
   const confirmation=page.locator('.send-confirm')
   assert.ok((await confirmation.innerText()).includes('cc@example.test'))

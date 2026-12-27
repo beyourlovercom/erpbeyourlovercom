@@ -3,5 +3,5 @@
 <div id="fixture"></div><script type="module">
 import {createApp,h} from 'vue'
 import MailWorkspace from '../../../resources/js/Pages/Identity/Account/MailWorkspace.vue'
-createApp({render:()=>h(MailWorkspace,{account:{id:'fixture',address:'sender@example.test',send:true,manage:false,sync_days:2,enabled:true,support_readonly:false},canOrders:true,signatureEnabled:true})}).mount('#fixture')
+createApp({render:()=>h(MailWorkspace,{account:{id:'fixture',address:'sender@example.test',send:true,manage:false,sync_days:2,enabled:true,support_readonly:false},canOrders:true,signatureEnabled:true,inlineImagesEnabled:true})}).mount('#fixture')
 </script></html>

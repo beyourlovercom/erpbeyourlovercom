@@ -3,7 +3,8 @@
 Inbound HTML is sanitized separately. Outbound HTML is supplied by the verified
 composer, accepted only within this inert subset, and never rewritten after
 confirmation. Only verified fixed company PNGs inside the composer-marked
-signature are allowed; all quote/CID/data/arbitrary remote images remain blocked.
+signature are allowed; only separately validated raster MIME attachments may be referenced by CID.
+All quote/data/arbitrary remote images remain blocked.
 No forms, scripts or external CSS.
 """
 from html.parser import HTMLParser
@@ -60,11 +61,13 @@ def safe_signature_style(value):
     return ";".join(result)
 
 class ConfirmedHtml(HTMLParser):
-    def __init__(self):
+    def __init__(self, inline_ids=()):
         super().__init__(convert_charrefs=False)
         self.stack = []
         self.signature_active = False
         self.signature_seen = False
+        self.inline_ids = set(inline_ids)
+        self.inline_seen = set()
     def handle_starttag(self, tag, attrs):
         if tag not in ALLOWED_TAGS or len(self.stack) >= 128:
             raise ValueError("unsupported outgoing HTML")
@@ -72,8 +75,8 @@ class ConfirmedHtml(HTMLParser):
         if signature_node:
             self.signature_active = True
             self.signature_seen = True
-        if tag == "img" and not self.signature_active:
-            raise ValueError("image outside outgoing signature")
+        if tag == "img" and not self.signature_active and any(t == "blockquote" for t, _ in self.stack):
+            raise ValueError("image inside outgoing quote")
         seen = set()
         for name, value in attrs:
             if name in seen or not isinstance(value, str):
@@ -81,8 +84,13 @@ class ConfirmedHtml(HTMLParser):
             seen.add(name)
             if signature_node and name == "data-byl-signature":
                 continue
-            if tag == "img" and name == "src" and value in SIGNATURE_ICON_URLS:
-                continue
+            if tag == "img" and name == "src":
+                if self.signature_active and value in SIGNATURE_ICON_URLS:
+                    continue
+                if not self.signature_active and value.startswith("cid:") and value[4:] in self.inline_ids and value[4:] not in self.inline_seen:
+                    self.inline_seen.add(value[4:])
+                    continue
+                raise ValueError("unvalidated outgoing image source")
             if name in TEXT_ATTRS and len(value) <= 512:
                 continue
             if name in SIZE_ATTRS and SIZE.fullmatch(value):
@@ -128,14 +136,16 @@ class ConfirmedHtml(HTMLParser):
     def handle_pi(self, data):
         raise ValueError("unsupported outgoing processing instruction")
 
-def validate_outbound_html(value):
+def validate_outbound_html(value, inline_ids=()):
     if not isinstance(value, str) or not value.strip() or "\x00" in value or len(value.encode("utf-8")) > MAX_OUTBOUND_HTML:
         raise ValueError("invalid outgoing HTML length")
-    parser = ConfirmedHtml()
+    parser = ConfirmedHtml(inline_ids)
     parser.feed(value)
     parser.close()
     if parser.stack:
         raise ValueError("unclosed outgoing HTML")
+    if parser.inline_seen != parser.inline_ids:
+        raise ValueError("unreferenced inline image")
     return value
 
 

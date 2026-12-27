@@ -3,6 +3,7 @@ from email.message import EmailMessage
 from email.parser import BytesParser
 import unittest
 import json
+import base64
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,6 +26,42 @@ class OutboundHtmlTests(unittest.TestCase):
         self.assertEqual(msg.get_body(("plain",)).get_content().replace("\r\n","\n").rstrip("\n"),plain)
         self.assertEqual([a.get_filename() for a in msg.iter_attachments()],["explicit.txt"])
         self.assertEqual(msg.get_body(("html",)).get_content_type(),"text/html")
+    def test_inline_raster_related_mime_and_attachment_validation(self):
+        cid="byl-"+"a"*32+"@inline.local"
+        png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+iV1sAAAAASUVORK5CYII=")
+        item={"name":"pixel.png","data":base64.b64encode(png).decode(),"cid":cid,"mime":"image/png"}
+        html='<div><b>Reply</b><span style="color:#ff0000">red</span><img src="cid:'+cid+'" alt="pixel.png" style="max-width:100%;height:auto"></div>'
+        data={"to":["recipient@example.test"],"subject":"Fixture","body":"Reply red [图片：pixel.png]","body_html":html,
+              "attachments":[item,{"name":"file.txt","data":"YQ=="}]}
+        _,raw=envelope("sender@example.test","job",prepare(data))
+        msg=BytesParser(policy=policy.default).parsebytes(raw)
+        self.assertEqual("multipart/mixed", msg.get_content_type())
+        self.assertEqual("multipart/alternative",msg.get_payload()[0].get_content_type())
+        self.assertEqual("multipart/related",msg.get_payload()[0].get_payload()[1].get_content_type())
+        self.assertEqual(html,msg.get_body(("html",)).get_content().rstrip("\r\n"))
+        self.assertIn("[图片：pixel.png]",msg.get_body(("plain",)).get_content())
+        inline=next(p for p in msg.walk() if p.get("Content-ID"))
+        self.assertEqual("<"+cid+">",inline["Content-ID"])
+        self.assertEqual("inline",inline.get_content_disposition())
+        self.assertEqual(png,inline.get_payload(decode=True))
+        self.assertEqual(["file.txt"],[p.get_filename() for p in msg.iter_attachments()])
+        self.assertIn("data:image/png;base64,",safe_message_html(msg))
+        for bad in [
+            {**data,"attachments":[]},
+            {**data,"attachments":[item,item]},
+            {**data,"attachments":[{**item,"mime":"image/svg+xml"}]},
+            {**data,"attachments":[{**item,"data":"YQ=="}]},
+            {**data,"attachments":[{**item,"cid":"elsewhere"}]},
+            {**data,"body_html":"<div>no image</div>"},
+            {**data,"body_html":html+html},
+            {**data,"body_html":"<blockquote>"+html+"</blockquote>"},
+            {**data,"body_html":'<div data-byl-signature="v1">'+html+'</div>'},
+            {**data,"attachments":[item]*9},
+            {**data,"attachments":[item,{"name":"big","data":base64.b64encode(b"x"*(5*1024*1024)).decode()}]},
+        ]:
+            with self.subTest(keys=list(bad)):
+                with self.assertRaises(ValueError):prepare(bad)
+
     def test_legacy_plain_stays_plain_and_safe_text_signature(self):
         _,raw=envelope("sender@example.test","job",prepare({"to":["recipient@example.test"],"subject":"Old","body":"Legacy"}))
         self.assertIsNone(BytesParser(policy=policy.default).parsebytes(raw).get_body(("html",)))
