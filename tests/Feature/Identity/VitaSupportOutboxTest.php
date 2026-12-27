@@ -175,6 +175,39 @@ class VitaSupportOutboxTest extends TestCase
             && $x->hasHeader('X-BYL-Actor','erp-'.$this->vita->id) && $x->hasHeader('X-BYL-Signature')
             && $x['idempotency_key']==='same-idempotency' && $x['message']['body_html']==='<div>fixture</div>' && !isset($x['message']['from']));
     }
+    public function test_special_attachment_gate_requires_private_capability_before_admission_and_exact_download(): void
+    {
+        $this->withoutVite();
+        $cid='byl-'.str_repeat('a',32).'@inline.local';
+        $png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+iV1sAAAAASUVORK5CYII=';
+        $draft=['idempotency_key'=>'special-fixture','message'=>['to'=>['fixture@example.invalid'],'subject'=>'Fixture','body'=>'[image]',
+            'body_html'=>'<div><img src="cid:'.$cid.'"></div>','attachments'=>[['name'=>'pixel.png','data'=>$png,'cid'=>$cid,'mime'=>'image/png'],['name'=>'file.txt','data'=>'YQ==']]]];
+        $cap=false;
+        Http::fake(function(Request $x)use(&$cap,$cid){
+            if($x->method()==='POST')return Http::response(['id'=>self::JOB,'status'=>'queued'],202);
+            if(str_ends_with($x->url(),'/'.self::JOB.'/attachments/2'))return Http::response(['name'=>'file.txt','data'=>'YQ==']);
+            return Http::response($this->attestation(['capabilities'=>['send'=>true]+($cap?['attachment_contract'=>1]:[])]));
+        });
+        $base='/account/mailboxes/'.self::BOX.'/workspace/outbox';
+        $this->withSession(['_token'=>'special-csrf'])->withHeader('X-CSRF-TOKEN','special-csrf');
+        config(['byl_mail_center.vita_attachments_enabled'=>false]);
+        $this->actingAs($this->vita)->postJson($base,$draft)->assertStatus(422);
+        Http::assertNothingSent();
+        config(['byl_mail_center.vita_attachments_enabled'=>true]);
+        $this->postJson($base,$draft)->assertStatus(422);
+        Http::assertNotSent(fn(Request $x)=>$x->method()==='POST');
+        $this->assertDatabaseCount('mail_center_action_intents',0);
+        $cap=true;
+        $malformed=$draft;unset($malformed['message']['attachments'][0]['mime']);
+        $this->postJson($base,$malformed)->assertStatus(422);
+        $this->assertDatabaseCount('mail_center_action_intents',0);
+        $this->postJson($base,$draft)->assertStatus(202)->assertJsonPath('id',self::JOB);
+        Http::assertSent(fn(Request $x)=>$x->method()==='POST' && $x['message']['attachments'][0]['cid']===$cid && $x->hasHeader('X-BYL-Actor','erp-'.$this->vita->id));
+        $this->assertDatabaseCount('mail_center_action_intents',1);
+        $this->get($base.'/'.self::JOB.'/attachments/2')->assertOk()->assertHeader('Content-Type','application/octet-stream')->assertHeader('X-Content-Type-Options','nosniff')->assertContent('a');
+        $this->actingAs($this->other)->get($base.'/'.self::JOB.'/attachments/2')->assertStatus(409);
+    }
+
     public function test_sanitized_failure_metadata_only(): void
     {
         $job=['id'=>self::JOB,'state'=>'failed','failure_reason'=>'smtp_rcpt','smtp_code'=>550,

@@ -19,15 +19,23 @@ final class VitaSupportOutbox
 
     public function live(User $actor, string $mailbox): bool
     {
-        return $this->call($actor, $mailbox, 'GET')['status'] === 200;
+        return $this->capabilityState($actor, $mailbox)['send'];
     }
 
-    public function call(User $actor, string $mailbox, string $method, ?string $job = null, array $data = [], ?string $forwardSource = null, ?array $operation = null): array
+    public function capabilityState(User $actor, string $mailbox): array
+    {
+        $result=$this->call($actor,$mailbox,'GET');
+        return ['send'=>$result['status']===200,
+            'attachments'=>$result['status']===200 && ($result['data']['attachment_capability']??false)===true];
+    }
+
+    public function call(User $actor, string $mailbox, string $method, ?string $job = null, array $data = [], ?string $forwardSource = null, ?array $operation = null, ?int $part = null): array
     {
         if (! $this->applies($actor, $mailbox) || ! in_array($method, ['GET', 'POST'], true)
             || ($job !== null && ($method !== 'GET' || ! preg_match('/^[a-f0-9]{32}$/D', $job)))
             || ($forwardSource !== null && ($method !== 'POST' || isset($data['reply_to']) || !preg_match('/^[a-f0-9]{32}$/D',$forwardSource)))
             || ($operation !== null && ($method !== 'GET' || $job !== null))
+            || ($part !== null && ($method !== 'GET' || $job===null || $part<1 || $part>8 || $operation!==null))
             || ($method === 'GET' && $data !== []) || ($method === 'POST' && ! $this->composeFields($data))) {
             return ['status' => 403, 'data' => []];
         }
@@ -76,6 +84,11 @@ final class VitaSupportOutbox
                 || count($body['jobs']) > 100) {
                 return ['status' => 503, 'data' => []];
             }
+            $attachmentCapability=config('byl_mail_center.vita_attachments_enabled')===true
+                && ($body['capabilities']['attachment_contract']??null)===1;
+            if($method==='POST' && !empty($data['message']['attachments']) && !$attachmentCapability){
+                return ['status'=>422,'data'=>[]]; // Before local admission, not an uncertain submission.
+            }
             $rows = array_map(fn ($row) => $this->receipt($row), $body['jobs']);
             if (in_array(null, $rows, true)) {
                 return ['status' => 503, 'data' => []];
@@ -120,7 +133,7 @@ final class VitaSupportOutbox
                 $statuses=app(MailCenterStatus::class)->projectJobs($actor,$mailbox,array_column($rows,'id'));
                 foreach($rows as &$r) if(isset($statuses[$r['id']])) $r=array_merge($r,$statuses[$r['id']]);
                 unset($r);
-                return ['status' => 200, 'data' => ['items' => $rows, 'next' => null]];
+                return ['status' => 200, 'data' => ['items' => $rows, 'next' => null]+($attachmentCapability?['attachment_capability'=>true]:[])];
             }
             if($method==='POST') {
                 $origin=$data['reply_to']??$forwardSource;
@@ -136,11 +149,12 @@ final class VitaSupportOutbox
                     return ['status'=>202,'data'=>['id'=>$known['id']??null,'status'=>$known['state']==='pending'?'submitted':($known['state']==='unknown'?'uncertain':$known['state'])]];
                 }
             }
-            $result = $method === 'POST' ? $send('POST', $path, $data) : $send('GET', $path.'/'.$job);
+            $result = $method === 'POST' ? $send('POST', $path, $data) : $send('GET', $path.'/'.$job.($part===null?'':'/attachments/'.$part));
             if (! in_array($result['status'], [200, 201, 202], true)) {
                 if($method==='POST'&&$result['status']<500)return ['status'=>503,'data'=>[]];
                 return ['status' => $result['status'], 'data' => []];
             }
+            if($part!==null)return ['status'=>200,'data'=>is_array($result['data'])?$result['data']:[]];
             $row = $this->receipt($result['data']);
             if (! $row || ($job !== null && $job !== $row['id'])) {
                 return ['status' => 503, 'data' => []];
@@ -188,7 +202,9 @@ final class VitaSupportOutbox
             return false;
         }
         $message = $data['message'] ?? null;
-        return is_array($message) && ! array_diff(array_keys($message), ['to', 'cc', 'bcc', 'subject', 'body', 'body_html'])
+        $fields=['to','cc','bcc','subject','body','body_html'];
+        if(config('byl_mail_center.vita_attachments_enabled')===true)$fields[]='attachments';
+        return is_array($message) && ! array_diff(array_keys($message), $fields)
             && is_array($message['to'] ?? null) && count($message['to']) >= 1
             && is_string($message['subject'] ?? null) && is_string($message['body'] ?? null)
             && (! array_key_exists('body_html', $message) || (is_string($message['body_html']) && strlen($message['body_html']) <= 250000));
@@ -218,7 +234,12 @@ final class VitaSupportOutbox
         $smtpCode = $reason !== null && str_starts_with($reason, 'smtp_') && is_int($row['smtp_code'] ?? null)
             && $row['smtp_code'] >= 400 && $row['smtp_code'] <= 599 ? $row['smtp_code'] : null;
 
-        return ['id' => $row['id'], 'state' => $state, 'failure_reason' => $reason, 'smtp_code' => $smtpCode, 'from' => self::ADDRESS, 'to' => implode(', ', $to), 'snippet' => '',
+        $extra=[];
+        if(is_int($row['attachment_count']??null)&&$row['attachment_count']>=0&&$row['attachment_count']<=8)$extra['attachment_count']=$row['attachment_count'];
+        if($state==='accepted'&&is_string($row['inline_preview']??null)&&strlen($row['inline_preview'])<=1_500_000)$extra['inline_preview']=$row['inline_preview'];
+        if($state==='accepted'&&($row['inline_preview_limited']??false)===true)$extra['inline_preview_limited']=true;
+        if($state==='accepted'&&isset($row['attachment_parts']))$extra['attachment_parts']=MailComposeAttachments::parts($row['attachment_parts']);
+        return $extra+['id' => $row['id'], 'state' => $state, 'failure_reason' => $reason, 'smtp_code' => $smtpCode, 'from' => self::ADDRESS, 'to' => implode(', ', $to), 'snippet' => '',
             'subject' => is_string($row['subject'] ?? null) ? mb_substr($row['subject'], 0, 250) : '',
             'recipient_addresses'=>array_values($to),
             'source_message_id'=>is_string($row['reply_to']??null)&&preg_match('/^[a-f0-9]{32}$/D',$row['reply_to'])?$row['reply_to']:null,

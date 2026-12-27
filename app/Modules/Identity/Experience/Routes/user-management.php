@@ -24,6 +24,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
                 Route::get('/messages/{message}', 'detail')->where('message','[a-f0-9]{32}');
                 Route::get('/messages/{message}/attachments/{part}', 'attachment')->where(['message'=>'[a-f0-9]{32}','part'=>'[0-9]{1,6}']);
                 Route::get('/sent/{job?}', 'sent')->where('job','[a-f0-9]{32}');
+                if (method_exists(\App\Modules\Identity\Experience\Controllers\GretaAliasController::class,'sentAttachment')) {
+                    Route::get('/sent/{job}/attachments/{part}', 'sentAttachment')->where(['job'=>'[a-f0-9]{32}','part'=>'[1-8]'])->middleware('throttle:20,1,greta-sent-attachment');
+                }
                 Route::get('/send-status/{job}', 'composeStatus')->where('job','[a-f0-9]{32}');
                 Route::post('/send', 'compose')->middleware('throttle:10,1,greta-send');
             });
@@ -79,6 +82,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
             Route::get('/messages/{message}', 'message')->where('message','[a-f0-9]{32}')->middleware('throttle:60,1,mail-message')->name('message');
             Route::get('/messages/{message}/attachments/{part}', 'attachment')->where(['message'=>'[a-f0-9]{32}','part'=>'[0-9]{1,6}'])->middleware('throttle:20,1,mail-attachment')->name('attachment');
             Route::get('/outbox/{job?}', 'outbox')->where('job','[a-f0-9]{32}')->middleware('throttle:60,1,mail-outbox')->name('outbox');
+            Route::get('/outbox/{job}/attachments/{part}', 'outboxAttachment')->where(['job'=>'[a-f0-9]{32}','part'=>'[1-8]'])->middleware('throttle:20,1,mail-outbox-attachment')->name('outbox-attachment');
             Route::post('/outbox', 'send')->middleware('throttle:10,1,mail-send')->name('send');
             Route::post('/outbox/recover', 'recoverSend')->middleware('throttle:30,1,mail-send-recover')->name('recover-send');
         });

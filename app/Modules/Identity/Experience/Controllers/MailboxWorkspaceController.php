@@ -116,7 +116,9 @@ final class MailboxWorkspaceController
             abort_unless(($row['enabled'] ?? false) === true
                 && strcasecmp((string) ($row['address'] ?? ''), 'support@beyourlover.com') === 0, 403);
             // Never send this assignee's mail as Support/Andy; Vita's validated sender path is a separate gate.
-            $row['send'] = $this->vitaOutbox->live($request->user(), $mailbox);
+            $vitaCapabilities=$this->vitaOutbox->capabilityState($request->user(), $mailbox);
+            $row['send'] = $vitaCapabilities['send'];
+            $row['attachments_enabled']=$vitaCapabilities['attachments'];
             if ($row['send']) {
                 $row['send_address'] = VitaSupportOutbox::ADDRESS;
             }
@@ -129,7 +131,8 @@ final class MailboxWorkspaceController
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','support_sync','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),
             'signatureEnabled' => true,
-            'inlineImagesEnabled' => config('byl_mail_center.inline_images_enabled') === true && empty($row['send_address']),
+            'inlineImagesEnabled' => empty($row['send_address']) ? config('byl_mail_center.inline_images_enabled') === true : ($row['attachments_enabled']??false)===true,
+            'specialAttachmentsEnabled' => !empty($row['send_address']) && ($row['attachments_enabled']??false)===true,
             'conversationEnabled' => config('byl_mail_center.conversation_enabled') === true,
             'customerCommunicationEnabled' => config('byl_mail_center.customer_communication_enabled')===true && config('byl_mail_center.conversation_enabled')===true,
             'readOnlySupport' => $mailbox === SupportTriageAccess::mailbox() && !SupportTriageAccess::allows($request->user()),
@@ -564,6 +567,16 @@ final class MailboxWorkspaceController
         return $this->respond($this->call($request,$mailbox,'GET','outbox'.($job===null?'':'/'.$job)));
     }
 
+    public function outboxAttachment(Request $request,string $mailbox,string $job,string $part): Response
+    {
+        $actor=$this->actor($request);
+        abort_unless($this->vitaOutbox->applies($actor,$mailbox),403);
+        abort_unless(preg_match('/^[1-8]$/D',$part),404);
+        $result=$this->vitaOutbox->call($actor,$mailbox,'GET',$job,[],null,null,(int)$part);
+        if($result['status']!==200)return $this->respond($result);
+        return \App\Modules\Identity\Application\MailComposeAttachments::downloadResponse($result['data']);
+    }
+
     /** Exact receipt lookup, or explicit local fence of an unclaimed operation; never sends. */
     public function recoverSend(Request $request,string $mailbox):JsonResponse
     {
@@ -586,7 +599,7 @@ final class MailboxWorkspaceController
         if ($vita) {
             $request->validate(['from' => 'prohibited', 'from_address' => 'prohibited', 'sender' => 'prohibited',
                 'reply_to_address' => 'prohibited', 'actor' => 'prohibited', 'mailbox' => 'prohibited',
-                'message.attachments' => 'prohibited', 'message.cc' => 'prohibited', 'message.bcc' => 'prohibited']);
+                'message.cc' => 'prohibited', 'message.bcc' => 'prohibited']+ (config('byl_mail_center.vita_attachments_enabled')===true?[]:['message.attachments'=>'prohibited']));
         }
         $data=$request->validate([
             'idempotency_key'=>['required','string','regex:/^[A-Za-z0-9_-]{1,128}$/D'],
@@ -615,15 +628,20 @@ final class MailboxWorkspaceController
         $data['message']['body']??='';
         foreach ($data['message']['attachments']??[] as $i=>$item) {
             if (array_key_exists('cid', $item) || array_key_exists('mime', $item)) {
-                abort_unless(config('byl_mail_center.inline_images_enabled') === true && isset($item['cid'], $item['mime']), 422);
+                abort_unless(($vita?config('byl_mail_center.vita_attachments_enabled'):config('byl_mail_center.inline_images_enabled')) === true && isset($item['cid'], $item['mime']), 422);
             }
             $data['message']['attachments'][$i]['data']??='';
         }
         // Canonical recipient, MIME, reply identity and aggregate-size checks
         // remain in the independent Mail Center. Never accept From or actor.
         if ($vita) {
-            unset($data['message']['attachments']);
-            return $this->respond($this->vitaOutbox->call($actor, $mailbox, 'POST', null, $data,$forwardSource));
+            if(config('byl_mail_center.vita_attachments_enabled')===true){
+                $data['message']['attachments']=\App\Modules\Identity\Application\MailComposeAttachments::validated($data['message']['attachments']??[],$data['message']['body_html']??null);
+            }else unset($data['message']['attachments']);
+            $result=$this->vitaOutbox->call($actor,$mailbox,'POST',null,$data,$forwardSource);
+            // 422 is reserved here for the private attachment capability check before admission.
+            abort_if($result['status']===422,422,'专用发件通道尚未启用附件。');
+            return $this->respond($result);
         }
         return $this->respond($this->call($request,$mailbox,'POST','outbox',$data));
     }

@@ -9,10 +9,11 @@ import DraftMailSignature from './components/DraftMailSignature.vue'
 import MailFrequentContacts from './components/MailFrequentContacts.vue'
 import { buildOutgoingMail } from './mailOutgoingHtml'
 import MailComposeEditor from './components/MailComposeEditor.vue'
+import { encodeComposeAttachments, inlinePreviewHtml, sentAttachmentLinks, type ComposeAttachment, type SentAttachmentPart } from './mailComposeBody'
 import type { ExmailAction, ExmailMessage, ExmailRow } from './components/exmailWorkspaceTypes'
 import { mailSnippet, makeMailQuote, mailQuoteAttribution } from './mailWorkspacePresentation'
 
-const props = defineProps<{ address: string; canCompose?: boolean }>()
+const props = defineProps<{ address: string; canCompose?: boolean; attachmentsEnabled?: boolean }>()
 type Row = { id: string; subject: string; from: string; snippet: string; date_header?: string; shared_by_andy?: boolean }
 type Message = { shared_by_andy?: boolean; subject: string; from: string; to: string; text: string; body_html?: string; date_header?:string; attachments: { part: number; name: string }[] }
 const rows = ref<Row[]>([]), next = ref<string | null>(null)
@@ -44,8 +45,8 @@ async function open(id: string) {
 const view = ref<'inbox'|'compose'|'sent'|'outbox'>('inbox'), previousFolder = ref<'inbox'|'sent'|'outbox'>('inbox')
 type Draft = { to:string; subject:string; body:string; rich:string; replyTo:string }
 type Receipt = { id:string; status:string }
-type SentRow = { id:string; subject:string; to:string[]; text:string; body_html?:string; accepted_at:number }
-const composeVersion=ref(0)
+type SentRow = { id:string; subject:string; to:string[]; text:string; body_html?:string; inline_preview?:string; attachment_count?:number; attachment_parts?:SentAttachmentPart[]; inline_preview_limited?:boolean; accepted_at:number }
+const composeVersion=ref(0),files=ref<ComposeAttachment[]>([]),imageReading=ref(false),encoding=ref(false)
 const draft=ref<Draft>({to:'',subject:'',body:'',rich:'',replyTo:''}), receipt=ref<Receipt|null>(null), frozen=ref<Record<string,unknown>|null>(null)
 const sent=ref<SentRow[]>([]), sentOpen=ref<SentRow|null>(null), validation=ref(false), quote=ref(''), quoteHtml=ref(''), quoteAttribution=ref(''), outboxSelected=ref(false), sort=ref<'asc'|'desc'>('desc')
 const outgoing=ref<{plain:string;html:string;basePlain:string}|null>(null)
@@ -66,11 +67,11 @@ async function loadDraftSignature(){
 const labels:Record<string,string>={queued:'已排队，尚未发送',sending:'正在发送',accepted:'腾讯 SMTP 已接受',failed:'发送失败，未自动重发',uncertain:'投递结果不确定，请先对账，勿重发'}
 function clearQuote(){ if (!frozen.value) { quote.value=''; quoteHtml.value=''; quoteAttribution.value='' } }
 function composeNew(reply=false){
-  if(!props.canCompose) return
+  if(!props.canCompose||encoding.value) return
   if(view.value==='inbox'||view.value==='sent'||view.value==='outbox') previousFolder.value=view.value
   if(frozen.value){view.value='compose';return}
   if(reply&&(!active.value||!message.value))return
-  composeVersion.value++
+  composeVersion.value++;files.value=[];imageReading.value=false
   draft.value={to:'',subject:reply?message.value!.subject:'',body:'',rich:'',replyTo:reply?active.value:''}
   clearQuote();outgoing.value=null
   if(reply&&message.value){
@@ -91,21 +92,33 @@ async function checkReceipt(){
   await run(async()=>{receipt.value=(await axios.get('/exmail/greta/send-status/'+id)).data})
 }
 async function queue(){
-  if(!props.canCompose||busy.value||receipt.value)return
+  if(!props.canCompose||busy.value||receipt.value||imageReading.value||encoding.value)return
   if(!frozen.value){
-    if(!draft.value.body.trim()||(!draft.value.replyTo&&(!draft.value.to.trim()||!draft.value.subject.trim())))return
+    if((!draft.value.body.trim()&&!files.value.length)||(!draft.value.replyTo&&(!draft.value.to.trim()||!draft.value.subject.trim())))return
     if(!validation.value){
       if(signatureLoading.value||signatureError.value){error.value='请等签名读取完成，或选择本封不附签名。';return}
+      if(files.value.length>8||files.value.reduce((n,f)=>n+f.file.size,0)>5242880){error.value='附件与正文图片合计最多 8 件、5 MB';return}
       try{outgoing.value=buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'',false,draft.value.rich);validation.value=true}
       catch(e){error.value=e instanceof Error?e.message:'签名或正文预览失败'}
       return
     }
     if(!outgoing.value)return
-    const body=outgoing.value.plain
+    const candidate=outgoing.value, captured={...draft.value}, epoch=composeVersion.value
+    const body=candidate.plain
     const idem=crypto.randomUUID().replaceAll('-','')
-    frozen.value=draft.value.replyTo
-      ? {body,body_html:outgoing.value.html,erp_signature:true,idempotency_key:idem,reply_to:draft.value.replyTo}
-      : {body,body_html:outgoing.value.html,erp_signature:true,idempotency_key:idem,subject:draft.value.subject,to:draft.value.to.split(/[;,，]/).map(v=>v.trim()).filter(Boolean)}
+    let attachments:Awaited<ReturnType<typeof encodeComposeAttachments>>=[]
+    if(files.value.length){
+      if(!props.attachmentsEnabled){error.value='当前发件通道未启用附件，请返回编辑。';return}
+      encoding.value=true
+      try{attachments=await encodeComposeAttachments(files.value.slice())}
+      catch(e){error.value=e instanceof Error?e.message:'附件读取失败';return}
+      finally{encoding.value=false}
+    }
+    if(epoch!==composeVersion.value||!validation.value||outgoing.value!==candidate||!props.canCompose)return
+    const extra=attachments.length?{attachments}:{}
+    frozen.value=captured.replyTo
+      ? {body,body_html:candidate.html,erp_signature:true,idempotency_key:idem,reply_to:captured.replyTo,...extra}
+      : {body,body_html:candidate.html,erp_signature:true,idempotency_key:idem,subject:captured.subject,to:captured.to.split(/[;,，]/).map(v=>v.trim()).filter(Boolean),...extra}
   }
   busy.value=true;error.value=''
   try{receipt.value=(await axios.post('/exmail/greta/send',frozen.value)).data}
@@ -136,7 +149,7 @@ const mailRows = computed<ExmailRow[]>(() => {
 const displayedMessage = computed<ExmailMessage|undefined>(() => {
   if(mailboxFolder.value==='sent'){
     const m=sentOpen.value
-    return m?{id:m.id,subject:m.subject,person:m.to.join(', '),address:props.address,body:m.text,bodyHtml:m.body_html||null,direction:'sent',
+    return m?{id:m.id,subject:m.subject,person:m.to.join(', '),address:props.address,body:m.text,bodyHtml:m.inline_preview||m.body_html||null,direction:'sent',attachments:sentAttachmentLinks(m.attachment_parts,'/exmail/greta/sent/'+encodeURIComponent(m.id)+'/attachments'),
       datetime:m.accepted_at?new Date(m.accepted_at*1000).toISOString():undefined}:undefined
   }
   if(mailboxFolder.value==='outbox'){
@@ -151,7 +164,7 @@ const displayedMessage = computed<ExmailMessage|undefined>(() => {
     }))}:undefined
 })
 async function switchFolder(folder:string){
-  if(busy.value)return
+  if(busy.value||encoding.value)return
   if(folder==='inbox'){view.value='inbox';await load()}
   else if(folder==='sent'&&props.canCompose)await goSent()
   else if(folder==='outbox'&&props.canCompose&&receipt.value){view.value='outbox';outboxSelected.value=false}
@@ -177,6 +190,7 @@ function handleAction(a:ExmailAction){
       @folder="switchFolder" @search="search=$event" @sort="sort=$event"
       @open="readRow" @page="$event==='next' && load(true)" @action="handleAction">
       <template #header-actions><a v-if="canCompose" class="exmail-button" href="/mail/settings#mail-signatures">签名设置</a></template>
+      <template #reader-extra><p v-if="sentOpen?.inline_preview_limited" role="status">部分正文图片超过阅读预览限制，可下载原始图片。</p></template>
       <template #panels>
         <div v-if="view==='compose'" class="greta-dialog" role="dialog" aria-modal="true"
              :aria-label="draft.replyTo?'回复邮件':'写邮件'"
@@ -188,7 +202,7 @@ function handleAction(a:ExmailAction){
             <div v-if="validation && !frozen">
               <h3>确认发送</h3><p v-if="!draft.replyTo">收件人：{{ draft.to }}</p><p v-else>使用原邮件的已核验回复地址。</p>
               <p>主题：{{draft.subject}}</p>
-              <div v-if="outgoing"><strong>本次实际发送正文（HTML，附纯文本兼容版）</strong><MailHtmlBody :html="outgoing.html" :plain="outgoing.plain" outgoing /></div>
+              <div v-if="outgoing"><strong>本次实际发送正文（HTML，附纯文本兼容版）</strong><MailHtmlBody :html="inlinePreviewHtml(outgoing.html,files)" :plain="outgoing.plain" outgoing /></div>
             </div>
             <template v-else>
               <template v-if="!draft.replyTo">
@@ -197,13 +211,13 @@ function handleAction(a:ExmailAction){
                 <label>主题<input v-model="draft.subject" :disabled="!!frozen" maxlength="250" required /></label>
               </template>
               <p v-else>回复「{{ draft.subject }}」；使用原信的回复地址，不能手改。</p>
-              <MailComposeEditor :key="composeVersion" v-model="draft.body" v-model:rich="draft.rich" :disabled="!!frozen" />
+              <MailComposeEditor :key="composeVersion" v-model="draft.body" v-model:rich="draft.rich" v-model:files="files" :allow-attachments="attachmentsEnabled" :allow-inline-images="attachmentsEnabled" :disabled="!!frozen" @update:reading="imageReading=$event" />
               <DraftMailSignature v-if="!frozen" :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
               <MailReplyQuote v-if="(quote || quoteHtml) && !frozen" :html="quoteHtml" :plain="quote" :attribution="quoteAttribution" @remove="clearQuote" />
             </template>
             <div class="greta-actions">
-              <button v-if="validation && !frozen" type="button" @click="validation=false">返回编辑</button>
-              <button v-if="!receipt" class="primary" :disabled="busy" type="submit">{{ frozen?'核对同一发送请求':validation?'确认发送':'下一步：确认发送' }}</button>
+              <button v-if="validation && !frozen" type="button" :disabled="encoding" @click="validation=false">返回编辑</button>
+              <button v-if="!receipt" class="primary" :disabled="busy||encoding||imageReading" type="submit">{{ frozen?'核对同一发送请求':validation?'确认发送':'下一步：确认发送' }}</button>
               <button v-else :disabled="busy" type="button" @click="checkReceipt">查看发送状态</button>
               <button v-if="receipt && ['accepted','failed'].includes(receipt.status)" type="button" @click="clearReceipt">写下一封</button>
             </div><p v-if="receipt" role="status">{{ labels[receipt.status] ?? '未知状态' }}</p>
