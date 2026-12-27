@@ -80,4 +80,38 @@ final class AndyAnalyticsEntryTest extends TestCase
         $items=app(ErpShellNavigation::class)->for($denied);
         $this->assertNull(collect($items)->firstWhere('key','marketing'));
     }
+
+    public function test_native_entry_is_disabled_until_private_access_is_verified(): void
+    {
+        config(['analytics-native.enabled' => false, 'analytics-native.private_access_verified' => false,
+            'analytics-native.origin' => 'https://analytics-private.example.test']);
+        $this->get('/ana/native')->assertRedirect('/login');
+        $reader = $this->actor(['dashboard.view'], 'native-denied');
+        $this->actingAs($reader)->get('/ana/native')->assertForbidden();
+        $external = $this->actor(['marketing.view'], 'dealer_external');
+        $this->actingAs($external)->get('/ana/native')->assertForbidden();
+        $authorized = $this->actor(['marketing.view'], 'native-reader');
+        $this->actingAs($authorized)->get('/ana/native')->assertNotFound();
+        $this->get('/ana')->assertOk()->assertDontSee('href="/ana/native"', false)
+            ->assertSee('Andy Analytics OS')->assertSee('Andy ERP')->assertSee('Andy Mail');
+
+        config(['analytics-native.enabled' => true]);
+        $this->get('/ana/native')->assertNotFound();
+        config(['analytics-native.private_access_verified' => true]);
+        $this->get('/ana')->assertOk()->assertSee('href="/ana/native"', false);
+        $response = $this->get('/ana/native?next=https://untrusted.example.test');
+        $response->assertRedirect('https://analytics-private.example.test/')
+            ->assertHeader('Referrer-Policy', 'no-referrer')
+            ->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+        $this->withHeader('X-Inertia', 'true')->get('/ana/native')
+            ->assertStatus(409)->assertHeader('X-Inertia-Location', 'https://analytics-private.example.test/');
+
+        foreach (['http://analytics-private.example.test', 'https://user:password@analytics-private.example.test',
+            'https://analytics-private.example.test/path', 'https://analytics-private.example.test/?token=x',
+            'https://127.0.0.1', 'https://localhost', 'https://analytics-private.example.test:9999'] as $bad) {
+            config(['analytics-native.origin' => $bad]);
+            $this->get('/ana/native')->assertNotFound();
+        }
+    }
 }
