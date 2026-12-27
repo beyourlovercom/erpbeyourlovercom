@@ -15,6 +15,41 @@ final class AnalyticsEntryController
             && ! DealerAccountAccess::external($user) && $user->can('marketing.view');
     }
 
+    // This is only a launch URL. Neither ERP sessions nor API credentials are
+    // forwarded to Umami. The private proxy and native user must independently
+    // authenticate, and site/role revocation must be verified before activation.
+    private static function nativeEntryUrl(): ?string
+    {
+        if (config('analytics-native.enabled') !== true || config('analytics-native.private_access_verified') !== true) {
+            return null;
+        }
+        $origin = config('analytics-native.origin');
+        if (! is_string($origin) || ! preg_match('~\Ahttps://([a-zA-Z0-9.-]+)\/?\z~D', $origin, $matches)) {
+            return null;
+        }
+        $host = $matches[1];
+        if (! str_contains($host, '.') || filter_var($host, FILTER_VALIDATE_IP)
+            || ! filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+            return null;
+        }
+        return 'https://'.$host.'/';
+    }
+
+    public function native(Request $request): Response
+    {
+        abort_unless(self::allows($request->user()), 403);
+        $url = self::nativeEntryUrl();
+        abort_if($url === null, 404);
+
+        // The verified private host requires its own identity gate and native
+        // Umami login; this launch endpoint never issues a token or bypasses it.
+        $headers = ['Cache-Control' => 'private, no-store, max-age=0', 'Referrer-Policy' => 'no-referrer', 'X-Robots-Tag' => 'noindex, nofollow'];
+        if ($request->header('X-Inertia')) {
+            return response('', 409, $headers + ['X-Inertia-Location' => $url]);
+        }
+        return redirect()->away($url, 302, $headers);
+    }
+
     public function __invoke(Request $request): Response
     {
         abort_unless(self::allows($request->user()), 403);
@@ -27,6 +62,9 @@ final class AnalyticsEntryController
         $html = file_get_contents(resource_path('content/analytics/andy-analytics-workspace.html'));
         abort_unless(is_string($html) && preg_match('~<script>(.*?)</script>~s', $html, $script) === 1, 503);
         $hash = base64_encode(hash('sha256', $script[1], true));
+        if (self::nativeEntryUrl() !== null) {
+            $html = str_replace('<!-- ANDY_NATIVE_ENTRY -->', '<a class="erp-return" href="/ana/native">打开原生分析系统 ↗</a>', $html);
+        }
         return response($html, 200, [
             'Content-Type' => 'text/html; charset=UTF-8',
             'Cache-Control' => 'private, no-store, max-age=0',
