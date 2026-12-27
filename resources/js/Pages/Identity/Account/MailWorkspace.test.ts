@@ -291,7 +291,17 @@ describe('actual sender signature snapshot',()=>{
         await flushPromises()
         await rowButton(w,'Synthetic B').trigger('click');await flushPromises()
         await w.findAll('.exmail-reader-bar button').find(btn=>btn.text()==='回复')!.trigger('click');await flushPromises()
+        const signatureDetails=w.get('.draft-signature details')
+        expect((signatureDetails.element as HTMLDetailsElement).open).toBe(false)
+        expect(w.find('.draft-signature iframe').exists()).toBe(false)
+        expect(signatureDetails.text()).toContain('已附加')
+        ;(signatureDetails.element as HTMLDetailsElement).open=true
+        await signatureDetails.trigger('toggle')
         expect(w.get('.draft-signature iframe').attributes('srcdoc')).toContain('Vita approved signature')
+        ;(signatureDetails.element as HTMLDetailsElement).open=false
+        await signatureDetails.trigger('toggle')
+        expect(w.find('.draft-signature iframe').exists()).toBe(false)
+        expect(w.find('.compose-copy-fields').exists()).toBe(false)
         if(removed)await w.get('.draft-signature .signature-head button').trigger('click')
         await w.get('.modal textarea').setValue('Typed response')
         await w.get('.modal form').trigger('submit');await flushPromises()
@@ -304,6 +314,42 @@ describe('actual sender signature snapshot',()=>{
         expect(preview).toContain(payload.body_html)
         expect(payload.body.includes('Vita approved signature')).toBe(!removed)
         expect(payload.body_html.split('Vita approved signature')).toHaveLength(removed?1:2)
+    })
+})
+
+describe('compact compose recipients', () => {
+    it('defaults to collapsed and preserves CC/BCC in confirmation, return-to-edit and mock send', async () => {
+        transport.get.mockImplementation((url:string)=>Promise.resolve({data:url.endsWith('/tags')?{tags:[],marks:{}}:url.endsWith('/outbox')?{items:[]}:{...body('Fixture').data,unread:false}}))
+        transport.post.mockResolvedValueOnce({data:{items:rows,total:rows.length}})
+        const w=current=mount(MailWorkspace,{props:{
+            account:{id:'fixture',address:'generic@example.test',send:true,manage:false,sync_days:2,enabled:true,support_readonly:false},
+            canOrders:true,
+        },global:{stubs:{AuthenticatedLayout:{template:'<main><slot /></main>'},OrderQuickView:true}}})
+        await flushPromises()
+        await rowButton(w,'Synthetic B').trigger('click');await flushPromises()
+        await w.findAll('.exmail-reader-bar button').find(btn=>btn.text()==='回复')!.trigger('click')
+        await flushPromises()
+        let details=w.get('.compose-copy-fields')
+        expect((details.element as HTMLDetailsElement).open).toBe(false)
+        ;(details.element as HTMLDetailsElement).open=true
+        await details.findAll('input')[0].setValue('cc@example.test')
+        await details.findAll('input')[1].setValue('bcc@example.test')
+        ;(details.element as HTMLDetailsElement).open=false
+        expect(details.get('summary').text()).toContain('均已填写')
+        await w.get('.modal textarea').setValue('Synthetic reply')
+        await w.get('.modal form').trigger('submit');await flushPromises()
+        expect(w.get('.send-confirm').text()).toContain('cc@example.test')
+        expect(w.get('.send-confirm').text()).toContain('bcc@example.test')
+        await w.findAll('.send-confirm button').find(b=>b.text()==='返回编辑')!.trigger('click')
+        details=w.get('.compose-copy-fields')
+        expect((details.element as HTMLDetailsElement).open).toBe(false)
+        expect((details.findAll('input')[0].element as HTMLInputElement).value).toBe('cc@example.test')
+        expect((details.findAll('input')[1].element as HTMLInputElement).value).toBe('bcc@example.test')
+        await w.get('.modal form').trigger('submit');await flushPromises()
+        transport.post.mockResolvedValue({data:{id:'synthetic-job',status:'queued'}})
+        await w.findAll('.send-confirm button').find(b=>b.text()==='确认发送')!.trigger('click');await flushPromises()
+        const send=transport.post.mock.calls.find(([url])=>String(url).endsWith('/outbox'))
+        expect(send?.[1].message).toMatchObject({cc:['cc@example.test'],bcc:['bcc@example.test']})
     })
 })
 
