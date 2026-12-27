@@ -10,6 +10,7 @@ on:
       - 'app/Modules/Identity/Application/DealerAccountAccess.php'
       - 'config/andy-app-access.php'
       - 'tests/Feature/AndyAppAccessPolicyTest.php'
+      - 'ops/andy-private-app-access/**'
       - '.github/workflows/andy-app-access-policy-v1.yml'
   workflow_dispatch:
 
@@ -26,6 +27,9 @@ jobs:
           php-version: '8.3'
           extensions: mbstring, bcmath, pdo_sqlite, sqlite3, zip
           coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Install locked dependencies
         run: composer install --no-interaction --prefer-dist --no-progress
       - name: HMAC, replay, identity and immediate revocation tests
@@ -39,3 +43,5 @@ jobs:
           php artisan key:generate
           php vendor/bin/phpunit tests/Feature/AndyAppAccessPolicyTest.php
           vendor/bin/pint --test app/Modules/Identity/Experience/Controllers/AndyAppAccessController.php config/andy-app-access.php tests/Feature/AndyAppAccessPolicyTest.php
+      - name: Shared native policy client TLS and fail-closed checks
+        run: node --test ops/andy-private-app-access/client.test.mjs
