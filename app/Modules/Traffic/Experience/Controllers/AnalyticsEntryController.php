@@ -24,7 +24,7 @@ final class AnalyticsEntryController
             return null;
         }
         $origin = config('analytics-native.origin');
-        if (! is_string($origin) || ! preg_match('~\Ahttps://([a-zA-Z0-9.-]+)\/?\z~D', $origin, $matches)) {
+        if (! is_string($origin) || ! preg_match('~\Ahttps://([a-zA-Z0-9.-]+)(:10443)?\/?\z~D', $origin, $matches)) {
             return null;
         }
         $host = $matches[1];
@@ -32,7 +32,7 @@ final class AnalyticsEntryController
             || ! filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
             return null;
         }
-        return 'https://'.$host.'/';
+        return 'https://'.$host.($matches[2] ?? '').'/';
     }
 
     public function native(Request $request): Response
