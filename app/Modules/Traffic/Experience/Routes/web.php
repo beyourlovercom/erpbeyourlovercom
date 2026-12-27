@@ -10,3 +10,7 @@ Route::middleware(['web', 'auth', 'can:marketing.view'])
 Route::middleware(['web', 'auth', 'can:marketing.view'])
     ->get('/ana', \App\Modules\Traffic\Experience\Controllers\AnalyticsEntryController::class)
     ->name('analytics.entry');
+
+Route::middleware(['web', 'auth', 'can:marketing.view'])
+    ->get('/ana/native', [\App\Modules\Traffic\Experience\Controllers\AnalyticsEntryController::class, 'native'])
+    ->name('analytics.native');
