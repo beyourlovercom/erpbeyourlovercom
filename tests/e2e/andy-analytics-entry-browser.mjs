@@ -29,6 +29,11 @@ try{
   assert.equal(await page.locator('#mobile-mode').isVisible(),false)
   const ids=await page.locator('[data-page]').evaluateAll(els=>els.map(e=>e.dataset.page))
   assert.equal(ids.length,31)
+  assert.equal(await page.locator('.group-title').count(),8)
+  for(const label of await page.locator('.nav-item span,.group-title').allTextContents()){
+   assert.match(label,/[\u4e00-\u9fa5]/)
+   assert.doesNotMatch(label,/[A-Za-z]/)
+  }
   for(const id of ids){
    if(width===390)await page.locator('#mobile-toggle').click()
    await page.locator('[data-page="'+id+'"]').click()
@@ -37,7 +42,15 @@ try{
    for(const metric of await page.locator('.metric strong').allTextContents())assert.equal(metric,'—')
   }
   if(width===390)await page.locator('#mobile-toggle').click()
-  await page.locator('[data-page="overview"]').click()
+  await page.locator('#nav-search').fill('广告')
+  assert.equal(await page.locator('[data-page="ads"]').count(),1)
+  await page.locator('#nav-search').fill('Ad Performance')
+  assert.equal(await page.locator('[data-page="ads"]').count(),1)
+  await page.locator('#andy-jump').click()
+  assert.equal(await page.locator('[data-page]').count(),31)
+  assert.equal(await page.locator('#nav-search').inputValue(),'')
+  await page.locator('#back').click()
+  assert.ok(page.url().endsWith('#overview'))
   if(process.env.ANDY_ANALYTICS_ARTIFACT_DIR){
    await mkdir(process.env.ANDY_ANALYTICS_ARTIFACT_DIR,{recursive:true})
    await page.waitForTimeout(250);await page.screenshot({path:path.join(process.env.ANDY_ANALYTICS_ARTIFACT_DIR,'Analytics-Entry-'+width+'.png')})
