@@ -20,6 +20,12 @@ jobs:
           extensions: mbstring, pdo_sqlite, sqlite3
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
       - run: vendor/bin/phpunit tests/Feature/InventoryProviderReservationV3Test.php tests/Feature/InventoryReservationFoundationTest.php tests/Feature/Logistics/CanadaOutboundBatchTest.php tests/Feature/Logistics/CanadaPhysicalStockSyncTest.php tests/Feature/Logistics/UsNyPhysicalStockSyncTest.php tests/Feature/Inventory/MorePlusInventorySyncTest.php tests/Feature/Inventory/GlobalSkuStockIsolationTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php
   mysql8-provider-stock:
     runs-on: ubuntu-24.04
@@ -44,6 +50,12 @@ jobs:
           extensions: mbstring, pdo_mysql
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
       - run: vendor/bin/phpunit tests/Feature/InventoryProviderReservationV3Test.php tests/Feature/InventoryReservationFoundationTest.php tests/Feature/Logistics/CanadaOutboundBatchTest.php tests/Feature/Logistics/CanadaPhysicalStockSyncTest.php tests/Feature/Logistics/UsNyPhysicalStockSyncTest.php tests/Feature/Inventory/MorePlusInventorySyncTest.php tests/Feature/Inventory/GlobalSkuStockIsolationTest.php tests/Feature/InventoryProviderReservationConcurrencyTest.php
         env:
           APP_ENV: testing

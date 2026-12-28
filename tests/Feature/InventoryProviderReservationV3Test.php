@@ -28,7 +28,7 @@ final class InventoryProviderReservationV3Test extends TestCase
     {
         parent::setUp();
         Http::preventStrayRequests();
-        config(['wlwy.ca_inventory_apply_enabled'=>true,'xlwms.us_ny_inventory_physical_apply_enabled'=>true]);
+        config(['wlwy.ca_inventory_apply_enabled'=>true,'xlwms.us_ny_inventory_physical_apply_enabled'=>true,'wlwy.ca_batch_read_enabled'=>true,'wlwy.ca_customer_code'=>'CA-FIXTURE','warehouse_final_sku.require_verified_mapping'=>true]);
     }
 
     public function test_numeric_limits_do_not_credit_unproven_claims_or_invent_stock(): void
@@ -95,6 +95,32 @@ final class InventoryProviderReservationV3Test extends TestCase
             self::assertSame($qoh,$stock->fresh()->quantity_on_hand);
             self::assertSame($free,$stock->fresh()->provider_available_quantity);
             self::assertNotEmpty($gate->dispatchBlockers($oneMore,$code));
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_actual_batch_preview_endpoints_accept_five_recovered_synthetic_orders_without_writes(): void
+    {
+        $actor=User::factory()->create(['is_active'=>true,'permission_mode'=>'role']);
+        $role=\App\Models\Role::create(['key'=>'v3-preview','label'=>'Preview']);
+        foreach(['logistics.view','logistics.operate'] as $key) $role->permissions()->firstOrCreate(['key'=>$key],['label'=>$key]);
+        $actor->roles()->attach($role);
+        foreach([['CA',12,4,8,1],['US-NY',36,27,27,4]] as [$code,$physical,$free,$held,$count]){
+            [$w,$p]=$this->fixture($code,$physical,$free,$held);
+            $ids=[];
+            for($i=0;$i<$count;$i++){
+                $next=$this->order($w,$p,1);
+                $next->forceFill(['routing_warehouse_code'=>$code,'workflow_status'=>'sending','erp_order_id'=>'C999'.Str::random(6).'-007'])->save();
+                $next->address()->create(['recipient_name'=>'Synthetic','phone'=>'10000000000','country'=>$code==='CA'?'CA':'US','province_state'=>$code==='CA'?'ON':'NY','city'=>$code==='CA'?'Toronto':'New York','address_line_1'=>'1 Test St','postal_code'=>$code==='CA'?'M5V 1A1':'10001']);
+                $next->shipment->forceFill(['carrier'=>$code==='CA'?'Canada Post':'USPS','service'=>$code==='CA'?'CAPOST':'Priority'])->save();
+                $next->shipment->overseaReview()->create(['status'=>'approved','reviewed_warehouse_id'=>$w->id,'reviewed_by'=>$actor->id,'reviewed_at'=>now()]);
+                $ids[]=$next->id;
+            }
+            $before=DB::table('inventory_reservations')->count();
+            $path=$code==='CA'?'/logistics/oversea/ca/wlwy/batch/preview':'/logistics/oversea/us-ny/xlwms/batch/preview';
+            $response=$this->actingAs($actor)->getJson($path.'?scope=selected&order_ids='.implode(',',$ids))->assertOk();
+            self::assertSame($count,$response->json('count'),json_encode($response->json('items')));
+            self::assertSame($before,DB::table('inventory_reservations')->count());
         }
         Http::assertNothingSent();
     }
