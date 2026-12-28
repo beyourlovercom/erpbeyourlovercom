@@ -70,6 +70,7 @@ type Row = {
   line:number; order_id:number; erp_order_id:string|null; contact_user_name?:string|null; order_url:string|null; fulfillment_parent_id?:number|null; order_date?:string|null; recipient_name:string|null; country:string|null
   warehouse_id:number; warehouse_code?:string|null; warehouse_name:string|null; carrier:string|null; service:string|null; carrier_selection_source:string|null; tracking_number:string|null
   progress:string; note:string|null; reviewer_name?:string|null; reviewed_at?:string|null; xlwms?:OmsSnapshot|null; warehouse_dispatch?:DispatchProjection; retry_released?:boolean; manual_takeover?:boolean; shipout_retry_enabled?:boolean; routing_revision?:number; can_request_cancelled_moreplus_ny_transfer?:boolean; can_request_unsubmitted_transfer?:boolean; review_status:'approved'|'pending'|'stockout'; shipment_status:string; workflow_status_projection?:{code:string;zh:string;en:string;color:string;source:string;mutable:boolean}|null; workflow_revision?:number; can_edit_workflow_status?:boolean; workflow_status_options?:{code:string;zh:string;en:string;color:string;mutable:boolean}[]; order_kind?:string; routing_warehouse?:{code:string;name:string;source:string;revision:number}; source_type?:string; tracking_sync_status?:string|null; tracking_sync_reason?:string|null; tracking_sync_verified_at?:string|null; shipped_at?:string|null; items:Item[]
+  stock_details?:CanadaStockDetail[]
   web_draft?:WebDraft|null
   shipout_production?:ShipOutDispatchState|null
 }
@@ -252,6 +253,14 @@ type ShipOutBatchPreview = {
 }
 type ShipOutBatchItem = { order_id:number; order_no:string; status:string; result_code:string|null; result_message?:string|null; provider_order_id:string|null; stock_details?:CanadaStockDetail[] }
 type ShipOutBatchStatus = { batch_id:string; status:string; dry_run:boolean; total:number; processed:number; items:ShipOutBatchItem[]; excluded_items?:NonNullable<ShipOutBatchPreview['items']> }
+async function exportOverseasWithStockAdvisory(event:MouseEvent) {
+  if(props.warehouseKey==='us-3sm'){
+    const rows=props.rows.data.filter(row=>!exportSelection.value.length||exportSelection.value.includes(row.order_id))
+    const warnings=rows.flatMap(row=>(row.stock_details??[]).map(d=>(row.erp_order_id??row.order_id)+' '+d.sku+' 需'+d.required+' / 供应商可用'+(d.available??'未核实')))
+    if(warnings.length&&!window.confirm('库存仅供参考，不阻断导出。供应商最终决定是否接受。\n'+warnings.slice(0,10).join('\n')+'\n确认继续下载？'))return
+  }
+  await downloadLogisticsExport(event)
+}
 const shipoutBatchSelection = ref<number[]>([])
 const shipoutBatchPreviewIds = ref<number[]>([])
 const isCaBatch = computed(() => props.warehouseKey==='ca' && props.caBatchUi===true)
@@ -355,7 +364,7 @@ async function shipoutBatchCheck(forcedIds:number[]|null=null) {
   const ids=(props.view==='pending' || (props.view==='exceptions' && (isDeTianyunBatch.value || isNyBatch.value || (!!props.shipoutProductionBatchUi && props.warehouseKey==='us-moreplus'))) ? (forcedIds??[...shipoutBatchSelection.value]) : []).sort((a,b)=>a-b)
   if(props.view==='exceptions' && !ids.length){shipoutBatchError.value='请先勾选需要再次推送的已审核订单';return}
   if(!ids.length
-    && !window.confirm(isCaBatch.value?'未勾选订单。是否预检加拿大仓全部待发货订单？':isDeTianyunBatch.value?'未勾选订单。是否预检德国天运仓全部待发货订单？已下发、未审核或缺货订单不会重复提交。':isNyBatch.value?'未勾选订单。是否预检美东纽约仓全部待发货订单？已有单号、未审核、缺货或已推送的订单不会重复提交。':'未勾选订单。是否选择美西 MorePlus 仓全部待发货订单（包含缺货订单）进入预检？缺货、未审核、已提交及有重复风险的订单会逐单隔离，绝不强制发货。'))return
+    && !window.confirm(isCaBatch.value?'未勾选订单。是否预检加拿大仓全部待发货订单？':isDeTianyunBatch.value?'未勾选订单。是否预检德国天运仓全部待发货订单？已下发、未审核订单不会重复提交；缺货仅提示。':isNyBatch.value?'未勾选订单。是否预检美东纽约仓全部待发货订单？已有单号、未审核或已推送的订单不会重复提交；缺货仅提示。':'未勾选订单。是否选择美西 MorePlus 仓全部待发货订单（包含缺货订单）进入预检？库存不足仅提示，未审核、已提交及重复风险仍隔离；供应商决定是否接受。'))return
   if(ids.length>200){shipoutBatchError.value='单批最多选择 200 单，请分批处理';return}
   shipoutBatchPreviewIds.value=ids
   shipoutBatchBusy.value=true;shipoutBatchError.value='';shipoutBatchPreview.value=null
@@ -401,11 +410,12 @@ async function shipoutBatchStart() {
   }
   const ids=shipoutBatchPreviewIds.value
   if(preview.scope==='selected' && !ids.length)return
+  const advisoryCount=(preview.items??[]).filter(item=>item.ready && item.stock_details?.length).length
   const message=(isCaBatch.value ? (preview.dry_run?'加拿大仓 Dev 模拟（不会向 OMS 发单）':'真实向加拿大仓逐单推送') : isNyBatch.value ? (preview.dry_run?'美东纽约仓 Dev 模拟（不访问真实仓库）':'真实向美东纽约仓逐单推送') : isDeTianyunBatch.value
       ? (deTianyunIsSimulation.value?'德国天运 Dev 模拟（不会向 OMS 发单）':'真实向德国天运 OMS 逐单推送')
     :preview.dry_run?'Dev 模拟批次（不会访问海外仓）':'真实向 MorePlus 仓库逐单推送')
     +'：扫描 '+(preview.scan_count??preview.count)+' 单，进入逐单校验 '+preview.count
-    +' 单，排除 '+(preview.excluded_count??0)+' 单；再次确认仅提交安全门禁通过的订单？'
+    +' 单，排除 '+(preview.excluded_count??0)+' 单。库存不足或未核实 '+advisoryCount+' 单，仅提示；继续后由仓库决定是否接受，不会重复下单。确认继续推送？'
     +(props.view==='exceptions'?' 历史下单前失败可重新核验推送，已有 OMS 订单不会重建。':'')
   if(!window.confirm(message))return
   shipoutBatchBusy.value=true;shipoutBatchError.value=''
@@ -1947,11 +1957,11 @@ const compactPages = computed<(number|string)[]>(() => {
           <template v-if="warehouse && view === 'pending'">
           <button v-if="warehouseKey === 'us-3sm' && canOperate" type="button" class="file-button" :disabled="refreshBusy" @click="refreshOmsStatuses">{{refreshBusy?'查询中…':'刷新仓库状态'}}</button>
           <a v-if="warehouseKey === 'us-3sm'" class="file-button file-link" href="https://oms.xlwms.com/warehouse/packet" target="_blank" rel="noopener noreferrer">查看仓库草稿箱</a>
-          <a @click.prevent="downloadLogisticsExport" v-if="gridEnabled && exportSelection.length" class="file-button file-link"
+          <a @click.prevent="exportOverseasWithStockAdvisory" v-if="gridEnabled && exportSelection.length" class="file-button file-link"
             :href="`${basePath}/export?${selectedExportQuery}`" data-testid="download-oversea-selected">⇩ 下载已选 {{ exportSelection.length }} 单</a>
-          <a @click.prevent="downloadLogisticsExport" v-if="warehouseKey==='us-3sm' && canOperate" class="file-button file-link"
+          <a @click.prevent="exportOverseasWithStockAdvisory" v-if="warehouseKey==='us-3sm' && canOperate" class="file-button file-link"
             :href="`${basePath}/export`">⇩ 批量下载订单文件</a>
-          <a @click.prevent="downloadLogisticsExport" v-else class="file-button file-link" :href="`${basePath}/export`">⇩ 下载仓库下单表</a>
+          <a @click.prevent="exportOverseasWithStockAdvisory" v-else class="file-button file-link" :href="`${basePath}/export`">⇩ 下载仓库下单表</a>
           <input ref="trackingFileInput" class="hidden-file" type="file" accept=".xlsx,.csv,.txt" @change="previewTrackingFile" />
           <button v-if="canOperate && canUploadTrackingFile" type="button" class="file-button primary" @click="chooseTrackingFile">⇧ 上传物流回传表</button>
           </template>
@@ -1975,13 +1985,13 @@ const compactPages = computed<(number|string)[]>(() => {
           · 排除 {{shipoutBatchPreview.excluded_count??0}} 单
           <span v-if="shipoutBatchPreview.overflow">（超过单批 200 单限制，请分批处理）</span>
         </strong>
-        <small v-if="shipoutBatchPreview" class="xlwms-note">{{isDeTianyunBatch?'按选择范围预检德国仓订单；不匹配 SKU、未验证库存和未核实渠道会逐单显示原因。':'包含缺货订单的扫描统计；库存不足、未审核、历史已提交及重复风险订单不向仓库提交。'}}</small>
-        <div v-if="(isDeTianyunBatch || isNyBatch || isCaBatch) && shipoutBatchPreview?.items?.length" class="shipout-batch-results" data-testid="de-batch-preflight-results">
+        <small v-if="shipoutBatchPreview" class="xlwms-note">{{isDeTianyunBatch?'按选择范围预检德国仓订单；不匹配 SKU 和未核实渠道仍阻断；库存不足或未核实仅提示。':'库存不足或未核实仅提示，可人工确认继续推送；未审核、历史已提交及重复风险仍阻断。'}}</small>
+        <div v-if="shipoutBatchPreview?.items?.length" class="shipout-batch-results" data-testid="de-batch-preflight-results">
           <span v-for="item in shipoutBatchPreview.items" :key="item.order_id">
             {{item.order_no}} · {{item.ready?((isNyBatch||isCaBatch)?'预检通过':deTianyunIsSimulation?'可模拟':deTianyunBatchLiveEnabled?'可推送':'预检通过'):(isCaBatch?'未提交 · 单独处理':'阻断')}}
             <small v-if="item.blockers.length">（{{item.blockers.map(warehousePreflightMessage).join('；')}}）</small>
-            <small v-if="isCaBatch && item.ready && item.will_restore_hold">{{shipoutBatchPreview.dry_run?'模拟自动补预留':'确认推送时自动补预留'}}</small>
-            <small v-if="isCaBatch && item.stock_details?.length">{{item.stock_details.map(d=>d.sku+' 需'+d.required+'件 / 可用'+(d.available??'未核实')).join('；')}}</small>
+
+            <small v-if="item.stock_details?.length" class="xlwms-error">库存提示（不阻断）：{{item.stock_details.map(d=>d.sku+' 需'+d.required+'件 / 可用'+(d.available??'未核实')).join('；')}}</small>
             <button v-if="isCaBatch && !item.ready && canOperate && view==='pending'" type="button" class="file-button"
               :disabled="shipoutBatchBusy" @click="shipoutBatchCheck([item.order_id])">单独重新预检</button>
           </span>
@@ -1989,7 +1999,7 @@ const compactPages = computed<(number|string)[]>(() => {
         <button v-if="shipoutBatchPreview && shipoutBatchPreview.count>0 && !shipoutBatchPreview.overflow"
           type="button" class="file-button primary" :disabled="shipoutBatchBusy || (isCaBatch?(caBatchPaused||!canOperate):isNyBatch?nyBatchPaused:shipoutProductionBatchPaused) || (isDeTianyunBatch && !deTianyunIsSimulation && !deTianyunBatchLiveEnabled)" @click="shipoutBatchStart">
           {{isDeTianyunBatch && !deTianyunIsSimulation && !deTianyunBatchLiveEnabled?'真实推送尚未启用'
-            :shipoutBatchPreview.dry_run?'确认运行 Dev 模拟':'确认逐单推送 '+shipoutBatchPreview.count+' 单'}}
+            :shipoutBatchPreview.dry_run?'确认运行 Dev 模拟':'确认继续推送 '+shipoutBatchPreview.count+' 单'}}
         </button>
         <strong v-if="shipoutBatchStatus">
           {{isCaBatch?(shipoutBatchStatus.dry_run?'加拿大仓 Dev 模拟批次':'加拿大仓推送批次'):isNyBatch?(shipoutBatchStatus.dry_run?'美东纽约仓 Dev 模拟批次':'美东纽约仓推送批次'):isDeTianyunBatch?(shipoutBatchStatus.dry_run?'德国天运 Dev 模拟批次':'德国天运真实推送批次'):shipoutBatchStatus.dry_run?'Dev 模拟批次':'MorePlus 推送批次'}} ·
@@ -2013,7 +2023,7 @@ const compactPages = computed<(number|string)[]>(() => {
           </span>
         </div>
         <small v-if="shipoutBatchError" class="xlwms-error" role="alert">{{shipoutBatchError}}</small>
-        <small>{{isCaBatch?'异常订单单独隔离，不影响其他正常订单。修正后可单独重新预检；已有仓库单或结果不确定时禁止重复提交。':isNyBatch?'逐单查重与库存校验；不确定结果禁止重发。物流单号由现有五分钟任务自动查询。':isDeTianyunBatch?(deTianyunIsSimulation?'本轮仅模拟逐单预检，无仓库 API 调用、无 Tracking 或 ERP 发货写入。':'逐单查重与库存校验；不确定结果禁止重发。'):'自动逐单执行；订单接单不代表出库，不同步 Tracking。不确定结果绝不自动重试。'}}</small>
+        <small>{{isCaBatch?'异常订单单独隔离，不影响其他正常订单。修正后可单独重新预检；已有仓库单或结果不确定时禁止重复提交。':isNyBatch?'逐单查重；库存仅提示，仓库决定接单；不确定结果禁止重发。物流单号由现有五分钟任务自动查询。':isDeTianyunBatch?(deTianyunIsSimulation?'本轮仅模拟逐单预检，无仓库 API 调用、无 Tracking 或 ERP 发货写入。':'逐单查重；库存仅提示，仓库决定接单；不确定结果禁止重发。'):'自动逐单执行；订单接单不代表出库，不同步 Tracking。不确定结果绝不自动重试。'}}</small>
       </section>
       <div v-if="warehouseKey === 'us-3sm' && (batchResult || batchError)" class="xlwms-batch-result" role="status">
         <strong v-if="batchResult">本次处理 {{ batchResult.count }} 单 · 新建 {{batchResult.summary?.created??0}} · 已存在 {{batchResult.summary?.existing??0}} · 阻断 {{batchResult.summary?.blocked??0}} · 待核实 {{batchResult.summary?.uncertain??0}}</strong>

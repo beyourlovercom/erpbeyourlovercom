@@ -76,9 +76,10 @@ final class AutomaticAllocationService
             }
 
             $reservationKey = 'automatic-order-'.$lockedOrder->id;
-            $reservation = $actor
+            $providerManaged = \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::warehouse($warehouseId);
+            $reservation = $providerManaged ? null : ($actor
                 ? $this->reservations->reserve((int) $lockedOrder->id, $warehouseId, $reservationKey, null, $actor)
-                : $this->reservations->reserveAsSystem((int) $lockedOrder->id, $warehouseId, $reservationKey);
+                : $this->reservations->reserveAsSystem((int) $lockedOrder->id, $warehouseId, $reservationKey));
             $freshOrder = $this->shipments->saveDraft($lockedOrder, [
                 'warehouse_id' => $warehouseId,
                 'warehouse_selection_source' => 'automatic',
@@ -101,7 +102,7 @@ final class AutomaticAllocationService
                 'state' => 'ALREADY_RESERVED',
                 'status' => 'allocated',
                 'reason_code' => 'automatic_allocated',
-                'reason_label' => '已自动分配仓库并预留库存。',
+                'reason_label' => $providerManaged ? '已自动分配仓库，库存由仓库管理。' : '已自动分配仓库并预留库存。',
                 'country_code' => $eligibility['country_code'] ?? null,
                 'warehouse' => $eligibility['warehouse'],
                 'can_apply' => false,

@@ -124,17 +124,6 @@ final class ProcessShipOutProductionBatch implements ShouldQueue
                 // Any ambiguous outcome must NEVER be resubmitted.
                 $resultStatus = DB::table('shipout_dispatch_attempts')
                     ->where('order_id', $item->order_id)->exists() ? 'uncertain' : 'skipped';
-                if ($resultStatus === 'skipped' && isset($actor) && $actor
-                    && in_array($code, ['SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE', 'SHIPOUT_R10_INSUFFICIENT_AVAILABLE_STOCK'], true)) {
-                    try {
-                        app(OverseaWarehouseReviewService::class)->stockout(Order::query()->findOrFail($item->order_id), $actor, true);
-                        // This is a local hold, NOT a provider submission. Explicit
-                        // restock and fresh preflight are still required before POST.
-                        $resultStatus = 'local_stockout';
-                    } catch (Throwable) {
-                        // Unconfirmed or conflicting evidence stays quarantined.
-                    }
-                }
             }
             DB::table('shipout_production_batch_items')->where('id', $item->id)
                 ->update([

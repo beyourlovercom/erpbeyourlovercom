@@ -194,6 +194,12 @@ final class ShipOutProductionBatchService
                         ->whereIn('marker', ['stockout', 'domestic_stockout']))))
             ->count();
 
+        $items = Order::query()->whereIn('id',$ids)->with('items','shipment.warehouse')->orderBy('id')->get()
+            ->map(fn($order)=>[
+                'order_id'=>(int)$order->id,'order_no'=>(string)$order->erp_order_id,'ready'=>true,'blockers'=>[],
+                'stock_details'=>\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::advisory($order,'US-LA'),
+            ])->all();
+        $stockouts = count(array_filter($items,fn($row)=>$row['stock_details']!==[]));
         return [
             'ids' => $ids,
             'revisions' => $revisions,
@@ -201,6 +207,7 @@ final class ShipOutProductionBatchService
                 'scope' => $selectedOrderIds === null ? 'all' : 'selected',
                 'scan_count' => $scanned,
                 'stockout_count' => $stockouts,
+                'items' => $items,
                 'excluded_count' => max(0, $scanned - count($ids)),
                 'count' => count($ids),
                 'overflow' => count($ids) > self::MAX_ORDERS || $scanned > self::MAX_ORDERS,

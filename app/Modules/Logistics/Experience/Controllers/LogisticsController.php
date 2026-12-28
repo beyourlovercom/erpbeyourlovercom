@@ -165,7 +165,7 @@ final class LogisticsController
         $context['gift_resolution'] = $this->giftSkuResolutions->prepare();
         $activeReservations = InventoryReservation::query()
             ->whereIn('order_id', collect($orders->items())->pluck('id')->all())
-            ->where('status', 'reserved')
+            ->where('status', 'reserved')->whereNotIn('warehouse_id', \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->whereIn('code', \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::CODES)->select('id'))
             ->get()
             ->keyBy('order_id')
             ->all();

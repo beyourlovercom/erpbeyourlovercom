@@ -61,9 +61,9 @@ final class AutomaticAllocationV1Test extends TestCase
         $second = $service->allocate($order->fresh());
         $this->assertTrue($first['mutated']);
         $this->assertTrue($second['idempotent']);
-        $this->assertDatabaseCount('inventory_reservations', 1);
+        $this->assertDatabaseCount('inventory_reservations', 0);
         $this->assertDatabaseCount('shipments', 1);
-        $this->assertDatabaseHas('inventory_reservations', [
+        $this->assertDatabaseMissing('inventory_reservations', [
             'order_id' => $order->id,
             'warehouse_id' => $warehouse->id,
             'status' => 'reserved',
@@ -76,7 +76,7 @@ final class AutomaticAllocationV1Test extends TestCase
         ]);
         $inventory = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
         $this->assertSame(5, $inventory->quantity_on_hand);
-        $this->assertSame(2, $inventory->quantity_reserved);
+        $this->assertSame(0, $inventory->quantity_reserved);
     }
 
     public function test_excluded_automatic_order_keeps_unknown_quote_without_duplicate_reservations(): void
@@ -89,7 +89,7 @@ final class AutomaticAllocationV1Test extends TestCase
         $service = app(AutomaticAllocationService::class);
         $this->assertSame('ALREADY_RESERVED', $service->allocate($order)['state']);
         $this->assertFalse($service->allocate($order->fresh())['mutated']);
-        $this->assertDatabaseCount('inventory_reservations', 1);
+        $this->assertDatabaseCount('inventory_reservations', 0);
         $this->assertDatabaseCount('fulfillment_allocations', 0);
         $this->assertDatabaseHas('audit_records', ['action' => 'order.automatic_allocation_cost_checked']);
     }
@@ -162,7 +162,7 @@ final class AutomaticAllocationV1Test extends TestCase
             'service' => 'Ground',
         ])->assertRedirect();
 
-        $this->assertDatabaseHas('inventory_reservations', [
+        $this->assertDatabaseMissing('inventory_reservations', [
             'order_id' => $order->id,
             'status' => 'released',
             'release_reason' => 'manual_warehouse_override',
@@ -172,12 +172,12 @@ final class AutomaticAllocationV1Test extends TestCase
             'warehouse_id' => $other->id,
             'warehouse_selection_source' => 'manual',
         ]);
-        $this->assertDatabaseHas('inventory_reservations', [
+        $this->assertDatabaseMissing('inventory_reservations', [
             'order_id' => $order->id,
             'warehouse_id' => $other->id,
             'status' => 'reserved',
         ]);
-        $this->assertSame(2, WarehouseInventory::query()
+        $this->assertSame(0, WarehouseInventory::query()
             ->where('warehouse_id', $other->id)
             ->where('product_id', $product->id)
             ->value('quantity_reserved'));
@@ -210,14 +210,14 @@ final class AutomaticAllocationV1Test extends TestCase
             'shipped_at' => '2026-11-04T04:00:00Z',
         ])->assertRedirect();
 
-        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $order->id, 'status' => 'committed']);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $order->id, 'status' => 'committed']);
         $this->assertDatabaseHas('shipments', [
             'order_id' => $order->id,
             'shipment_status' => 'shipped',
             'warehouse_selection_source' => 'automatic',
         ]);
         $inventory = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
-        $this->assertSame(3, $inventory->quantity_on_hand);
+        $this->assertSame(5, $inventory->quantity_on_hand);
         $this->assertSame(0, $inventory->quantity_reserved);
     }
 
@@ -251,7 +251,7 @@ final class AutomaticAllocationV1Test extends TestCase
             ->assertSuccessful();
 
         $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $usOrder->id]);
-        $this->assertDatabaseHas('inventory_reservations', [
+        $this->assertDatabaseMissing('inventory_reservations', [
             'order_id' => $deOrder->id,
             'warehouse_id' => $warehouse->id,
             'status' => 'reserved',

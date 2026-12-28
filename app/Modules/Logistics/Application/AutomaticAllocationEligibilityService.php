@@ -62,7 +62,7 @@ final class AutomaticAllocationEligibilityService
             ? ($activeReservationsByOrderId[$order->id] ?? null)
             : InventoryReservation::query()
                 ->where('order_id', $order->id)
-                ->where('status', 'reserved')
+                ->where('status', 'reserved')->whereNotIn('warehouse_id', \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->whereIn('code', \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::CODES)->select('id'))
                 ->first();
         if ($activeReservation) {
             if ($order->shipment?->warehouse_selection_source === 'automatic'
@@ -79,6 +79,9 @@ final class AutomaticAllocationEligibilityService
             return $this->blocked('ALREADY_RESERVED', 'already_reserved', '订单已有库存预留，不自动覆盖现有履约选择。');
         }
 
+        if ($order->shipment?->warehouse_selection_source === 'automatic' && \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::warehouse((int)$order->shipment->warehouse_id)) {
+            return $this->result('ALREADY_RESERVED','allocated','already_automatic','已自动分配，库存由仓库管理。',$this->shipmentWarehouse($order));
+        }
         if ($order->shipment) {
             if ($order->shipment->warehouse_id !== null) {
                 return $this->blocked(

@@ -831,6 +831,7 @@ final class OverseaWarehouseController
                     : ($review?->status === 'stockout'
                         && (int) $review->reviewed_warehouse_id === (int) $shipment->warehouse_id ? 'stockout' : 'pending')),
             'shipment_status' => $shipment->shipment_status,
+            'stock_details' => $order && $shipment->warehouse?->code === 'US-SM' ? \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::advisory($order,'US-SM') : [],
             'retry_released' => $order?->operationalMarkers->contains('marker', WarehouseExceptionResolution::RETRY_RELEASED) ?? false,
             'workflow_status_projection' => $order ? $this->workflowStatusProjection->for($order) : null,
             'routing_warehouse' => $order ? app(OrderWarehouseRouting::class)->project($order) : null,

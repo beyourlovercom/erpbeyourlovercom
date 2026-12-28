@@ -68,7 +68,9 @@ final class AutomaticFulfillmentReadinessService
             ->where('status', 'reserved')
             ->latest('id')
             ->first();
-        if ($reservation === null) {
+        if (\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::warehouse((int)$shipment->warehouse_id)) {
+            // Provider-managed warehouse: no local reservation required.
+        } elseif ($reservation === null) {
             $this->block($blockers, $stage, 'active_reservation_missing', 'allocation');
         } else {
             $facts['reservation_id'] = (int) $reservation->id;

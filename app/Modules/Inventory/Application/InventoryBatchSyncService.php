@@ -41,8 +41,8 @@ final class InventoryBatchSyncService
     ): Model {
         // MorePlus warehouse is provider-authoritative: imported spreadsheets
         // are not a permitted stock writer for US-LA.
-        abort_if(strtoupper((string) $warehouse->code) === 'US-LA', 422,
-            'MorePlus 库存由海外仓 API 提供，请使用仓库页面的同步仓库库存按钮。');
+        abort_if(ExternalWarehouseInventoryPolicy::owns((string)$warehouse->code), 422,
+            '海外仓库存由供应商 API 提供，请使用仓库页面的同步仓库库存按钮。');
         $checksum = hash('sha256', serialize(array_map(fn ($r) => [$r->sku, $r->quantity, $r->stockStatus, $r->stockCountAt, $r->putawayDate], $rows)));
 
         return DB::transaction(function () use ($warehouse, $rows, $sourceType, $syncMode, $originalFilename, $stockCountAt, $checksum, $actor): Model {
@@ -165,8 +165,8 @@ final class InventoryBatchSyncService
             }
             $warehouse = $batch->warehouse;
             \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->whereKey($warehouse->getKey())->lockForUpdate()->firstOrFail();
-            abort_if(strtoupper((string) $warehouse->code) === 'US-LA', 422,
-                'MorePlus 库存不允许通过导入批次覆盖，请读取真实海外仓库存。');
+            abort_if(ExternalWarehouseInventoryPolicy::owns((string)$warehouse->code), 422,
+                '海外仓库存不允许通过导入批次覆盖，请读取真实海外仓库存。');
 
             // Existing repository selection excludes validation errors and unresolved products.
             // Never confirm a batch that would write nothing.

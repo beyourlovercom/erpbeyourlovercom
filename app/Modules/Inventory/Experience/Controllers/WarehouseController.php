@@ -262,7 +262,7 @@ final class WarehouseController
     public function saveInventory(Request $request,string $warehouse): RedirectResponse
     {
         $w=$this->inventory->warehouse($warehouse);
-        abort_if(strtoupper((string) $w->code) === 'US-LA', 422, 'MorePlus 仓库存只允许从海外仓实时读取同步，不支持 ERP 人工覆盖。');
+        abort_if(\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns((string)$w->code), 422, '海外仓库存只允许从供应商实时读取同步，不支持 ERP 人工覆盖。');
         $data=$request->validate($this->inventoryRules()); $productId=(int)$data['product_id']; unset($data['product_id']);
         $this->inventory->saveInventory($w,$productId,$data,$request->user());
         return back()->with('success','库存已保存');
@@ -271,7 +271,7 @@ final class WarehouseController
     public function addInventory(Request $request, string $warehouse): RedirectResponse
     {
         $w = $this->inventory->warehouse($warehouse);
-        abort_if(strtoupper((string) $w->code) === 'US-LA', 422, 'MorePlus 仓库存只允许从海外仓实时读取同步，不支持 ERP 人工覆盖。');
+        abort_if(\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns((string)$w->code), 422, '海外仓库存只允许从供应商实时读取同步，不支持 ERP 人工覆盖。');
         $data = $request->validate([
             'product_id' => ['nullable', 'integer', 'exists:products,id', 'required_without:new_sku'],
             'new_sku' => ['nullable', 'string', 'max:128', 'unique:products,sku', 'required_without:product_id'],
@@ -294,7 +294,7 @@ final class WarehouseController
     public function removeInventory(Request $request, string $warehouse, int $inventory): RedirectResponse
     {
         $w = $this->inventory->warehouse($warehouse);
-        abort_if(strtoupper((string) $w->code) === 'US-LA', 422, 'MorePlus 仓库存只允许从海外仓实时读取同步，不支持 ERP 人工覆盖。');
+        abort_if(\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns((string)$w->code), 422, '海外仓库存只允许从供应商实时读取同步，不支持 ERP 人工覆盖。');
         $data = $request->validate(['expected_updated_at' => ['required', 'date']]);
         $this->inventory->removeInventory($w, $inventory, (string) $data['expected_updated_at'], $request->user());
         return back()->with('success', '产品已从当前仓库移出');
@@ -302,7 +302,7 @@ final class WarehouseController
     public function updateInventory(Request $request,string $warehouse,int $inventory): RedirectResponse
     {
         $w=$this->inventory->warehouse($warehouse);
-        abort_if(strtoupper((string) $w->code) === 'US-LA', 422, 'MorePlus 仓库存只允许从海外仓实时读取同步，不支持 ERP 人工覆盖。');
+        abort_if(\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns((string)$w->code), 422, '海外仓库存只允许从供应商实时读取同步，不支持 ERP 人工覆盖。');
         $data=$request->validate($this->inventoryRules(false));
         $this->inventory->updateInventory($w,$inventory,$data,$request->user());
         return back()->with('success','库存已更新');
@@ -323,9 +323,9 @@ final class WarehouseController
         elseif ($field==='location') $rules['value']=['nullable','string','max:128'];
         elseif ($field==='inbound_at') $rules['value']=['nullable','date'];
         $data=$request->validate($rules);
-        abort_if(strtoupper((string) $w->code) === 'US-LA'
+        abort_if(\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns((string)$w->code)
             && in_array($data['field'], ['quantity_on_hand', 'quantity_reserved'], true),
-            422, 'MorePlus 实物与可用库存只能由仓库 API 同步。');
+            422, '海外仓实物与可用库存只能由仓库 API 同步。');
         if (in_array($data['field'], ['sku','name'], true)) {
             abort_unless($request->user()?->can(AuthorizationKeys::ProductsOperate->value), 403);
             abort_unless(! empty($data['expected_product_updated_at']), 422, '缺少产品版本信息。');
@@ -559,7 +559,7 @@ final class WarehouseController
             'last_provider_inventory_sync_summary'=>$lastProviderSync?->after,
             'inventories'=>$w->inventories->map(fn($i)=>[
                 'id'=>$i->id,'product'=>['id'=>$i->product->id,'sku'=>$i->product->sku,'provider_sku'=>$providerSkus[(int) $i->product_id] ?? null,'name'=>$i->product->name],
-                'quantity_on_hand'=>$i->quantity_on_hand,'quantity_reserved'=>$i->quantity_reserved,'quantity_available'=>$available[$i->id],
+                'quantity_on_hand'=>$i->quantity_on_hand,'quantity_reserved'=>\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns((string)$w->code) ? 0 : $i->quantity_reserved,'quantity_available'=>$available[$i->id], 'provider_managed'=>\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns((string)$w->code),'provider_raw_available'=>$i->provider_available_quantity,'provider_stock_synced_at'=>$i->provider_stock_synced_at?->toIso8601String(),
                 'stock_status'=>InventoryStockStatus::classify($available[$i->id]),'stock_status_label'=>InventoryStockStatus::label(InventoryStockStatus::classify($available[$i->id])),
             'inbound_at'=>$i->inbound_at?->format('Y-m-d'),'stay_days'=>$i->stay_days,'location'=>$i->location,'standard_qoh'=>$i->standard_qoh,'expected_restock_qty'=>$i->expected_restock_qty,
                 'last_read'=>isset($lastReadByProduct[(int)$i->product_id])

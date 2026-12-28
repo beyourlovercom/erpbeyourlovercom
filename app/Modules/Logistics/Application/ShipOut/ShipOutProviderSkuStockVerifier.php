@@ -43,17 +43,8 @@ final class ShipOutProviderSkuStockVerifier
             if (count($providers)>=$batch['total']){$complete=true;break;}
         }
         if (! $complete) throw new RuntimeException('SHIPOUT_PRODUCT_CATALOG_INCOMPLETE');
-        $complete=false;
-        for ($page=1;$page<=10;$page++) {
-            $batch=$this->gateway->stockPage($org,$warehouseId,$page,100);
-            foreach ($batch['records'] as $row) {
-                if (isset($stocks[$row['omsSku']])) throw new RuntimeException('SHIPOUT_PROVIDER_SKU_AMBIGUOUS');
-                $stocks[$row['omsSku']]=$row;
-            }
-            if (count($stocks)>=$batch['total']){$complete=true;break;}
-        }
-        if (! $complete)throw new RuntimeException('SHIPOUT_STOCK_CATALOG_INCOMPLETE');
-
+        // Product catalog establishes exact physical SKU identity. Stock
+        // quantities are advisory and do not prevent provider decision.
         $candidates=[];
         foreach ($providers as $sku=>$row) {
             $identity=$this->identity->resolve($sku);
@@ -105,10 +96,7 @@ final class ShipOutProviderSkuStockVerifier
             if (isset($used[$sku]))throw new RuntimeException('SHIPOUT_DUPLICATE_SKU_REQUIRES_AGGREGATION');
             $used[$sku]=true;
             $qty=(int)$item->quantity;
-            $stock=$stocks[$sku]??null;
-            if ($stock===null)throw new RuntimeException('SHIPOUT_PROVIDER_SKU_OUT_OF_STOCK');
-            if ((int)$stock['availableQuantity']<$qty)
-                throw new RuntimeException('SHIPOUT_PROVIDER_SKU_OUT_OF_STOCK');
+            if ($qty < 1) throw new RuntimeException('SHIPOUT_INVALID_ITEM_QUANTITY');
             $list[$index]=['omsSku'=>$sku,'qty'=>$qty];
         }
         $payload[0]['shipmentForms'][0]['productList']=$list;

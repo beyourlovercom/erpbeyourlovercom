@@ -43,6 +43,7 @@ final class DeTianyunOutboundBatchService
             $order = $orders->get($id);
             $blockers = [];
             $payloadHash = null;
+            $stockDetails = [];
             if ($production && ! config('xlwms.de_operator_batch_enabled', false) && ! isset($allowlisted[$id])) {
                 $blockers[] = 'DE_PRODUCTION_ORDER_NOT_APPROVED';
             }
@@ -71,6 +72,7 @@ final class DeTianyunOutboundBatchService
                     ! app()->environment('local', 'testing') && ! config('xlwms.de_operator_batch_enabled', false), false, 'DE');
                 $blockers = [...$blockers, ...$check['blockers']];
                 $payloadHash = $check['payload_hash'];
+                $stockDetails = $check['stock_details'] ?? [];
             }
             $blockers = array_values(array_unique($blockers));
             $items[] = [
@@ -80,6 +82,7 @@ final class DeTianyunOutboundBatchService
                 'allocation_revision' => $order ? \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order) : null,
                 'ready' => $blockers === [],
                 'blockers' => $blockers,
+                'stock_details' => $stockDetails,
                 ...(isset($recovery[$id]) ? ['recovery_attempt_id' => (int) $recovery[$id]] : []),
             ];
         }
@@ -91,7 +94,7 @@ final class DeTianyunOutboundBatchService
             'overflow' => false, 'dry_run' => ! $production || ! (bool) config('xlwms.de_order_batch_live_enabled', false),
             'items' => $items,
             'fingerprint' => hash('sha256', json_encode([
-                'warehouse' => 'DE', 'selected_order_ids' => $orderIds, 'items' => $items,
+                'warehouse' => 'DE', 'selected_order_ids' => $orderIds, 'items' => array_map(fn($row)=>\Illuminate\Support\Arr::except($row,['stock_details']),$items),
             ], JSON_THROW_ON_ERROR)),
         ];
     }

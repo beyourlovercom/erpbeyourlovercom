@@ -31,10 +31,10 @@ final class GlobalSkuStockIsolationTest extends TestCase
         $rows=app(EloquentInventoryAvailabilityReader::class)->forProductIds([$good->id,$bad->id]);
         $goodRow=collect($rows[$good->id])->firstWhere('warehouse_id',$warehouse->id);
         $badRow=collect($rows[$bad->id])->firstWhere('warehouse_id',$warehouse->id);
-        self::assertSame(7,$goodRow['quantity_available']);
+        self::assertSame(9,$goodRow['quantity_available']);
         self::assertNull($goodRow['stock_gate_reason']);
-        self::assertSame(0,$badRow['quantity_available']);
-        self::assertSame('provider_sku_not_synced',$badRow['stock_gate_reason']);
+        self::assertNull($badRow['quantity_available']);
+        self::assertSame('provider_stock_unknown',$badRow['stock_gate_reason']);
         self::assertSame(10,(int)WarehouseInventory::where('product_id',$good->id)->value('quantity_on_hand'));
     }
 
@@ -55,7 +55,7 @@ final class GlobalSkuStockIsolationTest extends TestCase
         $stocks=$reader->forProductIds([$available->id,$missing->id]);
         $goodRow=collect($stocks[$available->id])->firstWhere('warehouse_id',$warehouse->id);
         $badRow=collect($stocks[$missing->id])->firstWhere('warehouse_id',$warehouse->id);
-        self::assertSame(5,$goodRow['quantity_available']);
+        self::assertNull($goodRow['quantity_available']);
         self::assertNull($badRow['quantity_available']);
     }
 

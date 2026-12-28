@@ -3,12 +3,11 @@
 namespace App\Modules\Inventory\Infrastructure;
 
 use App\Modules\Inventory\Application\Contracts\InventoryAvailabilityReader;
+use App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy;
 use App\Modules\Inventory\Infrastructure\Models\InventorySyncBatch;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Logistics\Application\Xlwms\XlwmsInventoryCoverage;
-use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsInventorySnapshot;
-use Illuminate\Support\Facades\Schema;
 
 final class EloquentInventoryAvailabilityReader implements InventoryAvailabilityReader
 {
@@ -89,19 +88,11 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
         $deProviderAvailable = $de !== null && config('xlwms.de_authoritative_auto_apply_enabled', false)
             ? (app(XlwmsInventoryCoverage::class)->providerAvailableByProductId((int) $de['id']) ?? [])
             : null;
-        // Read-only diagnostics. Never use a blocked OMS snapshot to authorize a shipment.
-        $latestUsSmSnapshot = $usSm !== null && Schema::hasTable('xlwms_inventory_snapshots')
-            ? XlwmsInventorySnapshot::query()->where('warehouse_id', $usSm['id'])->orderByDesc('fetched_at')->orderByDesc('id')->first()
-            : null;
-        $omsSnapshotUnapplied = $latestUsSmSnapshot !== null
-            && (bool) ($latestUsSmSnapshot->summary['v2'] ?? false)
-            && ! (($latestUsSmSnapshot->summary['us_sm_authoritative_physical_v1'] ?? false) === true)
-            && ! in_array($latestUsSmSnapshot->status, ['applied', 'partial_applied'], true);
         $ownWarehouse = (int) ($ownReservation['warehouse_id'] ?? 0);
         $ownItems = collect($ownReservation['items'] ?? [])->pluck('quantity', 'product_id');
         $result = [];
         foreach ($ids as $productId) {
-            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $usSm, $providerAvailable, $omsSnapshotUnapplied, $latestUsSmSnapshot, $de, $deProviderAvailable, $ownWarehouse, $ownItems): array {
+            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $usSm, $providerAvailable, $de, $deProviderAvailable, $ownWarehouse, $ownItems): array {
                 /** @var WarehouseInventory|null $row */
                 $row = $rows->get($productId.':'.$warehouse['id']);
                 $state = (string) $warehouse['inventory_state'];
@@ -116,62 +107,16 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                 $available = $knownForProduct ? max($onHand - $reserved, 0) : null;
                 $erpAvailable = $available;
                 $stockGateReason = null;
-                $isMorePlus = strtoupper((string) $warehouse['code']) === 'US-LA';
-                // MorePlus' signed provider stock is the authority for this
-                // SKU; a different SKU's failed sync must not poison it.
-                if (config('inventory_sku_gate.enabled', false)
-                    && $isMorePlus && ($row?->provider_stock_synced_at === null
-                    || $row?->provider_available_quantity === null)) {
-                    $available = 0;
-                } elseif (config('inventory_sku_gate.enabled', false)
-                    && $isMorePlus && $available !== null) {
-                    $available = min($available, max(0, (int) $row->provider_available_quantity - (int) $reserved));
+                if (ExternalWarehouseInventoryPolicy::owns((string)$warehouse['code'])) {
+                    $reserved = 0;
+                    $available = $row?->provider_available_quantity !== null
+                        ? max(0,(int)$row->provider_available_quantity) : null;
+                    // Older signed XLWMS provider snapshots can supply raw availability.
+                    if ($available === null && $usSm !== null && (int)$warehouse['id'] === (int)$usSm['id'] && $providerAvailable !== null) $available = $providerAvailable[(int)$productId] ?? null;
+                    if ($available === null && $deProviderAvailable !== null && (int)$warehouse['id'] === (int)$de['id']) $available = $deProviderAvailable[(int)$productId] ?? null;
+                    $erpAvailable = $available;
+                    $stockGateReason = !UsNyStockClock::fresh($row,(string)$warehouse['code']) ? 'provider_stock_unknown' : null;
                 }
-                if ((strtoupper((string) $warehouse['code']) === 'US-NY' && config('xlwms.us_ny_inventory_physical_apply_enabled', false))
-                    || (strtoupper((string) $warehouse['code']) === 'CA' && config('wlwy.ca_inventory_apply_enabled'))) {
-                    $confirmed = UsNyStockClock::fresh($row, (string) $warehouse['code']);
-                    $available = $confirmed ? min(max(0, $onHand - $reserved), max(0, (int) $row->provider_available_quantity - $reserved)) : 0;
-                    if (!$confirmed) $stockGateReason = 'oms_sku_not_confirmed';
-                }
-                $isUsSm = $usSm !== null && (int) $warehouse['id'] === (int) $usSm['id'];
-                $stockGateReason = ($stockGateReason ?? null) ?: (config('inventory_sku_gate.enabled', false)
-                    && $isMorePlus
-                    && ($row?->provider_stock_synced_at === null || $row?->provider_available_quantity === null)
-                    ? 'provider_sku_not_synced' : null);
-                if ($isUsSm && $erpAvailable !== null && $erpAvailable > 0 && $providerAvailable !== null) {
-                    if ($omsSnapshotUnapplied) {
-                        $stockGateReason = $latestUsSmSnapshot->status === 'blocked'
-                            ? 'oms_snapshot_blocked' : 'oms_snapshot_not_applied';
-                    } elseif (! array_key_exists((int) $productId, $providerAvailable)) {
-                        $stockGateReason = 'oms_sku_not_confirmed';
-                    }
-                }
-                if ($available !== null && $usSm !== null && (int) $warehouse['id'] === (int) $usSm['id']
-                    && $providerAvailable !== null) {
-                    // Count OMS locked physical stock in QOH, NOT in automatic
-                    // fulfillment availability. Conservatively subtract ERP
-                    // reservations too: they may cover unrelated reservations.
-                    $available = min($available, max(0,
-                        (int) ($providerAvailable[(int) $productId] ?? 0) - $reserved));
-                }
-                // Financial lot age is not a fulfillment availability gate.
-
-                if ($deProviderAvailable !== null && (int) $warehouse['id'] === (int) $de['id']) {
-                    $confirmed = array_key_exists((int) $productId, $deProviderAvailable);
-                    $available = $confirmed && $available !== null
-                        ? min($available, max(0, (int) $deProviderAvailable[(int) $productId] - (int) $reserved))
-                        : 0;
-                    if (! $confirmed) $stockGateReason = 'oms_sku_not_confirmed';
-                }
-
-                if (($isUsSm || $isMorePlus) && $stockGateReason === null
-                    && $erpAvailable !== null && $erpAvailable > 0
-                    && $available !== null && $available === 0) {
-                    $stockGateReason = $providerAvailable !== null
-                        && (int) ($providerAvailable[(int) $productId] ?? 0) === 0
-                        ? 'oms_no_available_stock' : 'stock_age_or_reservation_gate';
-                }
-
                 if (strtoupper((string)$warehouse['code']) === 'FACTORY' && $row?->factory_native_status === 'held') {
                     $available=0;
                     $stockGateReason='factory_material_scope_unverified';
@@ -182,7 +127,7 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                     'warehouse_slug' => $warehouse['slug'],
                     'warehouse_name' => $warehouse['name'],
                     'inventory_state' => $state,
-                    'can_auto_allocate' => (bool) $warehouse['can_auto_allocate'],
+                    'can_auto_allocate' => (bool) $warehouse['can_auto_allocate'] && (!ExternalWarehouseInventoryPolicy::owns((string)$warehouse['code']) || $stockGateReason === null),
                     'quantity_on_hand' => $onHand,
                     'quantity_reserved' => $reserved,
                     'quantity_available' => $available,

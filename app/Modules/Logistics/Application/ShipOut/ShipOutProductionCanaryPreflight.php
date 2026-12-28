@@ -165,9 +165,16 @@ final class ShipOutProductionCanaryPreflight
             throw new RuntimeException('SHIPOUT_R10_US_ADDRESS_INVALID');
         }
 
-        $snapshot = $this->inventory->snapshot();
-        if (($snapshot['warehouse_id'] ?? null) !== self::WAREHOUSE
-            || ($snapshot['client_org_id'] ?? null) !== self::ORG) {
+        // A verified physical SKU remains mandatory; numeric stock is advisory.
+        $allMapped = $order->items->every(fn($item) => $this->finalSkus->mapped((int)$item->product_id,(int)$order->shipment->warehouse_id) !== null);
+        try {
+            $snapshot = $this->inventory->snapshot();
+        } catch (\Throwable $error) {
+            if (!$allMapped) throw $error;
+            $snapshot = null;
+        }
+        if ($snapshot !== null && (($snapshot['warehouse_id'] ?? null) !== self::WAREHOUSE
+            || ($snapshot['client_org_id'] ?? null) !== self::ORG)) {
             throw new RuntimeException('SHIPOUT_R10_STOCK_IDENTITY_UNTRUSTED');
         }
         $eligibleByProductId = [];
@@ -175,8 +182,7 @@ final class ShipOutProductionCanaryPreflight
         foreach ($snapshot['stock_rows'] ?? [] as $row) {
             if (! is_array($row) || ! ($row['in_product_catalog'] ?? false)
                 || (string) ($row['product_status'] ?? '') !== '1'
-                || ! is_int($row['available_quantity'] ?? null)
-                || $row['available_quantity'] < 1) {
+) {
                 continue;
             }
             $providerSku = trim((string) ($row['provider_sku'] ?? ''));
@@ -185,7 +191,7 @@ final class ShipOutProductionCanaryPreflight
             }
             $eligibleByExactSku[strtoupper($providerSku)][] = [
                 'omsSku' => $providerSku,
-                'available' => $row['available_quantity'],
+                'available' => $row['available_quantity'] ?? null,
             ];
             // A warehouse-specific product mapping may be verified independently
             // from the legacy global SKU alias catalog. Only the legacy
@@ -199,7 +205,7 @@ final class ShipOutProductionCanaryPreflight
             }
             $eligibleByProductId[(int) $resolved['product_id']][] = [
                 'omsSku' => $providerSku,
-                'available' => $row['available_quantity'],
+                'available' => $row['available_quantity'] ?? null,
             ];
         }
 
@@ -217,12 +223,11 @@ final class ShipOutProductionCanaryPreflight
                     throw new RuntimeException('SHIPOUT_R10_ERP_SKU_UNVERIFIED');
                 }
                 $exactRows = $eligibleByExactSku[strtoupper($finalSku)] ?? [];
-                if (count($exactRows) !== 1) {
-                    throw new RuntimeException(count($exactRows) > 1
-                        ? 'SHIPOUT_R10_PHYSICAL_SKU_AMBIGUOUS'
-                        : 'SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE');
+                if (count($exactRows) > 1) throw new RuntimeException('SHIPOUT_R10_PHYSICAL_SKU_AMBIGUOUS');
+                if (count($exactRows) === 0 && ($mapping === null || strcasecmp($mapping, $finalSku) !== 0)) {
+                    throw new RuntimeException('SHIPOUT_R10_ERP_SKU_UNVERIFIED');
                 }
-                $choice = $exactRows[0];
+                $choice = $exactRows[0] ?? ['omsSku'=>$mapping,'available'=>null];
             } else {
                 $erpSku = trim((string) $item->sku);
                 if (filled($item->resolved_fulfillment_sku) && strcasecmp($erpSku, trim((string) $item->resolved_fulfillment_sku)) !== 0) {
@@ -285,7 +290,7 @@ final class ShipOutProductionCanaryPreflight
                     if (count($approved) === 1) {
                         $choice = array_values($approved)[0];
                     } elseif ($approved === []) {
-                        throw new RuntimeException('SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE');
+                        throw new RuntimeException('SHIPOUT_R10_ERP_SKU_UNVERIFIED');
                     } else {
                         throw new RuntimeException('SHIPOUT_R10_PHYSICAL_SKU_AMBIGUOUS');
                     }
@@ -295,9 +300,6 @@ final class ShipOutProductionCanaryPreflight
             $qty = (int) $item->quantity;
             if ($qty < 1 || isset($used[$sku])) {
                 throw new RuntimeException('SHIPOUT_R10_DUPLICATE_OR_INVALID_ITEM');
-            }
-            if ($choice['available'] < $qty) {
-                throw new RuntimeException('SHIPOUT_R10_INSUFFICIENT_AVAILABLE_STOCK');
             }
             $used[$sku] = true;
             $items[] = ['omsSku' => $sku, 'qty' => $qty];
@@ -336,6 +338,7 @@ final class ShipOutProductionCanaryPreflight
                 'warehouse_id' => self::WAREHOUSE,
                 'shipping_mode' => '9',
                 'items' => $items,
+                'stock_details' => \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::advisory($order,'US-LA'),
                 'payload_hash' => $hash,
             ],
         ];
