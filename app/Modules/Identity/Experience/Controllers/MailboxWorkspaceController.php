@@ -161,14 +161,14 @@ final class MailboxWorkspaceController
         $actor = $this->actor($request);
         abort_unless($actor->can('orders.view'), 403);
         $input = $request->validate([
-            'op' => 'required|in:list,search,add,remove',
+            'op' => 'required|in:list,search,add,remove,recommend',
             'query' => 'required_if:op,search|string|max:100',
             'ids' => 'required_if:op,add,remove|array|min:1|max:20',
             'ids.*' => 'required|integer|distinct|min:1',
         ]);
         $read = $this->call($request, $mailbox, 'GET', 'messages/'.$message);
         if ($read['status'] !== 200) return $this->respond($read);
-        return $this->respond(['status'=>200, 'data'=>['orders'=>$links->run($actor,$mailbox,$message,$input)]]);
+        return $this->respond(['status'=>200, 'data'=>['orders'=>$links->run($actor,$mailbox,$message,$input,false,($input['op']==='recommend' ? $read['data'] : null))]]);
     }
 
 

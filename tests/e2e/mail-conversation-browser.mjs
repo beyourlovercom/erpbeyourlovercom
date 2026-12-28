@@ -12,7 +12,7 @@ try{
   const page=await browser.newPage({viewport:{width,height:844}})
   await page.goto('http://127.0.0.1:4182/tests/e2e/fixtures/mail-conversation-flow.html'+(process.env.MAIL_CONVERSATION_ARTIFACT_DIR?'?preview=1':''))
   const cards=page.locator('.conversation-card')
-  await cards.first().getByText('Confirmed sent body',{exact:true}).waitFor()
+  await cards.last().getByText('Confirmed sent body',{exact:true}).waitFor()
   assert.equal(await cards.count(),3)
   assert.equal(await page.getByText('Latest body',{exact:true}).count(),0)
   if(process.env.MAIL_CONVERSATION_ARTIFACT_DIR){
@@ -24,7 +24,7 @@ try{
   await cards.nth(1).locator('.conversation-toggle').click()
   await cards.nth(1).getByText('Latest body',{exact:true}).waitFor()
   assert.equal(await cards.nth(1).locator('a[download]').getAttribute('href'),'/account/mailboxes/synthetic/workspace/messages/'+'2'.repeat(32)+'/attachments/3')
-  assert.equal(await cards.nth(2).getByText('First body',{exact:true}).count(),0)
+  assert.equal(await cards.nth(0).getByText('First body',{exact:true}).count(),0)
   await cards.nth(1).getByRole('button',{name:'回复此封'}).click()
   assert.equal(await page.getByLabel('模拟回复选择').innerText(),'2'.repeat(32))
   assert.equal(await page.locator('#fixture').evaluate(el=>el.scrollWidth>el.clientWidth+1),false)

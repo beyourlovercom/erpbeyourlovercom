@@ -553,8 +553,9 @@ def message_detail(raw, *, allow_inline_images=True):
     """Add an inert HTML projection only for an explicit detail read."""
     from mail_html import safe_message_html
     result = message_preview(raw)
-    from mail_reply_target import detail_reply_target
+    from mail_reply_target import detail_reply_target, detail_reply_all
     result.update(detail_reply_target(raw, address))
+    result.update(detail_reply_all(raw, address))
     html = safe_message_html(parse_message(raw), allow_inline_images=allow_inline_images)
     if html:
         result["body_html"] = html

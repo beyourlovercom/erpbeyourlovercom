@@ -38,6 +38,11 @@ const fullscreenButton = ref<HTMLButtonElement | null>(null)
 const menus = ref<HTMLDetailsElement | null>(null)
 const workspace = ref<HTMLElement | null>(null)
 const box = ref<HTMLElement | null>(null)
+watch(()=>props.inlinePanel,async enabled=>{
+    if(!enabled)return
+    await nextTick()
+    readerScroll.value?.querySelector('.gmail-compose-inline,.greta-inline')?.scrollIntoView?.({block:'nearest'})
+})
 const groups = computed(() => exmailGroups(props.rows))
 const readable = computed(() => Boolean(props.activeId || props.message || props.loadingMessage))
 const selectionEnabled = computed(() => props.canSelect ?? Boolean(props.capabilities?.bulkRead || props.capabilities?.bulkUnread))
@@ -65,11 +70,13 @@ function pick(id: string, next: boolean) {
 }
 function toggleAll(next: boolean) { chosen.value = next ? [...visibleIds.value] : [] }
 function openRow(row: ExmailRow) {
+    if(props.inlinePanel)return
     mode.value = 'split'
     mobileDetail.value = true
     emit('open', row.id)
 }
 function back() {
+    if(props.inlinePanel)return
     mobileDetail.value = false
     mode.value = 'list'
     emit('close')
@@ -335,12 +342,14 @@ onBeforeUnmount(() => {
                             </div>
                             </template>
                             <slot name="reader-extra" :message="reader" />
+                            <slot name="reader-bottom" :message="reader" />
+                            <slot v-if="inlinePanel" name="panels" :full="full" />
                         </article>
                     </div>
                 </aside>
             </div>
         </section>
-        <div class="exmail-panel-host" :class="{ 'exmail-panel-host-full': full }">
+        <div v-if="!inlinePanel" class="exmail-panel-host" :class="{ 'exmail-panel-host-full': full }">
             <slot name="panels" :full="full" />
         </div>
     </div>

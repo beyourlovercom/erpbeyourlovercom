@@ -12,7 +12,7 @@ try {
  await server.listen();browser=await chromium.launch({headless:true})
  for(const width of [1440,390]){
   const page=await browser.newPage({viewport:{width,height:844}})
-  let sendCalls=0;let payload;const errors=[]
+  let sendCalls=0;let linkCalls=0;let payload;const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.route('**/*',async route=>{
    const u=new URL(route.request().url()), p=u.pathname
@@ -21,7 +21,8 @@ try {
     let data={}
     if(p.endsWith('/search'))data={items:[row],total:1}
     else if(p.endsWith('/tags'))data={tags:[],marks:{},total:1}
-    else if(p.endsWith('/fixture-a'))data={...row,text:'Original synthetic message',message_id:'synthetic',attachments:[],linked_orders:[]}
+    else if(p.endsWith('/fixture-a'))data={...row,text:'Original synthetic message',message_id:'synthetic',attachments:[],linked_orders:[],reply_target:'customer@example.test',reply_all_addresses:['sender@example.test','customer@example.test','peer@example.test']}
+    else if(p.endsWith('/orders')){const op=route.request().postDataJSON().op; if(op==='recommend')data={orders:[{id:7,number:'WEB-43503',customer:'Fixture',status:'completed',date:'2026-12-24',url:'/orders/7',match:'exact_order_and_sender'}]};else if(op==='add'){linkCalls++;data={orders:[]}}else data={orders:[]}}
     else if(p.endsWith('/signatures/current/fixture'))data={sender:'sender@example.test',html:'<b>Synthetic signature</b>',text:'Synthetic signature'}
     else if(p.endsWith('/outbox')&&route.request().method()==='POST'){sendCalls++;payload=route.request().postDataJSON();data={id:'synthetic-job',status:'queued'}}
     else if(p.endsWith('/outbox'))data={items:[]}
@@ -32,7 +33,21 @@ try {
   })
   await page.goto('http://127.0.0.1:4187/tests/e2e/fixtures/mail-compact-compose-flow.html')
   await page.locator('.exmail-mailtap').filter({hasText:'Synthetic reply'}).click()
+  await page.locator('.exmail-reader-bar').getByRole('button',{name:'连订单',exact:true}).click()
+  await page.getByLabel('推荐订单').getByText('WEB-43503',{exact:false}).waitFor()
+  assert.equal(await page.locator('.gmail-manual-search').evaluate(e=>e.open),true)
+  assert.equal(linkCalls,0)
+  await page.getByLabel('推荐订单').locator('input[type=checkbox]').check()
+  assert.equal(linkCalls,0)
+  await page.getByRole('button',{name:'关闭',exact:true}).click()
+  await page.getByRole('button',{name:'↩ 回复全部',exact:true}).click()
+  assert.equal(await page.locator('.compose-copy-fields input').first().inputValue(),'peer@example.test')
+  await page.getByRole('button',{name:'关闭',exact:true}).click()
   await page.locator('.exmail-reader-bar').getByRole('button',{name:'回复',exact:true}).click()
+  assert.equal(await page.locator('.gmail-compose-inline').count(),1)
+  assert.equal(await page.locator('.exmail-panel-host .modal').count(),0)
+  assert.equal(await page.locator('.gmail-recipient-line').isVisible(),true)
+  assert.equal(await page.locator('.modal input[placeholder="多个地址以逗号分隔"]').isVisible(),false)
   const cc=page.locator('.compose-copy-fields'),sign=page.locator('.draft-signature')
   await sign.getByText('（已附加）').waitFor()
   assert.equal(await cc.evaluate(x=>x.open),false)
@@ -43,6 +58,7 @@ try {
    await mkdir(process.env.MAIL_COMPACT_ARTIFACT_DIR,{recursive:true})
    await page.locator('.modal').screenshot({path:path.join(process.env.MAIL_COMPACT_ARTIFACT_DIR,'Mail-Compact-Compose-'+(width===1440?'Desktop':'Mobile')+'.png')})
   }
+  await page.locator('.gmail-recipient-line').click()
   await cc.locator('summary').click()
   await cc.locator('input').nth(0).fill('cc@example.test')
   await cc.locator('input').nth(1).fill('bcc@example.test')
@@ -54,6 +70,10 @@ try {
   await sign.locator('summary').click()
   const body=page.locator('.modal [contenteditable]')
   await body.fill('Synthetic message')
+  await page.getByRole('button',{name:'收起草稿'}).click();assert.equal(await body.isVisible(),false)
+  await page.getByRole('button',{name:'展开草稿'}).click();assert.equal(await body.innerText(),'Synthetic message')
+  await page.getByRole('button',{name:'放大回复窗口'}).click();assert.equal(await body.innerText(),'Synthetic message')
+  await page.getByRole('button',{name:'还原回复窗口'}).click();assert.equal(await body.innerText(),'Synthetic message')
   await body.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);el.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}))})
   await page.getByRole('button',{name:'加粗',exact:true}).click()
   assert.ok(await body.locator('b,strong').count())
