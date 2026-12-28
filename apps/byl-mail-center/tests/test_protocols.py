@@ -84,6 +84,10 @@ class FakeIMAP:
         raw=self.messages[uid]
         if args[1]=="(UID RFC822.SIZE)":
             return "OK",[f"1 (UID {uid} RFC822.SIZE {len(raw)})".encode()]
+        if args[1]=="(UID RFC822.SIZE INTERNALDATE)":
+            from datetime import datetime,timezone
+            when=datetime.now(timezone.utc).strftime("%d-%b-%Y %H:%M:%S %z")
+            return "OK",[f'1 (UID {uid} RFC822.SIZE {len(raw)} INTERNALDATE "{when}")'.encode()]
         assert args[1]=="(UID BODY.PEEK[])"
         return "OK",[(f"1 (UID {uid} BODY[] {{{len(raw)}}}".encode(),raw),b")"]
     def logout(self):

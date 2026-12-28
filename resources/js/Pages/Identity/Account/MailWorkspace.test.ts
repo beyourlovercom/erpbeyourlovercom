@@ -1337,3 +1337,40 @@ describe('Exact customer mailbox communication view',()=>{
 })
 
 async function editCompose(w:any,text:string){const el=w.get('.modal [contenteditable]');el.element.textContent=text;await el.trigger('input')}
+
+describe('independent inbox and sent sync receipts',()=>{
+    const syncButton=(w:ReturnType<typeof view>)=>w.findAll('button').find(b=>b.text().includes('同步邮件'))!
+    it('keeps accepted inbox and verifies interrupted sent without resubmitting either',async()=>{
+        let readback=false
+        transport.get.mockImplementation((url:string)=>Promise.resolve({data:url.includes('/sync/')?
+            {state:'idle',requested:readback?21:11,completed:readback?22:12}:{tags:[],marks:{}}}))
+        const w=current=view(false,false,[],false,false,false)
+        await flushPromises()
+        transport.post.mockClear()
+        transport.post.mockImplementation((url:string)=>{
+            if(url.endsWith('/sync/inbox'))return Promise.resolve({status:202,data:{state:'queued',requested:20,completed:12}})
+            if(url.endsWith('/sync/sent')){readback=true;return Promise.reject(Error('client disconnected'))}
+            return Promise.resolve({data:{items:[],total:0,tags:[],marks:{}}})
+        })
+        await syncButton(w).trigger('click');await flushPromises()
+        expect(transport.post.mock.calls.filter(([url])=>url.includes('/sync/'))).toEqual([[base+'/sync/inbox',{}],[base+'/sync/sent',{}]])
+        expect(transport.get.mock.calls.filter(([url])=>url===base+'/sync/sent').length).toBeGreaterThan(1)
+        expect(w.text()).not.toContain('操作未完成，请刷新后核实结果')
+        expect(w.text()).not.toContain('请求回执未确认')
+    })
+    it('does not label an old idle status as accepted after a lost response',async()=>{
+        transport.get.mockImplementation((url:string)=>Promise.resolve({data:url.includes('/sync/')?{state:'idle',requested:11,completed:12}:{tags:[],marks:{}}}))
+        const w=current=view(false,false,[],false,false,false)
+        await flushPromises()
+        transport.post.mockClear()
+        transport.post.mockImplementation((url:string)=>{
+            if(url.endsWith('/sync/inbox'))return Promise.reject(Error('client disconnected'))
+            if(url.endsWith('/sync/sent'))return Promise.resolve({status:202,data:{state:'queued',requested:20,completed:12}})
+            return Promise.resolve({data:{items:[],total:0,tags:[],marks:{}}})
+        })
+        await syncButton(w).trigger('click'); await flushPromises()
+        expect(transport.post.mock.calls.filter(([url])=>url.includes('/sync/'))).toEqual([[base+'/sync/inbox',{}],[base+'/sync/sent',{}]])
+        expect(w.text()).toContain('收件箱：请求回执未确认')
+        expect(w.text()).not.toContain('操作未完成，请刷新后核实结果')
+    })
+})

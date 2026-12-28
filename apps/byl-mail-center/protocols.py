@@ -1,16 +1,17 @@
 """Tencent protocol adapters. Real network is disabled unless explicitly enabled by caller."""
 import base64
 import binascii
-from datetime import date
+from datetime import date,datetime,timezone,timedelta
+import time
 from email import policy
 from email.message import EmailMessage
-from email.utils import formatdate
+from email.utils import formatdate, parsedate_to_datetime
 import imaplib
 import json
 import re
 import smtplib
 import ssl
-from mail_store import MAX_ATTACHMENT, MAX_MESSAGE, canonical, exact_mid, parse_message, MID, checked_id
+from mail_store import MAX_ATTACHMENT, MAX_MESSAGE, canonical, exact_mid, parse_message, MID, checked_id, raw_date_header
 
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_{}|~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}")
 IMAP_HOST, IMAP_PORT = "imap.exmail.qq.com", 993
@@ -217,10 +218,19 @@ def send_one(store, job, factory=None, allow_network=False, guard=None):
     store.finish(job, outcome)
     return outcome
 
+class ImapOperationRejected(RuntimeError):
+    def __init__(self,transient=False):
+        super().__init__("IMAP operation rejected")
+        self.transient=transient
+
 def ok(response):
     status, data = response
     if status != "OK":
-        raise RuntimeError("IMAP operation rejected")
+        # Only explicit provider availability/rate-limit statuses count. Never
+        # leak arbitrary protocol text or retry authentication rejection.
+        parts=b" ".join(v for v in (data or ()) if isinstance(v,bytes))[:256]
+        transient=bool(re.match(rb"^\s*(?:\[UNAVAILABLE\]|\[LIMIT\]|(?:429|503)(?:\s|$))",parts,re.I))
+        raise ImapOperationRejected(transient)
     return data
 
 def sent_folder(lines):
@@ -248,9 +258,10 @@ def sent_folder(lines):
 
 class SyncFailure(RuntimeError):
     """Only fixed stage codes cross the service boundary."""
-    def __init__(self, stage):
+    def __init__(self, stage, retryable=False):
         super().__init__(stage)
         self.stage = stage
+        self.retryable = retryable is True
 
 
 class BoundedIMAP(imaplib.IMAP4_SSL):
@@ -263,7 +274,42 @@ class BoundedIMAP(imaplib.IMAP4_SSL):
         return super().read(size)
 
 
-def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False, guard=None, activation=None):
+RECENT_MAX_UIDS = 200
+RECENT_SECONDS = 48*3600
+
+def _imap_recent_metadata(client, uid):
+    """Only UID, INTERNALDATE and RFC822.SIZE, from the selected read-only folder."""
+    values=ok(client.uid("FETCH",str(uid),"(UID RFC822.SIZE INTERNALDATE)"))
+    metadata=b" ".join(x for x in values if isinstance(x,bytes))
+    uids=re.findall(rb"\bUID\s+(\d+)\b",metadata,re.I)
+    sizes=re.findall(rb"\bRFC822\.SIZE\s+(\d+)\b",metadata,re.I)
+    dates=re.findall(rb'\bINTERNALDATE\s+"([^"]+)"',metadata,re.I)
+    if len(uids)!=1 or int(uids[0])!=uid or len(sizes)!=1 or len(dates)!=1:
+        raise SyncFailure("imap_reconcile_metadata",retryable=True)
+    try:
+        raw=dates[0].decode("ascii").strip()
+        if not re.fullmatch(r"\d{1,2}-[A-Z][a-z]{2}-\d{4} \d{2}:\d{2}:\d{2} [+-]\d{4}",raw):raise ValueError()
+        dt=parsedate_to_datetime(raw.replace("-", " ",2))
+        stamp=int(dt.timestamp())
+        if dt.tzinfo is None or not 0<stamp<4102444800:raise ValueError()
+    except (ValueError,UnicodeError,OverflowError,OSError):
+        raise SyncFailure("imap_reconcile_metadata",retryable=True) from None
+    return int(sizes[0]),stamp
+
+def _search_date(day):
+    month=("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec")[day.month-1]
+    return f"{day.day:02d}-{month}-{day.year}"
+
+def _recent_summary(store,mailbox,folder,epoch,metadata,now):
+    present,pending=store.uid_snapshot(mailbox,folder,epoch)
+    ids=set(metadata)
+    p=ids.intersection(pending)
+    return {"checked_at":now,"provider_count":len(ids),"imported":len(ids.intersection(present)),
+            "pending":len(p),"missing":len(ids-present-p),
+            "latest_arrival":max((v[1] for v in metadata.values()),default=None)}
+
+def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False, guard=None, activation=None,
+                reconcile_recent=False, now=None):
     """Read-only one bounded page. Single sync worker per mailbox/folder required.
     First sync requires explicit date. No implicit all-mail import, no STORE/EXPUNGE.
     """
@@ -279,9 +325,13 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
     guard()
     credentials = store.worker_credentials(mailbox)
     guard()
+    if type(reconcile_recent) is not bool or (reconcile_recent and activation is not None):
+        raise ValueError("conflicting sync modes")
     factory = factory or BoundedIMAP
-    client = factory(IMAP_HOST, IMAP_PORT, ssl_context=tls_context(), timeout=TIMEOUT)
+    client=None
+    stage="connect"
     try:
+        client = factory(IMAP_HOST, IMAP_PORT, ssl_context=tls_context(), timeout=TIMEOUT)
         guard()
         stage = "login"
         ok(client.login(credentials["address"], credentials["password"]))
@@ -300,16 +350,32 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
         if tag != "UIDVALIDITY" or not values or not isinstance(values[-1], bytes) or not values[-1].isdigit():
             raise RuntimeError("missing UIDVALIDITY")
         epoch = int(values[-1])
+        if reconcile_recent and not 1<=epoch<=4294967295:raise SyncFailure("imap_uidvalidity_invalid")
         guard()
         if activation is not None and epoch != activation.epoch:
             raise SyncFailure("imap_activation_epoch_changed")
+        # Existing generic archives may never silently reset UIDVALIDITY and
+        # replay old history. Leave the prior cursor/archive visible for review.
+        if reconcile_recent:
+            with store.tx() as c:
+                current=c.execute("SELECT epoch FROM folder_cursor WHERE mailbox_id=? AND folder=?",(mailbox,folder)).fetchone()
+            if current is not None and current[0]!=epoch:
+                raise SyncFailure("imap_uidvalidity_changed")
         last, floor = store.observe_epoch(mailbox, folder, epoch, since.isoformat() if since else None)
         floor = date.fromisoformat(floor)
-        month = ("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec")[floor.month-1]
+        # Initial import remains an explicit scoped request. Ongoing operation
+        # audits only the latest 48h with a conservative extra calendar day for
+        # provider timezone differences, and then proves precise INTERNALDATE.
+        recent_mode=reconcile_recent
+        if recent_mode:
+            now=int(time.time()) if now is None else now
+            if type(now) is not int or not 0<now<4102444800:raise ValueError("invalid reconcile clock")
+            cutoff=now-RECENT_SECONDS
+            floor=max(floor,datetime.fromtimestamp(cutoff,timezone.utc).date()-timedelta(days=1))
         # Use the provider-supported date predicate and apply the local UID
         # boundary before fetching. Never request unrestricted history.
         stage = "search"
-        criteria = ["SINCE", f"{floor.day:02d}-{month}-{floor.year}"]
+        criteria = ["SINCE", _search_date(floor)]
         if activation is not None:
             bound = max(last, activation.floor)
             if bound >= 4294967295:
@@ -327,25 +393,57 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
             # A full page may have successors; one harmless extra poll is safe.
             saturation = len(ids) == 50
         else:
-            ids = sorted(set(int(x) for x in data[0].split() if x.isdigit() and int(x) > last))
+            tokens=data[0].split()
+            if reconcile_recent and any(not t.isdigit() or not 1<=int(t)<=4294967295 for t in tokens):
+                raise SyncFailure("imap_reconcile_bad_uid")
+            ids = sorted(set(int(x) for x in tokens if x.isdigit() and int(x) > last))
             saturation = False
+        recent_metadata={}
+        if recent_mode:
+            # Every exact UID is checked against provider INTERNALDATE. Never
+            # use UID range guesses, sender Date or arbitrary browser timezone.
+            candidates=sorted(set(int(x) for x in tokens))
+            if len(candidates)>RECENT_MAX_UIDS:
+                raise SyncFailure("imap_reconcile_window_limit")
+            for uid in candidates:
+                guard()
+                stage="reconcile_metadata"
+                pair=_imap_recent_metadata(client,uid)
+                # A future timestamp is not silently ignored; impossible
+                # provider data leaves this round incomplete.
+                if pair[1]>now+300:
+                    raise SyncFailure("imap_reconcile_future_arrival")
+                if pair[1]>=cutoff:
+                    recent_metadata[uid]=pair
+            present,pending=store.uid_snapshot(mailbox,folder,epoch)
+            # Known pending (including oversized and integrity failures) are
+            # reported separately, not endlessly retried or re-downloaded.
+            ids=sorted(set(recent_metadata)-present-set(pending))
+        def snapshot():
+            return {"reconcile":_recent_summary(store,mailbox,folder,epoch,recent_metadata,now)} if recent_mode else {}
         count = 0
         for offset, uid in enumerate(ids[:limit]):
             guard()
             stage = "fetch_size"
-            metadata = ok(client.uid("FETCH", str(uid), "(UID RFC822.SIZE)"))
-            joined = b" ".join(x for x in metadata if isinstance(x, bytes))
-            size = re.search(rb"RFC822\.SIZE\s+(\d+)", joined)
-            size_uids = re.findall(rb"\bUID\s+(\d+)", joined, re.I)
-            if not size:
-                if activation is None:
-                    raise RuntimeError("missing size metadata")
-                guard()
-                store.defer_uid(mailbox, folder, epoch, uid, "imap_body_incomplete")
-                continue
+            internaldate=None
+            if reconcile_recent:
+                # Initial import and exact 48h gap repair share authoritative metadata.
+                reported,internaldate=recent_metadata[uid] if recent_mode else _imap_recent_metadata(client,uid)
+            else:
+                metadata = ok(client.uid("FETCH", str(uid), "(UID RFC822.SIZE)"))
+                joined = b" ".join(x for x in metadata if isinstance(x, bytes))
+                size = re.search(rb"RFC822\.SIZE\s+(\d+)", joined)
+                size_uids = re.findall(rb"\bUID\s+(\d+)", joined, re.I)
+                if not size:
+                    if activation is None:
+                        raise RuntimeError("missing size metadata")
+                    guard()
+                    store.defer_uid(mailbox, folder, epoch, uid, "imap_body_incomplete")
+                    continue
+                reported=int(size[1])
             guard()
             try:
-                if not size_uids or {int(value) for value in size_uids} != {uid}:
+                if not reconcile_recent and (not size_uids or {int(value) for value in size_uids} != {uid}):
                     raise SyncFailure("imap_body_uid")
                 stage = "fetch_body"
                 values = ok(client.uid("FETCH", str(uid), "(UID BODY.PEEK[])"))
@@ -364,31 +462,38 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
                 body_uids = re.findall(rb"\bUID\s+(\d+)", meta + b" " + tail, re.I)
                 if not body_uids or {int(value) for value in body_uids} != {uid}:
                     raise SyncFailure("imap_body_uid")
-                size_mismatch = len(raw) != int(size[1])
+                size_mismatch = len(raw) != reported
             except SyncFailure as exc:
                 if exc.stage not in ("imap_body_incomplete","imap_body_uid","imap_message_too_large"):
                     raise
                 guard()
-                store.defer_uid(mailbox, folder, epoch, uid, exc.stage)
+                store.defer_uid(mailbox, folder, epoch, uid, exc.stage,reconcile=recent_mode)
                 if exc.stage == "imap_message_too_large":
                     # The size fence may have closed the socket. Start a fresh
                     # session on the next worker step before fetching another UID.
-                    return {"epoch": epoch, "processed": count, "more": saturation or offset+1 < len(ids)}
+                    return {"epoch": epoch, "processed": count, "more": saturation or offset+1 < len(ids), **snapshot()}
                 continue
             guard()
             stage = "persist"
-            store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True, size_mismatch=size_mismatch)
+            store.ingest_uid(mailbox, folder, epoch, uid, raw, advance=True, size_mismatch=size_mismatch,
+                             internaldate=internaldate,reconcile=recent_mode)
             count += 1
-        return {"epoch": epoch, "processed": count, "more": saturation or len(ids) > limit}
+        return {"epoch": epoch, "processed": count, "more": saturation or len(ids) > limit, **snapshot()}
     except (PermissionError, ValueError, SyncFailure):
         raise
     except Exception as exc:
-        raise SyncFailure("imap_" + stage) from exc
+        # Explicit authentication rejection, malformed metadata and permission
+        # changes never become automatically retryable. No provider text leaks.
+        transient=isinstance(exc,(TimeoutError,ConnectionError,imaplib.IMAP4.abort)) or (isinstance(exc,ImapOperationRejected) and exc.transient)
+        if isinstance(exc,OSError) and not isinstance(exc,ssl.SSLCertVerificationError):
+            transient=transient or getattr(exc,"errno",None) in (32,54,60,104,110,111,10053,10054,10060,10061)
+        raise SyncFailure("imap_" + stage,retryable=transient) from exc
     finally:
-        try:
-            client.logout()
-        except Exception:
-            pass
+        if client is not None:
+            try:
+                client.logout()
+            except Exception:
+                pass
 
 def message_preview(raw):
     """Return inert plain text and attachment descriptors. Never render HTML or remote content."""
@@ -434,7 +539,7 @@ def message_preview(raw):
             # Names are display metadata only, never filesystem paths.
             name = str(name).replace("\\", "/").split("/")[-1][:200]
             attachments.append({"part": i, "name": name or "attachment", "type": part.get_content_type()})
-    return {"date_header":str(parsed.get("Date",""))[:128], "subject": str(parsed.get("Subject", ""))[:1000], "from": str(parsed.get("From", ""))[:2000],
+    return {"date_header":raw_date_header(parsed), "subject": str(parsed.get("Subject", ""))[:1000], "from": str(parsed.get("From", ""))[:2000],
             "to": str(parsed.get("To", ""))[:2000], "message_id": exact_mid(parsed.get("Message-ID")),
             "text": text[:250000], "html_not_rendered": bool(parsed.get_body(preferencelist=("html",))),
             "attachments": attachments}

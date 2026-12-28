@@ -6,7 +6,7 @@ import json
 import re
 import socket
 import time
-from mail_store import canonical, checked_id, parse_message
+from mail_store import canonical, checked_id, parse_message, Store
 from protocols import prepare, message_detail, attachment_part, strict_fields
 from mailbox_workspace import folder_page, folder_search, outbox_page
 
@@ -147,7 +147,12 @@ class Service:
             if len(parts) == 5 and method == "GET" and action == "messages":
                 return 200, {"messages": self.store.list_messages(actor, mailbox)}
             if len(parts) == 6 and method == "GET" and action == "messages":
-                return 200, message_detail(self.store.message_raw(actor, mailbox, checked_id(parts[5])))
+                mid=checked_id(parts[5])
+                detail=message_detail(self.store.message_raw(actor,mailbox,mid))
+                with self.store.tx() as c:
+                    self.store.require(c,actor,mailbox,"can_read")
+                    detail.update(Store.order_projection(c,mid))
+                return 200,detail
             if len(parts) == 8 and method == "GET" and action == "messages" and parts[6] == "attachments":
                 if not re.fullmatch(r"\d{1,6}", parts[7]):
                     raise ValueError("invalid part")

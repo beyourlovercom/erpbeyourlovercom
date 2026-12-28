@@ -62,7 +62,7 @@ class PilotWorker:
             if outcome in ("failed","uncertain"):break
         return outcomes
 
-    def sync_page(self,folder="INBOX",limit=10,*,today=None):
+    def sync_page(self,folder="INBOX",limit=10,*,today=None,now=None):
         if folder not in ("INBOX","Sent") or type(limit) is not int or not 1<=limit<=25:
             raise ValueError("bounded folder/page required")
         if self.imap is None and not self.live:raise PermissionError("live IMAP disabled")
@@ -70,4 +70,4 @@ class PilotWorker:
         with self.store.tx() as c:
             old=c.execute("SELECT since_date FROM folder_cursor WHERE mailbox_id=? AND folder=?",(self.mailbox,folder)).fetchone()
         floor=None if old else (today or date.today())-timedelta(days=30)
-        return sync_folder(self.store,self.mailbox,folder=folder,since=floor,limit=limit,factory=self.imap,allow_network=self.live,guard=checked)
+        return sync_folder(self.store,self.mailbox,folder=folder,since=floor,limit=limit,factory=self.imap,allow_network=self.live,guard=checked,reconcile_recent=True,now=now)
