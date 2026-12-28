@@ -1,6 +1,8 @@
 <?php
 
 return [
+    'legacy_archive_preview_enabled' => filter_var(env('LOGISTICS_LEGACY_ARCHIVE_PREVIEW_ENABLED', false), FILTER_VALIDATE_BOOL),
+    'legacy_archive_commit_enabled' => filter_var(env('LOGISTICS_LEGACY_ARCHIVE_COMMIT_ENABLED', false), FILTER_VALIDATE_BOOL),
     'historical_import_commit_enabled' => filter_var(env('LOGISTICS_HISTORICAL_IMPORT_COMMIT_ENABLED', false), FILTER_VALIDATE_BOOL),
     'historical_order_materialization_apply_enabled' => filter_var(env('LOGISTICS_HISTORICAL_ORDER_MATERIALIZATION_APPLY_ENABLED', false), FILTER_VALIDATE_BOOL),
     'historical_shipment_attempt_apply_enabled' => filter_var(env('LOGISTICS_HISTORICAL_SHIPMENT_ATTEMPT_APPLY_ENABLED', false), FILTER_VALIDATE_BOOL),

@@ -12,6 +12,8 @@ import OrderOmsTransfer from '../../Components/Orders/OrderOmsTransfer.vue'
 import OrderWorkflowGridCell from '../../Components/Orders/OrderWorkflowGridCell.vue'
 import { gridColumn, type GridListRow } from '../../Components/DataGrid/useGlobalGridListAdapter'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
+import LegacyArchiveRows from '../../Components/Logistics/LegacyArchiveRows.vue'
+import type { LegacyRow } from '../../lib/legacyArchive'
 import { pilotPageLayout } from '../../lib/workspaceKeepAlivePilot'
 const PageLayout = pilotPageLayout(AuthenticatedLayout)
 const inPilotHost = PageLayout !== AuthenticatedLayout
@@ -24,6 +26,7 @@ type MasterOrder = {
   workflow_revision?: number; can_edit_workflow_status?: boolean
   workflow_status_options?: { code: string; en: string; zh: string; color: string; mutable: boolean }[]
   tracking_carrier?: string | null
+  tracking_number?: string | null
   warehouse: string | null; recipient: string | null; email: string | null
   skus: string; sku_display?:string; material_full_name: string; date: string | null; owner: string | null; contact_user_name?: string | null; detail_url: string
 }
@@ -35,6 +38,7 @@ const props = defineProps<{
   orders: Pager
   counts: Record<string, number>
   filters: MasterFilters
+  legacyArchive?: {total:number;rows:LegacyRow[]}|null
   canSeeTrash: boolean
   canResolveException?: boolean
   canImportOmsOrders: boolean
@@ -126,6 +130,7 @@ const rows = computed<GridListRow[]>(() => props.orders.data.map(order => ({
   archive_state: archiveZh[order.archive_state] ?? '—',
   warehouse: order.warehouse ?? '未分仓',
   tracking_carrier: order.tracking_carrier,
+  tracking_number: order.tracking_number ?? '—',
   recipient: order.recipient ?? '—',
   email: order.email ?? '—',
   sku: order.skus || '—',
@@ -140,6 +145,7 @@ const columns: ColDef<GridListRow>[] = [
     cellRenderer: GlobalGridCell, cellRendererParams: { mode: 'link', hrefFor: (row: GridListRow) => String(row.order_url) } }),
   gridColumn({ colId: 'contact', field: 'contact', headerName: '订单联络人', width: 140 }),
   gridColumn({ colId: 'external_number', field: 'external_number', headerName: '来源单号', width: 188 }),
+  gridColumn({ colId: 'tracking_number', field: 'tracking_number', headerName: '当前物流编号', width: 190 }),
   gridColumn({ colId: 'kind', field: 'kind', headerName: '订单类型', width: 140 }),
   gridColumn({ colId: 'collaboration_partner', field: 'collaboration_partner', headerName: '合作商', width: 160 }),
   gridColumn({ colId: 'status', field: 'status', headerName: '真实订单状态', width: 154,
@@ -161,7 +167,7 @@ const columns: ColDef<GridListRow>[] = [
       actionDefinitions:actionDefinitions.value,getActionChoices:()=>actionChoices.value,
       actionsFor: (row: GridListRow) => {const order=props.orders.data.find(o=>o.id===Number(row.id));return [...(order&&props.canResolveException&&view.value==='exception'&&order.archive_state==='normal'?[{id:'resolve_exception',label:'解除异常',onClick:()=>void resolveException(order)}]:[]),{ id:'view_order',label: row.archive_state === '回收站' ? '回收站' : '查看', href: String(row.order_url) }]}  } }),
 ]
-const fieldGroups = { '订单基本信息':['order_number','contact','external_number','kind','collaboration_partner','source','owner'], '状态及时间':['status','workflow_status','archive_state','date'], '仓库及商品':['warehouse','sku','material_full_name'], '收件信息':['recipient','email'], '操作':['actions'] }
+const fieldGroups = { '订单基本信息':['order_number','contact','external_number','kind','collaboration_partner','source','owner'], '状态及时间':['status','workflow_status','archive_state','date'], '仓库及商品':['warehouse','tracking_number','sku','material_full_name'], '收件信息':['recipient','email'], '操作':['actions'] }
 const filterColumns = computed(()=>['order_number', 'contact', 'external_number', 'recipient', 'sku', 'warehouse', 'status', 'date', 'source',...(props.registryQueryColumns??[])])
 const filterValues = computed(() => Object.fromEntries(filterColumns.value.map(key => [key, props.filters['grid_' + key] ?? ''])))
 const changeColumnSearch = ({ colId, value }: { colId: string; value: string }) => {
@@ -182,13 +188,19 @@ const changeSort = ({ colId, direction }: { colId: string; direction: 'asc' | 'd
         <div class="quick-filters" aria-label="快速筛选">
         <button v-for="item in viewOptions.filter(item => item.key !== 'trash' || canSeeTrash)" :key="item.key" type="button" class="quick-chip" :class="{ active: view === item.key }" @click="go({ view: item.key, page: 1 })">{{ item.label }} <span class="chip-count">{{ (props.counts[item.key]??0).toLocaleString('en-US') }}</span></button>
       </div>
-        <div class="mvp-actions page-header-actions"><Link class="mvp-button" href="/orders/archive">归档清单</Link></div>
+        <div class="mvp-actions page-header-actions"><Link class="mvp-button" href="/orders/archive">归档清单</Link><Link v-if="legacyArchive" class="mvp-button" :href="'/logistics/historical-archive?q='+encodeURIComponent(props.filters.search??'')">历史物流档案<template v-if="props.filters.search"> · {{legacyArchive.total}}</template></Link></div>
       </div>
       <form class="master-toolbar" role="search" @submit.prevent="submitSearch">
-        <div class="master-search"><span aria-hidden="true">⌕</span><input v-model="search" aria-label="搜索所有订单" maxlength="120" placeholder="搜索 ERP 单号 / 来源单号 / 收件人 / SKU / 邮箱…" /><button v-if="search" aria-label="清空搜索" class="clear-search" type="button" @click="search = ''">×</button></div>
+        <div class="master-search"><span aria-hidden="true">⌕</span><input v-model="search" aria-label="搜索所有订单" maxlength="120" placeholder="搜索 ERP 单号 / 来源单号 / 物流编号 / SKU / 邮箱…" /><button v-if="search" aria-label="清空搜索" class="clear-search" type="button" @click="search = ''">×</button></div>
         <select v-model="kind" aria-label="订单类型" @change="go({ page: 1 })"><option v-for="item in kinds" :key="item.key" :value="item.key">{{ item.label }}</option></select>
         <select v-model="source" aria-label="订单来源" @change="go({ page: 1 })"><option v-for="item in sources" :key="item.key" :value="item.key">{{ item.label }}</option></select>
       </form>
+      <section v-if="legacyArchive && props.filters.search" class="mvp-card" style="padding:12px;margin:10px 0">
+        <h3>历史物流档案搜索 · {{legacyArchive.total}} 条</h3>
+        <p>独立历史证据，不计入订单总数、金额或发货任务；无法核实的旧订单仅显示档案。</p>
+        <LegacyArchiveRows :rows="legacyArchive.rows" compact/>
+        <Link class="mvp-button" :href="'/logistics/historical-archive?q='+encodeURIComponent(props.filters.search??'')">查看全部历史匹配</Link>
+      </section>
       <Suspense>
         <GlobalGrid :order-fields="orderFields" :registry-query-columns="registryQueryColumns"
           :action-definitions="actionDefinitions" @action-choices-change="actionChoices=$event"

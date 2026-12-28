@@ -1127,7 +1127,7 @@ final class LogisticsController
         app(OrderContactProjection::class)->prime($shipments->getCollection()->pluck('order'));
 
         $orderFields = $component === 'Logistics/Completed' ? app(\App\Modules\Orders\Application\OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.completed.v2') : null;
-        return Inertia::render($component, ['orderFields' => $orderFields, 'shipments' => $shipments->through(fn ($s) => $this->queueRow($s))->toArray(), 'statusBar' => $this->statusSummary->statusBar()]);
+        return Inertia::render($component, ['canBrowseLegacyArchive' => \App\Modules\Logistics\Application\HistoricalImport\LegacyShipmentArchive::available() && \App\Modules\Logistics\Application\HistoricalImport\LegacyShipmentArchive::canView($request->user()), 'orderFields' => $orderFields, 'shipments' => $shipments->through(fn ($s) => $this->queueRow($s))->toArray(), 'statusBar' => $this->statusSummary->statusBar()]);
     }
 
     private function orderProjection(Order $order): array

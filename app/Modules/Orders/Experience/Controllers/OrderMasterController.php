@@ -3,6 +3,7 @@
 namespace App\Modules\Orders\Experience\Controllers;
 
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
+use App\Modules\Logistics\Application\HistoricalImport\LegacyShipmentArchive;
 use App\Modules\Logistics\Application\WarehouseExceptionResolution;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Orders\Application\KolOrderAccessScope;
@@ -157,7 +158,8 @@ final class OrderMasterController
                 $base->whereKey((int) $match[1]);
             } else {
                 $like = $this->contains($search);
-                $base->where(fn (Builder $match) => $match
+                $base->where(function (Builder $match) use ($like, $search, $request): void {
+                    $match
                     ->where('erp_order_id', 'like', $like)
                     ->orWhere('internal_order_number', 'like', $like)
                     ->orWhere('external_order_number', 'like', $like)
@@ -168,7 +170,10 @@ final class OrderMasterController
                         ->where('sku', 'like', $like)->orWhere('source_sku', 'like', $like)
                         ->orWhere('final_sku', 'like', $like)->orWhere('product_summary', 'like', $like))
                     ->orWhereHas('externalReferences', fn (Builder $refs) => $refs->where('reference', 'like', $like))
-                    ->orWhereHas('shipment', fn (Builder $shipment) => $shipment->where('tracking_number', 'like', $like)));
+                    ->orWhereHas('shipment', fn (Builder $shipment) => $shipment->where('tracking_number', 'like', $like))
+                    ->orWhereExists(fn ($attempt) => $attempt->selectRaw('1')->from('shipment_attempts')->whereColumn('shipment_attempts.order_id', 'orders.id')->where('tracking_number', 'like', $like));
+                    LegacyShipmentArchive::addOrderSearch($match, $request->user(), $search);
+                });
             }
         }
         $filters['grid_contact'] = trim((string) ($data['grid_contact'] ?? ''));
@@ -225,6 +230,7 @@ final class OrderMasterController
         $orderFields = app(OrderFieldRegistry::class)->forPage($request, $orders->getCollection(), 'grid.orders.master.v1');
 
         return Inertia::render('Orders/Master', [
+            'legacyArchive' => app(LegacyShipmentArchive::class)->masterResults($request->user(), $filters['search']),
             'orderFields' => $orderFields,
             'registryQueryColumns' => array_keys($registryColumns),
             'orders' => $orders->through(function (Order $order) use ($metadata, $fallback): array {
@@ -249,6 +255,7 @@ final class OrderMasterController
                     'archive_state' => $isTrash ? 'trash' : ($isOperational ? 'operational' : 'normal'),
                     'warehouse' => app(OrderWarehouseRouting::class)->project($order)['name'],
                     'tracking_carrier' => $order->shipment?->carrier,
+                    'tracking_number' => $order->shipment?->tracking_number,
                     'recipient' => $order->address?->recipient_name,
                     'email' => $order->address?->email,
                     'skus' => $order->items->map(fn ($item) => WarehouseSkuPresentation::sku($item))->filter()->unique()->implode(' / '),

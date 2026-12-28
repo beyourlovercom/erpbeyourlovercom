@@ -100,6 +100,7 @@ final class WarehouseController
             'latestRestockPlan'=>$latestRestockPlan,
             'latestRestockLabelJob'=>$this->restockDocumentJobs->forPlanId($latestRestockPlan['id']??null),
             'shipmentProjection'=>$getProjection,
+            'canBrowseLegacyArchive'=>\App\Modules\Logistics\Application\HistoricalImport\LegacyShipmentArchive::available() && \App\Modules\Logistics\Application\HistoricalImport\LegacyShipmentArchive::canView($request->user()),
             'orderFields'=>function () use ($request,$w,$getProjection) {
                 if (! \App\Modules\Orders\Application\OrderFieldRegistry::enabled() || ! $request->user()->can('orders.view')) return null;
                 $ids=collect($getProjection()['rows'])->pluck('order_id')->filter()->unique()->all();

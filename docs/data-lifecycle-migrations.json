@@ -352,5 +352,11 @@
     "growth_bound": "One immutable non-PII provider reference per order/provider/connection/warehouse, no rows on preview or poll.",
     "retention": "Preserve historical warehouse identity even after order changes or external acknowledgement uncertainty.",
     "recovery": "Roll back code and retain mapped identities; do not re-export or resend uncertain records until provider reconciled. Down refuses populated records."
+  },
+  "2026_12_24_050000_create_logistics_legacy_archive_tables.php": {
+    "classification": "L5",
+    "growth_bound": "One batch per unique source SHA-256; at most 25000 source evidence rows per explicitly imported batch, one row per source row number. No polling or operational ledger writes.",
+    "retention": "Preserve original archive evidence, classification and batch history; no automatic deletion or invented shipment records. Rollback hides the committed batch without deleting evidence.",
+    "recovery": "Disable archive writes and roll back compatible application code while retaining populated tables; restore verified database backup and check source and manifest SHA-256. Down refuses populated evidence."
   }
 }
