@@ -170,6 +170,7 @@ final class FulfillmentAllocationSubmissionService
         }
         $plan['cost_review'] = [...$assessment, 'configuration_revision' => $configuration['revision'],
             'fx' => $fx, 'order_fingerprint' => $this->costReviewFingerprint($order),
+            'order_business_facts' => $this->costReviewBusinessFacts($order),
             'fingerprint' => hash('sha256', (string) Str::uuid()), 'state' => 'pending',
             'submitted_by' => $actor?->getAuthIdentifier(), 'submission_source' => 'automatic'];
         $allocation = $this->persist($order, [
@@ -555,6 +556,7 @@ final class FulfillmentAllocationSubmissionService
                 $attributes['plan_snapshot']['cost_review'] = [...$assessment,
                     'configuration_revision' => $configuration['revision'],
                     'fx' => $fx, 'order_fingerprint' => $this->costReviewFingerprint($order),
+            'order_business_facts' => $this->costReviewBusinessFacts($order),
                     'fingerprint' => hash('sha256', (string) Str::uuid()),
                     'state' => 'pending', 'submitted_by' => $actor->getAuthIdentifier()];
                 if ($order->allocation_frozen) {
@@ -732,6 +734,107 @@ final class FulfillmentAllocationSubmissionService
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
 
+    /** Business fields, not update timestamps or unrelated pricing metadata. No address values are stored in the plan. */
+    private function costReviewBusinessFacts(Order $order): array
+    {
+        $order->load(['address','items']);
+        $address=[];
+        foreach (['recipient_name','phone','email','company','country','province_state','city','address_line_1','address_line_2','postal_code','recipient_customs_id'] as $field) {
+            $value=$field==='recipient_customs_id' ? $order->address?->getRawOriginal($field) : $order->address?->{$field};
+            $address[$field]=hash_hmac('sha256',json_encode($value,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),(string)config('app.key'));
+        }
+        $items=$order->items->sortBy('id')->map(fn($item)=>[
+            'id'=>(int)$item->id,'product_id'=>(int)$item->product_id,'source_product_id'=>(int)$item->source_product_id,
+            'sku'=>(string)$item->sku,'source_sku'=>(string)$item->source_sku,'quantity'=>(int)$item->quantity,
+            'resolved_fulfillment_sku'=>(string)$item->resolved_fulfillment_sku,'final_sku'=>(string)$item->final_sku,
+        ])->values()->all();
+        return ['address'=>$address,'items'=>hash('sha256',json_encode($items,JSON_THROW_ON_ERROR))];
+    }
+
+    private function reviewOrderMatches(Order $order,array $review): bool
+    {
+        if (isset($review['order_business_facts'])) return $review['order_business_facts']==$this->costReviewBusinessFacts($order);
+        return is_string($review['order_fingerprint']??null) && hash_equals($review['order_fingerprint'],$this->costReviewFingerprint($order));
+    }
+
+    private function simpleManualReview(FulfillmentAllocation $allocation,array $plan): bool
+    {
+        return $allocation->decision_source==='manual' && !isset($plan['staff_root_transfer']);
+    }
+
+    /** Compare only immutable fulfillment identities; no silent SKU, quantity, source or service changes. */
+    private function reviewPlanIdentity(array $plan): array
+    {
+        $rows=[];
+        foreach($plan['segments']??[] as $segment) foreach($segment['items']??[] as $item) {
+            $rows[]=[
+                (int)($item['order_item_id']??0),(int)($item['source_product_id']??$item['product_id']??0),
+                (string)($item['source_sku']??$item['sku']??''),(int)($item['quantity']??0),
+                (int)($item['resolved_product_id']??0),(string)($item['resolved_fulfillment_sku']??''),
+                (int)($item['gift_mapping_id']??0),(string)($segment['source_code']??''),
+                (int)($segment['warehouse_id']??0),(string)($segment['carrier']??''),(string)($segment['service']??''),
+            ];
+        }
+        usort($rows,fn($a,$b)=>$a[0]<=>$b[0]);
+        return $rows;
+    }
+
+    private function manualReviewEvidence(Order $order,FulfillmentAllocation $allocation,array $plan,array $freshPlan,array $quote,Authenticatable $actor): array
+    {
+        $review=$plan['cost_review']??[];
+        abort_unless($this->reviewPlanIdentity($freshPlan)===$this->reviewPlanIdentity($plan),409,'商品、数量、实际 SKU 或选定仓库/服务已变化；请核对原方案，不会自动修改履约。');
+        // New snapshots detect a changed item even if a replacement maps to the same resolved SKU.
+        $facts=$this->costReviewBusinessFacts($order);
+        abort_if(isset($review['order_business_facts']['items']) && $review['order_business_facts']['items']!==$facts['items'],409,'订单商品或数量已变化；须重新核对商品分仓，不会自动修改。');
+        $addressChanged=[];
+        if(isset($review['order_business_facts'])){
+            foreach($facts['address'] as $key=>$hash)if(($review['order_business_facts']['address'][$key]??null)!==$hash)$addressChanged[]=$key;
+        } elseif(!$this->reviewOrderMatches($order,$review)) {
+            $addressChanged=['legacy_order_fields']; // previous version did not retain field-level facts
+        }
+        $stock=$freshPlan['stock_exception_acknowledgement']['warnings']??[];
+        $gift=$freshPlan['gift_stock_exception_acknowledgement']['items']??[];
+        $oldStock=$plan['stock_exception_acknowledgement']['warnings']??[];
+        $oldGift=$plan['gift_stock_exception_acknowledgement']['items']??[];
+        $stockChanged=$stock!=$oldStock || $gift!=$oldGift;
+        $binding=['actor_id'=>(int)$actor->getAuthIdentifier(),'allocation_id'=>(int)$allocation->id,
+            'review_fingerprint'=>$review['fingerprint'],'facts'=>$facts,'identity'=>$this->reviewPlanIdentity($freshPlan),
+            'stock'=>$stock,'gift'=>$gift,'sku_mapping_warnings'=>$freshPlan['sku_mapping_warnings']??[],
+            'quote_token'=>$quote['confirmation_token']??null];
+        return ['requires_confirmation'=>$addressChanged!==[]||$stockChanged,
+            'changed_fields'=>$addressChanged,'stock_changed'=>$stockChanged,'stock_warnings'=>$stock,'gift_stock_warnings'=>$gift,
+            'submitted_stock_warnings'=>$oldStock,'submitted_gift_stock_warnings'=>$oldGift,
+            'quote'=>array_diff_key($quote,['confirmation_token'=>true]),'submitted_total_cny'=>$plan['cost_confirmation']['total_cny']??null,
+            'segments'=>array_map(fn($segment)=>['warehouse_name'=>$segment['warehouse_name'],'carrier'=>$segment['carrier']??null,'service'=>$segment['service']??null],$freshPlan['segments']??[]),
+            'confirmation_token'=>hash_hmac('sha256',json_encode($binding,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),(string)config('app.key'))];
+    }
+
+    /** Explicit read-only refresh of an unchanged manual assignment, never an approval. */
+    public function previewManualReviewEvidence(Order $order,Authenticatable $actor,string $fingerprint): array
+    {
+        $settings=app(AllocationCostReviewSettings::class);
+        $settings->assertAdministrator($actor);
+        abort_unless($settings->current()['enabled'],409,'费用审核未开启。');
+        $order=Order::query()->with(['address','items.product','fulfillmentAllocation'])->findOrFail($order->id);
+        $allocation=$order->fulfillmentAllocation;
+        $plan=$allocation?->plan_snapshot??[];
+        abort_unless($allocation?->status===AllocationCostReviewSettings::PENDING && hash_equals((string)($plan['cost_review']['fingerprint']??''),$fingerprint),409,'审核方案已变化，请刷新。');
+        abort_unless($this->simpleManualReview($allocation,$plan),409,'该方案仍使用原审核流程。');
+        $this->assertCostReviewRoot($order);
+        $this->paymentGate->assertAllowed($order);
+        $this->entryPolicy->assertAllowed($order);
+        abort_unless($order->order_status?->value==='pending_shipment',409,'仅待发货订单可审核。');
+        $this->assertExternalProcurementMayReallocate($order);
+        [$freshPlan]=$this->buildManualPlan($order,$allocation->manual_assignments??[],$actor,static fn(string $stage)=>null);
+        abort_unless(($freshPlan['sku_mapping_warnings']??[])==($plan['sku_mapping_warnings']??[]),409,'实际仓库 SKU 对照已变化；请核对商品分仓。');
+        $evidence=$this->manualReviewEvidence($order,$allocation,$plan,$freshPlan,$this->costConfirmation->quote($order,$freshPlan,$actor),$actor);
+        // These are the current authorized administrator's review values, not a new persisted address copy.
+        // Never return decrypted customs identifiers from this preview.
+        $visible=['recipient_name','phone','email','company','country','province_state','city','address_line_1','address_line_2','postal_code'];
+        $evidence['current_address']=collect($visible)->mapWithKeys(fn($field)=>[$field=>$order->address?->{$field}])->all();
+        return $evidence;
+    }
+
     /** Read-only comparison; never present incomplete or unverified candidates as savings. */
     public function costReviewAlternatives(Order $order, Authenticatable $actor, string $fingerprint): array
     {
@@ -742,8 +845,8 @@ final class FulfillmentAllocationSubmissionService
         $plan = $allocation->plan_snapshot;
         $review = $plan['cost_review'] ?? [];
         abort_unless(is_string($review['fingerprint'] ?? null) && hash_equals($review['fingerprint'], $fingerprint)
-            && ($allocation->decision_source === 'child_reallocation' || (is_string($review['order_fingerprint'] ?? null) && hash_equals($review['order_fingerprint'], $this->costReviewFingerprint($order)))),
-            409, '审核订单已变化，请驳回后重新分仓。');
+            && ($allocation->decision_source === 'child_reallocation' || $this->reviewOrderMatches($order,$review)),
+            409, '审核订单已变化，请打开审核核对实时原方案。');
         if ($allocation->decision_source === 'child_reallocation') {
             return app(PendingFulfillmentReallocationService::class)->alternativesStaged($order, $allocation, $actor);
         }
@@ -866,14 +969,14 @@ final class FulfillmentAllocationSubmissionService
         $allocation = $order->fulfillmentAllocation;
         abort_unless($allocation?->status === AllocationCostReviewSettings::PENDING && hash_equals((string)($allocation->plan_snapshot['cost_review']['fingerprint'] ?? ''), $fingerprint), 409, '审核方案已变化，请刷新。');
         $this->assertCostReviewRoot($order, $allocation->plan_snapshot['staff_root_transfer'] ?? null);
-        abort_unless(hash_equals((string)($allocation->plan_snapshot['cost_review']['order_fingerprint'] ?? ''), $this->costReviewFingerprint($order)), 409, '订单已变化，请刷新。');
+        abort_unless($this->reviewOrderMatches($order,$allocation->plan_snapshot['cost_review'] ?? []), 409, '订单已变化，请刷新。');
         [$plan] = $this->rebuildReviewWarehousePlan($order, $allocation, $changes, $actor);
         $quote = $this->costConfirmation->quote($order, $plan, $actor);
         unset($quote['confirmation_token']);
         return ['quote'=>$quote, 'segments'=>$plan['segments'], 'stock_warnings'=>$plan['stock_exception_acknowledgement']['warnings'] ?? []];
     }
 
-    public function decideCostReview(Order $order, Authenticatable $actor, string $decision, string $note, string $expectedFingerprint, ?float $actualUsd, array $warehouseChanges = []): FulfillmentAllocation
+    public function decideCostReview(Order $order, Authenticatable $actor, string $decision, string $note, string $expectedFingerprint, ?float $actualUsd, array $warehouseChanges = [], ?string $refreshToken = null): FulfillmentAllocation
     {
         $settings = app(AllocationCostReviewSettings::class);
         $settings->assertAdministrator($actor);
@@ -882,7 +985,7 @@ final class FulfillmentAllocationSubmissionService
         abort_if($decision !== 'approve' && $warehouseChanges !== [], 422, '只有审核通过可修改发货仓。');
         abort_if($actualUsd !== null && (! is_finite($actualUsd) || $actualUsd < 0 || $actualUsd > 999999), 422, '实际费用无效。');
 
-        return DB::transaction(function () use ($order, $actor, $decision, $note, $expectedFingerprint, $actualUsd, $settings, $warehouseChanges): FulfillmentAllocation {
+        return DB::transaction(function () use ($order, $actor, $decision, $note, $expectedFingerprint, $actualUsd, $settings, $warehouseChanges, $refreshToken): FulfillmentAllocation {
             $locked = Order::query()->with(['address', 'items.product', 'fulfillmentAllocation'])->whereKey($order->id)->lockForUpdate()->firstOrFail();
             $configuration = $settings->current(true);
             $allocation = $locked->fulfillmentAllocation()->lockForUpdate()->first();
@@ -900,8 +1003,11 @@ final class FulfillmentAllocationSubmissionService
                 $this->assertCostReviewRoot($locked, $plan['staff_root_transfer'] ?? null);
                 $this->paymentGate->assertAllowed($locked);
                 $this->entryPolicy->assertAllowed($locked);
-                abort_unless($locked->order_status?->value === 'pending_shipment'
-                    && is_string($review['order_fingerprint'] ?? null) && hash_equals($review['order_fingerprint'], $this->costReviewFingerprint($locked)), 409, '订单已变化，请驳回并重新分仓。');
+                abort_unless($locked->order_status?->value === 'pending_shipment',409,'订单已非待发货状态，请核对。');
+                $simpleManual=$this->simpleManualReview($allocation,$plan);
+                if (!$simpleManual || $warehouseChanges!==[]) {
+                    abort_unless($this->reviewOrderMatches($locked,$review),409,'订单已变化，请先核对原方案。');
+                }
                 $this->assertExternalProcurementMayReallocate($locked);
                 if ($warehouseChanges !== []) {
                     [$freshPlan, $manual] = $this->rebuildReviewWarehousePlan($locked, $allocation, $warehouseChanges, $actor);
@@ -924,12 +1030,26 @@ final class FulfillmentAllocationSubmissionService
                         abort_unless(($presented['can_use_recommendation'] ?? false) && $presented['recommended_plan_key'] === $allocation->selected_plan_key, 409, '推荐方案已变化，请驳回并重新分仓。');
                         $freshPlan = $this->resolveRecommendedPlan($locked, $presented['recommended_plan']);
                     }
-                    abort_unless(($freshPlan['segments'] ?? []) == ($plan['segments'] ?? []) && ($freshPlan['sku_mapping_warnings'] ?? []) == ($plan['sku_mapping_warnings'] ?? []), 409, '履约 SKU、仓库或物流服务已变化，请驳回并重新分仓。');
                     $freshCost = $this->costConfirmation->quote($locked, $freshPlan, $actor);
                     $oldCost = $plan['cost_confirmation'] ?? [];
                     $review['approval_price_evidence'] = AllocationPlanCostConfirmation::reviewPriceEvidence($oldCost, $freshCost);
-                    foreach (['stock_exception_acknowledgement' => 'warnings', 'gift_stock_exception_acknowledgement' => 'items'] as $field => $detail) {
-                        abort_unless(($freshPlan[$field][$detail] ?? null) == ($plan[$field][$detail] ?? null), 409, '库存证据已变化，请驳回并重新分仓。');
+                    if ($simpleManual) {
+                        $evidence=$this->manualReviewEvidence($locked,$allocation,$plan,$freshPlan,$freshCost,$actor);
+                        abort_unless(($freshPlan['sku_mapping_warnings']??[])==($plan['sku_mapping_warnings']??[]),409,'实际仓库 SKU 对照已变化；请核对商品分仓。');
+                        if ($evidence['requires_confirmation'] || $refreshToken!==null) {
+                            abort_unless($refreshToken && hash_equals($evidence['confirmation_token'],$refreshToken),409,'订单地址或库存证据已变化；打开审核，核对实时资料后确认原仓即可，无需驳回。');
+                            unset($evidence['confirmation_token']);
+                            $review['manual_refresh_evidence']=$evidence;
+                            // Retain original submission evidence and store the confirmed current advisory facts.
+                            foreach (['stock_exception_acknowledgement','gift_stock_exception_acknowledgement'] as $field) {
+                                $plan[$field]=$freshPlan[$field]??null;
+                            }
+                        }
+                    } else {
+                        abort_unless(($freshPlan['segments'] ?? []) == ($plan['segments'] ?? []) && ($freshPlan['sku_mapping_warnings'] ?? []) == ($plan['sku_mapping_warnings'] ?? []), 409, '履约 SKU、仓库或物流服务已变化，请核对原方案。');
+                        foreach (['stock_exception_acknowledgement' => 'warnings', 'gift_stock_exception_acknowledgement' => 'items'] as $field => $detail) {
+                            abort_unless(($freshPlan[$field][$detail] ?? null) == ($plan[$field][$detail] ?? null), 409, '库存证据已变化，请核对原方案。');
+                        }
                     }
                 }
             }

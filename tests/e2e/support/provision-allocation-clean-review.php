@@ -34,6 +34,16 @@ if (! $app->environment('testing') || config('database.default') !== 'sqlite'
 $runId = preg_replace('/[^a-z0-9]/i', '', (string) getenv('BYL_E2E_RUN_ID'));
 $actor = User::where('email','logistics-operator-'.$runId.'@byl-e2e.invalid')->firstOrFail();
 $admin = User::where('email','authorized-'.$runId.'@byl-e2e.invalid')->firstOrFail();
+if (in_array('--verify-batch',$argv,true)) {
+    $order=Order::where('erp_order_id','E2E-CLEAN-REVIEW')->firstOrFail();
+    if ($order->fulfillmentAllocation?->status!=='submitted' || $order->shipment?->shipment_status!=='pending'
+        || DB::table('allocation_review_batches')->count()!==1
+        || DB::table('allocation_review_batch_items')->where('order_id',$order->id)->where('state','succeeded')->count()!==1
+        || DB::table('audit_records')->where('entity_id',$order->id)->where('action','order.allocation_cost_review_approved')->count()!==1) {
+        throw new RuntimeException('Batch receipt and workflow mismatch');
+    }
+    echo "BATCH_REVIEW_DB_EXACTLY_ONCE_PASS\n";exit;
+}
 if (in_array('--verify',$argv,true)) {
     $o=Order::where('erp_order_id','E2E-CLEAN-REVIEW')->firstOrFail();
     if ($o->fulfillmentAllocation?->status!=='cost_review_pending'||$o->shipment()->exists()) throw new RuntimeException('Unexpected business mutation');

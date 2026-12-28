@@ -46,6 +46,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     $allocation = [RequireFulfillmentAllocation::class];
     Route::get('/logistics', fn () => redirect()->route('logistics.wait-stock'))->middleware('can:logistics.view')->name('shell.logistics');
     Route::get('/logistics/pending', fn () => redirect()->route('logistics.wait-stock'))->middleware('can:logistics.view')->name('logistics.pending');
+    Route::post('/logistics/allocation-cost-review/batches', [\App\Modules\Logistics\Experience\Controllers\AllocationReviewBatchController::class, 'store']);
+    Route::get('/logistics/allocation-cost-review/batches/latest', [\App\Modules\Logistics\Experience\Controllers\AllocationReviewBatchController::class, 'latest']);
+    Route::get('/logistics/allocation-cost-review/batches/{id}', [\App\Modules\Logistics\Experience\Controllers\AllocationReviewBatchController::class, 'show'])->whereUuid('id');
     Route::get('/logistics/allocation-cost-review', [AllocationCostReviewController::class, 'index'])->name('logistics.allocation-cost-review');
     Route::get('/logistics/allocation-cost-review/{order}/rate-preview', [AllocationCostReviewController::class, 'ratePreview'])->whereNumber('order')->name('logistics.allocation-cost-review.rate-preview');
     Route::get('/logistics/allocation-cost-review/{order}/context', [AllocationCostReviewController::class, 'context'])->whereNumber('order')->name('logistics.allocation-cost-review.context');
