@@ -15,7 +15,7 @@ watch(()=>sorted.value.map(r=>r.id).join(','),()=>{
 },{immediate:true})
 function toggle(id:string){if(opened.value.includes(id)){opened.value=opened.value.filter(x=>x!==id);return}opened.value=[...opened.value,id];emit('expand',id)}
 function retry(id:string){emit('expand',id)}
-function date(row:ConversationCard){const ms=row.sort_at?row.sort_at*1000:Date.parse(row.date_header||'');return Number.isFinite(ms)&&ms>0?new Date(ms).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):'时间待核实'}
+function date(row:ConversationCard){if(row.time_source==='unknown')return '时间待核实';const ms=row.sort_at?row.sort_at*1000:Date.parse(row.date_header||'');return Number.isFinite(ms)&&ms>0?new Date(ms).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+(row.time_source==='provider_internaldate'?' · 腾讯接收':''):'时间待核实'}
 function attachment(id:string,part:number){return /^[a-f0-9]{32}$/.test(id)&&Number.isInteger(part)&&part>=0?props.base+'/messages/'+id+'/attachments/'+part:undefined}
 </script>
 <template>

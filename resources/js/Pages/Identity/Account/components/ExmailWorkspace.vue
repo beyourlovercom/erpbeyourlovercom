@@ -251,7 +251,7 @@ onBeforeUnmount(() => {
                                         <span v-for="(label, index) in row.labels" :key="index" class="exmail-label exmail-row-label" :class="label.tone"
                                             :style="exmailLabelStyle(label)" :title="label.text">{{ label.text }}</span>
                                     </button>
-                                    <time class="exmail-time" :datetime="row.datetime || undefined" :title="row.datetime || undefined">{{ exmailTime(row) }}</time>
+                                    <time class="exmail-time" :datetime="row.datetime || undefined" :title="row.timeTitle || row.datetime || undefined">{{ exmailTime(row) }}</time>
                                 </div>
                             </section>
                         </template>
@@ -295,7 +295,7 @@ onBeforeUnmount(() => {
                                     <span v-if="reader.person || reader.address" class="exmail-readperson" :title="[reader.person, reader.address].filter(Boolean).join(' · ')">
                                         {{ reader.direction === 'sent' ? '收件人：' : '' }}{{ reader.person || reader.address }}
                                     </span>
-                                    <time v-if="reader.time || reader.datetime" :datetime="reader.datetime || undefined" :title="reader.datetime || undefined">{{ exmailTime(reader) }}</time>
+                                    <time v-if="reader.time || reader.datetime" :datetime="reader.datetime || undefined" :title="reader.timeTitle || reader.datetime || undefined">{{ exmailTime(reader) }}</time>
                                     <span v-for="(label, index) in reader.labels" :key="index" class="exmail-label" :class="label.tone" :style="exmailLabelStyle(label)">{{ label.text }}</span>
                                     <span v-if="reader.replyAcceptedAt" class="exmail-label exmail-replied" :title="new Date(reader.replyAcceptedAt*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})">↩ 已回复 · SMTP 接受</span>
                                     <span v-if="reader.forwardAcceptedAt" class="exmail-label exmail-forwarded">↪ 已转发 · SMTP 接受</span>

@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.exceptions import InvalidTag
 from storage_security import assert_private
 
+UNKNOWN_ORDER_TIME = -62135596801
 MAX_MESSAGE = 10 * 1024 * 1024
 MAX_ATTACHMENT = 5 * 1024 * 1024
 IDENT = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -47,6 +48,11 @@ CREATE TABLE IF NOT EXISTS message (
 CREATE INDEX IF NOT EXISTS message_header_idx ON message(mailbox_id,header_id);
 CREATE TABLE IF NOT EXISTS message_order_time (
  message_id TEXT PRIMARY KEY REFERENCES message(id), sort_at INTEGER NOT NULL
+);
+-- Only records provider-proven fallbacks. Existing valid Date indexes retain their value.
+CREATE TABLE IF NOT EXISTS message_order_evidence (
+ message_id TEXT PRIMARY KEY REFERENCES message(id), folder TEXT NOT NULL,
+ epoch INTEGER NOT NULL, uid INTEGER NOT NULL, arrival_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS inbox_uid (
  mailbox_id TEXT NOT NULL REFERENCES mailbox(id), folder TEXT NOT NULL,
@@ -95,13 +101,26 @@ def parse_message(raw):
         raise ValueError("invalid message size")
     return BytesParser(policy=policy.default).parsebytes(raw)
 
+def valid_arrival(value):
+    # Upper bound and explicit integer keep local clock guesses out of provider evidence.
+    return type(value) is int and 0 < value < 4102444800
+
+def raw_date_header(headers):
+    # Preserve the original Date as inert text, including malformed or timezone-less dates.
+    # Some Python versions raise when parsing invalid Date headers through .get().
+    values=[value for name,value in headers.raw_items() if name.casefold()=="date"]
+    return " ".join(str(values[0]).split())[:128] if len(values)==1 else ""
+
 def message_sort_time(headers):
     try:
-        date = parsedate_to_datetime(str(headers.get("Date", "")))
+        date = parsedate_to_datetime(raw_date_header(headers))
         # Unknown timezone remains unknown, not server-local time.
-        return int(date.timestamp()) if date.tzinfo is not None else -62135596801
+        if date.tzinfo is None:
+            return UNKNOWN_ORDER_TIME
+        stamp=int(date.timestamp())
+        return stamp if valid_arrival(stamp) else UNKNOWN_ORDER_TIME
     except (AttributeError, ValueError, TypeError, OverflowError, OSError, UnicodeError):
-        return -62135596801
+        return UNKNOWN_ORDER_TIME
 
 def exact_mid(value):
     value = str(value or "").strip()
@@ -459,7 +478,7 @@ class Store:
             c.execute("INSERT OR REPLACE INTO folder_cursor VALUES (?,?,?,0,?)", (mailbox, folder, epoch, since_date))
             return 0, since_date
 
-    def defer_uid(self, mailbox, folder, epoch, uid, reason):
+    def defer_uid(self, mailbox, folder, epoch, uid, reason, reconcile=False):
         """Retain a pending record and advance only together, never ingest content."""
         if (folder not in ("INBOX", "Sent") or type(epoch) is not int or not 1 <= epoch <= 4294967295
             or type(uid) is not int or not 1 <= uid <= 4294967295
@@ -468,18 +487,75 @@ class Store:
         with self.tx() as c:
             cursor = c.execute("SELECT epoch,last_uid FROM folder_cursor WHERE mailbox_id=? AND folder=?",
                                (mailbox,folder)).fetchone()
-            if not cursor or cursor[0] != epoch or uid < cursor[1]:
+            if not cursor or cursor[0] != epoch or (uid < cursor[1] and not reconcile):
                 raise ValueError("stale pending message identity")
             identity = (mailbox,folder,epoch,uid)
             if c.execute("SELECT 1 FROM inbox_uid WHERE mailbox_id=? AND folder=? AND epoch=? AND uid=?",identity).fetchone():
                 raise ValueError("message already imported")
             c.execute("INSERT OR IGNORE INTO workspace_message_pending VALUES (?,?,?,?,?,?)",identity+(reason,int(time.time())))
-            c.execute("UPDATE folder_cursor SET last_uid=? WHERE mailbox_id=? AND folder=? AND epoch=?",
+            c.execute("UPDATE folder_cursor SET last_uid=MAX(last_uid,?) WHERE mailbox_id=? AND folder=? AND epoch=?",
                       (uid,mailbox,folder,epoch))
 
-    def ingest_uid(self, mailbox, folder, epoch, uid, raw, advance=False, size_mismatch=False):
+    def uid_snapshot(self, mailbox, folder, epoch):
+        """Only canonical current folder identities; no decrypted message data."""
+        with self.tx() as c:
+            cursor=c.execute("SELECT epoch,last_uid,since_date FROM folder_cursor WHERE mailbox_id=? AND folder=?", (mailbox,folder)).fetchone()
+            if cursor is None or cursor[0]!=epoch:
+                raise ValueError("stale folder epoch")
+            present={r[0] for r in c.execute("SELECT uid FROM inbox_uid WHERE mailbox_id=? AND folder=? AND epoch=?",(mailbox,folder,epoch))}
+            pending={r[0]:r[1] for r in c.execute("SELECT uid,reason FROM workspace_message_pending WHERE mailbox_id=? AND folder=? AND epoch=?",(mailbox,folder,epoch))}
+            return present,pending
+
+    @staticmethod
+    def _fallback_order(c, mailbox, folder, epoch, uid, arrival):
+        if not valid_arrival(arrival):raise ValueError("invalid provider arrival")
+        row=c.execute("""SELECT t.message_id,t.sort_at FROM inbox_uid u JOIN message_order_time t
+            ON t.message_id=u.message_id WHERE u.mailbox_id=? AND u.folder=? AND u.epoch=? AND u.uid=?""",(mailbox,folder,epoch,uid)).fetchone()
+        if row is None: raise ValueError("unknown exact UID")
+        if row[1]!=UNKNOWN_ORDER_TIME:return False
+        c.execute("UPDATE message_order_time SET sort_at=? WHERE message_id=? AND sort_at=?",(arrival,row[0],UNKNOWN_ORDER_TIME))
+        c.execute("INSERT INTO message_order_evidence VALUES (?,?,?,?,?)",(row[0],folder,epoch,uid,arrival))
+        return True
+
+    def repair_order_time(self, mailbox, folder, epoch, uid, arrival, *, expected_message_id, apply=False):
+        """Operator-supplied provider metadata only; default dry-run. No message body read.
+        Caller must hold exclusive authorized maintenance and verify exact EXAMINE UIDVALIDITY
+        plus UID FETCH INTERNALDATE. Never infer from a UID or wall clock.
+        """
+        if folder not in ("INBOX","Sent") or not valid_arrival(arrival) or type(apply) is not bool or not isinstance(expected_message_id,str) or not re.fullmatch(r"[a-f0-9]{32}",expected_message_id):
+            raise ValueError("invalid exact repair evidence")
+        if type(epoch) is not int or type(uid) is not int or not 1<=epoch<=4294967295 or not 1<=uid<=4294967295:
+            raise ValueError("invalid repair identity")
+        with self.tx() as c:
+            current=c.execute("SELECT epoch FROM folder_cursor WHERE mailbox_id=? AND folder=?",(mailbox,folder)).fetchone()
+            row=c.execute("""SELECT t.message_id,t.sort_at FROM inbox_uid u JOIN message_order_time t ON t.message_id=u.message_id
+                  WHERE u.mailbox_id=? AND u.folder=? AND u.epoch=? AND u.uid=?""",(mailbox,folder,epoch,uid)).fetchone()
+            if current!=(epoch,) or row is None or row[0]!=expected_message_id:raise ValueError("stale repair identity")
+            if row[1]!=UNKNOWN_ORDER_TIME:
+                existing=c.execute("SELECT folder,epoch,uid,arrival_at FROM message_order_evidence WHERE message_id=?",(row[0],)).fetchone()
+                if existing==(folder,epoch,uid,arrival) and row[1]==arrival:return "already_applied"
+                raise ValueError("order time already known or conflicting")
+            if apply:
+                self._fallback_order(c,mailbox,folder,epoch,uid,arrival)
+                return "applied"
+            return "would_repair"
+
+    @staticmethod
+    def order_projection(c,mid):
+        # Older read-only Support snapshots intentionally do not migrate schema.
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_order_evidence'").fetchone():
+            row=c.execute("""SELECT t.sort_at,e.arrival_at FROM message_order_time t LEFT JOIN message_order_evidence e
+                         ON e.message_id=t.message_id WHERE t.message_id=?""",(mid,)).fetchone()
+        else:
+            row=c.execute("SELECT sort_at,NULL FROM message_order_time WHERE message_id=?",(mid,)).fetchone()
+        if not row or not valid_arrival(row[0]):return {"sort_at":UNKNOWN_ORDER_TIME,"time_source":"unknown"}
+        return {"sort_at":row[0],"time_source":"provider_internaldate" if row[1]==row[0] else "date_header"}
+
+    def ingest_uid(self, mailbox, folder, epoch, uid, raw, advance=False, size_mismatch=False, internaldate=None, reconcile=False):
         if not folder or type(epoch) is not int or type(uid) is not int or epoch <= 0 or uid <= 0:
             raise ValueError("invalid UID identity")
+        if internaldate is not None and not valid_arrival(internaldate):raise ValueError("invalid provider arrival")
+        if reconcile and not advance:raise ValueError("reconciliation requires current cursor")
         parsed = parse_message(raw)
         digest = self.fingerprint(raw, "message", mailbox)
         own_mid = exact_mid(parsed.get("Message-ID"))
@@ -490,7 +566,7 @@ class Store:
                 cursor = c.execute("SELECT epoch,last_uid FROM folder_cursor WHERE mailbox_id=? AND folder=?", (mailbox, folder)).fetchone()
                 if not cursor or cursor[0] != epoch:
                     raise ValueError("stale folder epoch")
-                if uid < cursor[1]:
+                if uid < cursor[1] and not reconcile:
                     raise ValueError("stale UID processing")
             identity = (mailbox, folder, epoch, uid)
             old = c.execute("SELECT digest FROM inbox_uid WHERE mailbox_id=? AND folder=? AND epoch=? AND uid=?", identity).fetchone()
@@ -524,6 +600,11 @@ class Store:
                 if size_mismatch:
                     self.audit(c, "system", mailbox, "imap_reported_size_mismatch", mid)
                 inserted = True
+            if internaldate is not None:
+                # Require exact current-epoch ingest, including replay. Valid raw MIME Date
+                # is never overwritten; an unknown index may be repaired by provider evidence.
+                if not advance:raise ValueError("provider arrival requires current cursor")
+                self._fallback_order(c,mailbox,folder,epoch,uid,internaldate)
             if advance:
                 c.execute("UPDATE folder_cursor SET last_uid=MAX(last_uid,?) WHERE mailbox_id=? AND folder=? AND epoch=?",
                           (uid, mailbox, folder, epoch))

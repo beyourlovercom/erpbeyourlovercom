@@ -22,6 +22,7 @@ import type { ExmailAction, ExmailMessage, ExmailRow, MailTicketAssociation, Mai
 import { mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 import { replyRecipient, sendFailureText } from './mailReplyRecipient'
 import { createMailReadCache } from './mailReadCache'
+import { syncRequestReadback, validSyncReceipt, trustedMailTime, type SyncReceipt, type SyncRequestState, type MailTimeEvidence } from './mailSyncPresentation'
 
 type Tag = { id: string; name: string; color: string; count: number }
 type Row = {
@@ -31,6 +32,8 @@ type Row = {
     from: string
     to: string
     date_header: string
+    sort_at?: number
+    time_source?: MailTimeEvidence["time_source"]
     snippet: string
     files: number
     state?: string
@@ -55,14 +58,8 @@ type Detail = Row & { text: string; body_html?: string; attachments: { part: num
 type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
 type DetailResponse = Partial<Detail> & { linked_orders?: Order[]; orders_unavailable?: boolean; ticket_association?:MailTicketAssociation|null }
 type Cursor = { epoch: number; before: number } | number
-type Sync = {
-    state: string
-    message_count?: number
-    completed: number
-    error?: string | null
-    pending_count?: number
-    pending?: { uid: number; reason: string }[]
-}
+type Sync = SyncReceipt
+const syncRequestState = ref<Record<string, SyncRequestState | undefined>>({})
 const props = defineProps<{
     conversationEnabled?: boolean
     customerCommunicationEnabled?: boolean
@@ -109,6 +106,13 @@ const syncErrors: Record<string, string> = {
     imap_search: '无法读取邮箱中的邮件列表',
     support_incremental_task_failed: '本轮 Support 自动同步失败，原邮件仍保留在腾讯邮箱，可重试。',
     support_sync_unavailable: '暂时无法获取 Support 同步状态，请稍后重试。',
+    imap_uidvalidity_changed: '腾讯邮箱目录标识已变化：已暂停此目录，保留原邮件，需核对后恢复。',
+    imap_reconcile_metadata: '腾讯邮箱返回的接收时间或 UID 元数据不完整，未确认本轮对账。',
+    imap_reconcile_window_limit: '近48小时邮件数超过本轮安全核对上限，需拆分核查。',
+    imap_reconcile_future_arrival: '腾讯邮箱返回异常接收时间，已暂停本轮核对。',
+    imap_connect: '腾讯邮箱连接暂时不可用',
+    imap_fetch_body: '腾讯邮箱读取邮件暂时中断',
+    imap_reconcile_bad_uid: '腾讯邮箱返回异常 UID，已暂停本轮核对。',
 }
 function syncError(error?: string | null) {
     return (error && syncErrors[error]) || '同步未完成，未通过的邮件未保存'
@@ -235,9 +239,14 @@ const orderActionLabel=computed(()=>orders.value.length?'看订单':orderKnown.v
 function updateTicketAssociation(value:MailTicketAssociation|null){if(selected.value&&!loadingMessage.value){ticketAssociation.value=value;if(statusIcons.value&&value)statusPatch(selected.value.id,{ticket_linked:value.tickets.length>0})}}
 const supportSyncAvailable = computed(() => props.account.support_readonly === true && props.account.support_sync === true)
 const supportSyncActive = computed(() => supportSyncAvailable.value && ['queued','running'].includes(sync.value.inbox?.state || ''))
-const syncStatusText = computed(() => supportSyncActive.value
-    ? (sync.value.inbox?.state === 'queued' ? '同步请求已提交' : '同步中…')
-    : sync.value.inbox?.completed ? '最近同步 ' + new Date(sync.value.inbox.completed * 1000).toLocaleString('zh-CN') : undefined)
+const syncStatusText = computed(() => {
+    const current = sync.value.inbox
+    if (supportSyncActive.value) return current?.state === 'queued' ? '同步请求已提交' : '同步中…'
+    if (syncRequestState.value.inbox==='uncertain' || syncRequestState.value.sent==='uncertain') return '已请求同步 · 等待核实'
+    const checked=current?.completed
+    if (checked) return '最近同步检查 ' + new Date(checked*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})
+    return undefined
+})
 const methods = computed(() => ({
     star: statusIcons.value && !isOutboxView(view.value),
     pageRead: statusIcons.value && view.value==='inbox',
@@ -255,9 +264,10 @@ const methods = computed(() => ({
 }))
 const dates = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 const times = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-function mailTime(raw: string) {
-    const t = Date.parse(raw || '')
-    return Number.isFinite(t) ? { datetime: new Date(t).toISOString(), time: times.format(t), day: dates.format(t) } : { time: raw || undefined }
+function mailTime(raw: string, evidence?: MailTimeEvidence) {
+    const t=trustedMailTime(raw,evidence)
+    return t.ms!==null ? {datetime:new Date(t.ms).toISOString(),time:times.format(t.ms),day:dates.format(t.ms),timeTitle:t.title}
+        : {time:evidence?.time_source==='unknown'?'时间待核实':raw||undefined,timeTitle:t.title}
 }
 function viewLabels(id: string) {
     return labels(id).map(t => ({text: t.name, color: colors[t.color]}))
@@ -272,7 +282,7 @@ const viewRows = computed<ExmailRow[]>(() => {
         id: r.id, subject: r.state && !(sendMode.value.vita && isOutboxView(view.value)) ? (states[r.state] || r.state) : (r.subject || '（无主题）'),
         person: (r.folder || view.value) === 'sent' || (sendMode.value.vita && isOutboxView(view.value)) ? r.to : r.from,
         snippet: r.state ? (sendMode.value.vita && isOutboxView(view.value) ? states[r.state] || r.state : r.id) : mailSnippet(r.snippet),
-        ...mailTime(r.date_header), unread: view.value === 'vita_sent' ? false : typeof r.unread === 'boolean' ? r.unread : null,
+        ...mailTime(r.date_header,r), unread: view.value === 'vita_sent' ? false : typeof r.unread === 'boolean' ? r.unread : null,
         starred: typeof r.starred === 'boolean' ? r.starred : null,
         hasAttachments: typeof r.files === 'number' ? r.files > 0 : null,
         ...statusFields(r), labels: viewLabels(r.id), status: r.state ? (states[r.state] || r.state) : undefined,
@@ -290,10 +300,10 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
     if (!m) {
         const row = activeRow.value
         return row ? { id: row.id, subject: row.subject || '（无主题）', person: (row.folder || view.value) === 'sent' ? row.to : row.from,
-            ...mailTime(row.date_header), ...statusFields(row), unread: row.unread, labels: viewLabels(row.id), direction: (row.folder || view.value) === 'sent' ? 'sent' : 'inbox' } : undefined
+            ...mailTime(row.date_header,row), ...statusFields(row), unread: row.unread, labels: viewLabels(row.id), direction: (row.folder || view.value) === 'sent' ? 'sent' : 'inbox' } : undefined
     }
     return { id: m.id, subject: m.subject || '（无主题）', person: (activeRow.value?.folder || view.value) === 'sent' ? m.to : m.from,
-        ...mailTime(m.date_header), ...statusFields(m), unread: (activeRow.value?.folder || view.value) === 'sent' ? false : m.unread, labels: viewLabels(m.id), body: m.text || null, bodyHtml: m.body_html || null,
+        ...mailTime(m.date_header,m.time_source?m:activeRow.value), ...statusFields(m), unread: (activeRow.value?.folder || view.value) === 'sent' ? false : m.unread, labels: [...viewLabels(m.id), ...(m.time_source==='provider_internaldate'||m.time_source==='unknown'? [{text:m.time_source==='provider_internaldate'?'腾讯接收时间':'时间待核实'},{text:'原邮件日期：'+(m.date_header||'缺失')}] : [])], body: m.text || null, bodyHtml: m.body_html || null,
         direction: (activeRow.value?.folder || view.value) === 'sent' ? 'sent' : 'inbox',
         attachments: loadingMessage.value ? [] : (m.attachments || []).map(a => ({id: a.part, label: a.name, href: attachment(a.part)})) }
 })
@@ -594,6 +604,7 @@ function invalidateAccess() {
     tags.value = []
     marks.value = {}
     sync.value = {}
+    syncRequestState.value={}
     total.value = 0
     folderTotal.value = null
     appliedQuery.value = ''
@@ -979,21 +990,65 @@ async function poll(start = false, signal?:AbortSignal) {
     for (const key of (props.account.support_readonly ? ['inbox'] : ['inbox', 'sent'])) {
         const old = sync.value[key]
         if(signal?.aborted||(!start&&signal&&!backgroundAllowed()))return
-        const result = start ? await post('/sync/' + key, {}) :
-            (await (signal ? axios.get(base + '/sync/' + key,{signal}) : axios.get(base + '/sync/' + key))).data
+        let result:SyncReceipt
+        if(start){
+            try {
+                const receipt=await axios.post(base+'/sync/'+key,{})
+                if(scope!==accountRevision||blocked.value)return
+                if(!validSyncReceipt(receipt.data) || (typeof receipt.status==='number' && receipt.status!==202))throw new Error('sync_receipt_invalid')
+                result=receipt.data
+                syncRequestState.value[key]='accepted'
+            }catch(e){
+                if(scope!==accountRevision||blocked.value)return
+                if(accessDenied(e)){invalidateAccess();return}
+                const status=axios.isAxiosError(e)?e.response?.status:undefined
+                // 400/409/422 is a known rejection, not an unconfirmed request.
+                if(status && [400,409,422].includes(status)){
+                    syncRequestState.value[key]='rejected'
+                    continue
+                }
+                syncRequestState.value[key]='uncertain'
+                try {
+                    const readback=(await axios.get(base+'/sync/'+key)).data
+                    if(scope!==accountRevision||blocked.value)return
+                    if(!validSyncReceipt(readback))continue
+                    result=readback
+                    syncRequestState.value[key]=syncRequestReadback(old,result)
+                }catch(readError){
+                    if(accessDenied(readError)){invalidateAccess();return}
+                    continue
+                }
+            }
+        } else {
+            try{
+                const status=(await(signal?axios.get(base+'/sync/'+key,{signal}):axios.get(base+'/sync/'+key))).data
+                if(signal?.aborted||scope!==accountRevision||blocked.value)return
+                if(!validSyncReceipt(status))throw new Error('sync_status_invalid')
+                result=status
+                if(syncRequestState.value[key]==='uncertain')syncRequestState.value[key]=syncRequestReadback(old,result)
+                else if(syncRequestState.value[key]==='status_unavailable')syncRequestState.value[key]=undefined
+            }catch(e){
+                if(signal?.aborted||scope!==accountRevision||blocked.value)return
+                if(accessDenied(e)){invalidateAccess();return}
+                if(syncRequestState.value[key]!=='uncertain')syncRequestState.value[key]='status_unavailable'
+                listRefreshPending=true
+                continue
+            }
+        }
         if (signal?.aborted||scope !== accountRevision || blocked.value) return
         sync.value[key] = result
-        if(signal && !start && old && result.completed > 0 && result.completed !== old.completed)listRefreshPending=true
+        if(signal && !start && old && (result.completed??0) > 0 && result.completed !== old.completed)listRefreshPending=true
         if (
             (start || !signal) && ((!start && old && result.completed !== old.completed
-                && (!props.account.support_readonly || result.completed > 0))
+                && (!props.account.support_readonly || (result.completed??0) > 0))
                 || (start && supportSyncAvailable.value && result.state === 'idle')) &&
             view.value === key &&
             !activeRow.value &&
             !history.value.length &&
             !q.value
         )
-            await refreshFolderSilently(key,signal,start)
+            try{await refreshFolderSilently(key,signal,start)}
+            catch(e){if(accessDenied(e)){invalidateAccess();return};listRefreshPending=true}
     }
 }
 async function runBackgroundCheck(force=false){
@@ -1007,8 +1062,11 @@ async function runBackgroundCheck(force=false){
             if(controller.signal.aborted)return
             if(accessDenied(e)){invalidateAccess();return}
             listRefreshPending=true
-            if(supportSyncAvailable.value)sync.value.inbox={state:'failed',completed:0,error:'support_sync_unavailable'}
-            else sync.value={}
+            // A failed status read is not evidence that the provider sync failed;
+            // keep last successful timestamps and existing mail on screen.
+            for(const key of(props.account.support_readonly?['inbox']:['inbox','sent'])){
+                if(syncRequestState.value[key]!=='uncertain')syncRequestState.value[key]='status_unavailable'
+            }
         }
         if(listRefreshPending&&!controller.signal.aborted&&backgroundAllowed()&&(['inbox','all_mail','unread'].includes(view.value)||(!props.account.support_readonly&&view.value==='sent'))){
             try{
@@ -1045,6 +1103,7 @@ onMounted(() => {
 watch([() => props.account.id, () => props.account.enabled, authId], ([id, enabled, actor], [oldId, oldEnabled, oldActor]) => {
     if (id === oldId && enabled === oldEnabled && actor === oldActor) return
     accountRevision++
+    syncRequestState.value={}
     cancelBackground()
     invalidateAccess()
     busy.value = false
@@ -1438,7 +1497,18 @@ async function send() {
         <p v-if="!account.enabled" class="mail-notice">邮箱未启用，无法同步或发送。</p>
         <p v-else-if="statusIcons && !account.send" class="mail-notice">Vita 发件通道暂不可用，仍可阅读和处理邮件。恢复后请刷新工作台。</p>
         <template v-for="key in ['inbox','sent']" :key="key">
-          <p v-if="sync[key]?.state === 'failed'" class="mail-notice" role="status">{{ key === 'sent' ? sentHistoryLabel : folders[key] }}：{{ syncError(sync[key]?.error) }}</p>
+          <p v-if="syncRequestState[key]==='uncertain'" class="mail-notice" role="status">{{ folders[key] }}：请求回执未确认，后台继续核实，无需重复点击同步。</p>
+          <p v-else-if="syncRequestState[key]==='status_unavailable'" class="mail-notice" role="status">{{ folders[key] }}：暂未取得同步状态，保留最近成功记录。</p>
+          <p v-else-if="syncRequestState[key]==='rejected'" class="mail-notice" role="status">{{ folders[key] }}：同步请求未被接受，请核对邮箱启用状态。</p>
+          <p v-else-if="syncRequestState[key]==='accepted' && ['queued','running'].includes(sync[key]?.state || '')" class="mail-notice" role="status">{{ folders[key] }}：同步已受理。</p>
+          <p v-if="sync[key]?.state === 'failed'" class="mail-notice" role="status">{{ key === 'sent' ? sentHistoryLabel : folders[key] }}：{{ syncError(sync[key]?.error) }}<span v-if="sync[key]?.retry_at">；将于 {{ new Date(sync[key].retry_at!*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}) }} 自动重试</span></p>
+          <details v-if="sync[key]?.recent_reconcile" class="mail-notice">
+            <summary>{{ folders[key] }} · 最近48小时核对 {{ sync[key].recent_reconcile!.imported }}/{{ sync[key].recent_reconcile!.provider_count }} 封</summary>
+            <p>待处理 {{ sync[key].recent_reconcile!.pending }} 封；待补 {{ sync[key].recent_reconcile!.missing }} 封。最近核对：{{ new Date(sync[key].recent_reconcile!.checked_at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}) }}</p>
+            <p v-if="sync[key].recent_reconcile!.latest_arrival">腾讯最近接收：{{ new Date(sync[key].recent_reconcile!.latest_arrival!*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}) }}</p>
+            <p v-if="sync[key].latest_indexed_at">已归档最近日期：{{new Date(sync[key].latest_indexed_at!*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}}</p>
+            <p v-if="sync[key].unknown_time_count">另有 {{sync[key].unknown_time_count}} 封邮件日期待核实。</p>
+          </details>
           <details v-if="(sync[key]?.pending_count ?? 0) > 0" class="mail-notice">
             <summary>{{ key === 'sent' ? sentHistoryLabel : folders[key] }} · 待处理 {{ sync[key]?.pending_count }} 封（未导入）</summary>
             <p>原邮件保留在腾讯邮箱，正常邮件继续同步。只显示最近 20 条。</p>

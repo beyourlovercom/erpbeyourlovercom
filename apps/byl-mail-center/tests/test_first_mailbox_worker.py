@@ -62,7 +62,8 @@ class TestFirstMailbox(unittest.TestCase):
         self.actor="erp-7"
         self.address="mailbox@example.test"
         self.mid=self.store.provision(self.actor,self.address,"fixture","personal",30)
-        self.now=1800000000
+        import time
+        self.now=int(time.time())
     def tearDown(self):self.tmp.cleanup()
     def auth(self):return AuthJob(self.store,self.actor,self.address,clock=lambda:self.now)
     def enable(self):
@@ -144,7 +145,11 @@ class TestFirstMailbox(unittest.TestCase):
         self.assertTrue(self.worker(imap_factory=FakeIMAP(msgs)).sync_page(limit=1,today=today)["more"])
         self.assertEqual(1,self.worker(imap_factory=FakeIMAP(msgs)).sync_page(today=today)["processed"])
         self.assertEqual(0,self.worker(imap_factory=FakeIMAP(msgs)).sync_page(today=today)["processed"])
-        self.assertEqual(2,self.worker(imap_factory=FakeIMAP(msgs,epoch=2)).sync_page(today=today)["processed"])
+        from protocols import SyncFailure
+        with self.assertRaisesRegex(SyncFailure,"imap_uidvalidity_changed"):
+            self.worker(imap_factory=FakeIMAP(msgs,epoch=2)).sync_page(today=today)
+        with self.store.tx() as c:
+            self.assertEqual((1,),c.execute("SELECT epoch FROM folder_cursor WHERE mailbox_id=?",(self.mid,)).fetchone())
         self.assertEqual(2,len(self.store.list_messages(self.actor,self.mid)))
         with self.store.tx() as c:
             self.assertEqual(("2026-11-15",),c.execute("SELECT since_date FROM folder_cursor WHERE mailbox_id=?",(self.mid,)).fetchone())
@@ -162,7 +167,12 @@ class TestFirstMailbox(unittest.TestCase):
         from workspace_sync import WorkspaceSync
         self.enable()
         msgs={1:mail(),2:mail("<two@example.test>")}
-        worker=self.worker(imap_factory=FakeIMAP(msgs,fail=2))
+        class FailBody(FakeIMAP):
+            def uid(self,command,*args):
+                if command=="FETCH" and args[0]=="2" and args[1]=="(UID BODY.PEEK[])":
+                    return "NO",[b"fixture"]
+                return super().uid(command,*args)
+        worker=self.worker(imap_factory=FailBody(msgs))
         sync=WorkspaceSync(worker,clock=lambda:self.now)
         self.assertIsNone(sync.step("inbox",today=date(2026,12,15)))
         with self.assertRaises(PermissionError):sync.request("erp-99",self.mid,"inbox")

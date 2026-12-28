@@ -5,7 +5,7 @@ from email.parser import BytesHeaderParser
 import re
 import json
 import time
-from mail_store import checked_id, MID, exact_mid
+from mail_store import checked_id, MID, exact_mid, Store, raw_date_header
 from collections import OrderedDict
 from threading import Lock
 
@@ -54,7 +54,7 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
                 except (ValueError,TypeError,UnicodeError):return ""
             preview=message_preview(raw)
             items.append({"snippet":preview["text"][:100],"files":len(preview["attachments"]),"id":mid,"thread_id":item[1],"uid":uid,"subject":value("Subject",1000),
-                "from":value("From",1000),"to":value("To",1000),"date_header":value("Date",128)})
+                "from":value("From",1000),"to":value("To",1000),"date_header":raw_date_header(headers),**Store.order_projection(c,mid)})
         next_page={"epoch":current,"before":rows[limit-1][1]} if len(rows)>limit else None
         return {"folder":folder,"items":items,"next":next_page,
                 "sync":{"state":"cursor_present","last_uid":last,"since_date":since}}
@@ -115,7 +115,7 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_
             p=message_preview(store.open(raw,"message",mailbox,mid))
             return p,{"id":mid,"thread_id":thread,"uid":uid,"folder":folder_direction,"subject":p["subject"],
                 "from":p["from"],"to":p["to"],"date_header":p["date_header"],
-                "snippet":p["text"][:100],"files":len(p["attachments"])}
+                "snippet":p["text"][:100],"files":len(p["attachments"]),**Store.order_projection(c,mid)}
         if not query and not has_attachments:
             total=c.execute("SELECT count(*) FROM ("+source+")",args).fetchone()[0]
             for mid,raw,thread,uid,folder_direction in c.execute(source+order+" LIMIT ? OFFSET ?",args+(limit,start)):
@@ -287,7 +287,7 @@ def conversation_search(store,actor,mailbox,anchor,page,limit,reply_jobs=None):
         for mid,fp,header_id,uid,direction,sort_at,size in ordered[page*limit:(page+1)*limit]:
             raw=c.execute("SELECT raw FROM message WHERE mailbox_id=? AND id=?",(mailbox,mid)).fetchone()[0]
             preview=message_preview(store.open(raw,"message",mailbox,mid))
-            items.append({"id":mid,"folder":direction,"sort_at":sort_at,"date_header":preview["date_header"],
+            items.append({"id":mid,"folder":direction,**Store.order_projection(c,mid),"date_header":preview["date_header"],
                 "subject":preview["subject"],"from":preview["from"],"to":preview["to"],
                 "snippet":preview["text"][:100],"files":len(preview["attachments"])})
         return {"items":items,"total":total,"next":page+1 if (page+1)*limit<total else None,
@@ -391,7 +391,7 @@ def customer_search(store,actor,mailbox,context,page,limit):
         for mid,fp,header,uid,direction,sort_at,size in filtered[page*limit:(page+1)*limit]:
             raw=c.execute("SELECT raw FROM message WHERE mailbox_id=? AND id=?",(mailbox,mid)).fetchone()[0]
             preview=message_preview(store.open(raw,"message",mailbox,mid))
-            items.append({"id":mid,"folder":direction,"sort_at":sort_at,"date_header":preview["date_header"],
+            items.append({"id":mid,"folder":direction,**Store.order_projection(c,mid),"date_header":preview["date_header"],
                 "subject":preview["subject"],"from":preview["from"],"to":preview["to"],"snippet":preview["text"][:100],"files":len(preview["attachments"])})
         return {"customer_choices":choices,"customer_address":chosen,"items":items,"total":len(filtered),
             "next":page+1 if (page+1)*limit<len(filtered) else None,"all_member_ids":all_ids,

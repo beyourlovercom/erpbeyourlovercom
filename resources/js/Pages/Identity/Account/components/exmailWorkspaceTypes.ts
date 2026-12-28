@@ -19,6 +19,7 @@ export interface ExmailRow {
     datetime?: string | null
     time?: string | null
     day?: string | null
+    timeTitle?: string | null
     unread?: boolean | null
     starred?: boolean | null
     hasAttachments?: boolean | null
