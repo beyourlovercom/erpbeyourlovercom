@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -36,6 +37,9 @@ return new class extends Migration
 
     public function down(): void
     {
+        if (DB::table('allocation_review_batches')->exists() || DB::table('allocation_review_batch_items')->exists()) {
+            throw new RuntimeException('Preserve populated allocation review receipts; rollback application code only.');
+        }
         Schema::dropIfExists('allocation_review_batch_items');
         Schema::dropIfExists('allocation_review_batches');
     }
