@@ -4,6 +4,13 @@ on:
     branches: [main]
     paths:
       - 'database/migrations/**logistics_rate_center**'
+      - 'database/migrations/**allocation_review_batches**'
+      - 'app/Modules/Logistics/Application/AllocationReviewBatch.php'
+      - 'app/Modules/Logistics/Experience/Controllers/AllocationReviewBatchController.php'
+      - 'app/Modules/Logistics/Experience/Jobs/ProcessAllocationReviewBatch.php'
+      - 'tests/e2e/global-grid/allocation-review-batch.spec.ts'
+      - 'tests/e2e/support/run-allocation-review-batch.mjs'
+      - 'tests/Feature/Logistics/FulfillmentAllocationV1Test.php'
       - 'tests/Feature/Logistics/LogisticsRateCenter*Test.php'
       - 'tests/Feature/Logistics/AllocationRatePreviewTest.php'
       - 'tests/Unit/Logistics/AllocationCostReviewPolicyTest.php'
@@ -111,3 +118,28 @@ jobs:
       - run: npx vitest run resources/js/Pages/Logistics/AllocationCostReview.test.ts resources/js/Components/Logistics/AllocationRatePreview.test.ts resources/js/Pages/Logistics/FulfillmentAllocation.test.ts resources/js/Pages/Orders/Show.test.ts
       - run: npm run typecheck
       - run: npm run build
+
+  allocation-review-batch-browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_sqlite, sqlite3
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: npm ci
+      - run: npm run build
+      - name: Pinned disposable Chromium
+        run: |
+          browser_path="${RUNNER_TEMP}/byl-playwright/1.62.1"
+          mkdir -p "$browser_path"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browser_path" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$browser_path" ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Real browser with dropped response and durable receipt
+        run: node tests/e2e/support/run-allocation-review-batch.mjs

@@ -45,6 +45,8 @@ final class AllocationCostReviewController
         return Inertia::render('Logistics/AllocationCostReview', [
             'orderFields' => fn () => app(OrderFieldRegistry::class)->forPage($request, $orders, 'grid.logistics.allocation-cost-review.v1'),
             'configuration' => $settings->current(),
+            'activeBatch' => fn () => app(\App\Modules\Logistics\Application\AllocationReviewBatch::class)->latestPending($request->user()),
+            'batchActorScope' => (string)$request->user()->getAuthIdentifier(),
             'search'=>$search,'pendingTotal'=>$pendingTotal,
             'returnedChildren' => FulfillmentAllocation::query()->where('status',AllocationCostReviewSettings::CHILD_RETURNED)->count(),
             'integrationReady' => (bool) config('allocation_cost_review.integration_ready', false),
@@ -116,16 +118,18 @@ final class AllocationCostReviewController
     {
         $settings->assertAdministrator($request->user());
         $data = $request->validate([
-            'decision' => ['required', 'in:approve,reject,preview'],
+            'decision' => ['required', 'in:approve,reject,preview,revalidate'],
             'note' => ['required_if:decision,reject', 'nullable', 'string', 'max:1000'],
             'fingerprint' => ['required', 'string', 'size:64'],
+            'refresh_token' => ['nullable','regex:/^[a-f0-9]{64}$/D'],
             'actual_usd' => ['nullable', 'numeric', 'min:0', 'max:999999', 'decimal:0,2'],
             'warehouse_changes' => ['nullable', 'array', 'max:500'],
             'warehouse_changes.*.order_item_id' => ['required','integer','distinct'],
             'warehouse_changes.*.source_code' => ['required','string','max:32'],
         ]);
+        if ($data['decision'] === 'revalidate') return response()->json($service->previewManualReviewEvidence($order,$request->user(),$data['fingerprint']));
         if ($data['decision'] === 'preview') return response()->json($service->previewCostReviewWarehouse($order, $request->user(), $data['fingerprint'], $data['warehouse_changes'] ?? []));
-        $row = $service->decideCostReview($order, $request->user(), $data['decision'], $data['note'] ?? '', $data['fingerprint'], isset($data['actual_usd']) ? (float) $data['actual_usd'] : null, $data['warehouse_changes'] ?? []);
+        $row = $service->decideCostReview($order, $request->user(), $data['decision'], $data['note'] ?? '', $data['fingerprint'], isset($data['actual_usd']) ? (float) $data['actual_usd'] : null, $data['warehouse_changes'] ?? [], $data['refresh_token'] ?? null);
         return response()->json(['status' => $row->status]);
     }
 

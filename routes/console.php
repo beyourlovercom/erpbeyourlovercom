@@ -15,6 +15,7 @@ use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Application\Contracts\WelcomeMailTransport;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Application\KolAccountOnboardingV2;
+use App\Modules\Logistics\Application\AllocationReviewBatch;
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
 use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPoll;
 use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview;
@@ -909,3 +910,13 @@ Artisan::command('mail:read-sync-history {--enqueue}', function (): int {
 
     return 0;
 })->purpose('Preview local historical read candidates; explicit enqueue only with separate gate');
+
+// Recover durable administrator-admitted allocation review operations independently of the browser.
+Artisan::command('logistics:allocation-review-batch-recover', function (): int {
+    app(AllocationReviewBatch::class)->recover();
+
+    return 0;
+});
+if (app()->environment('production')) {
+    Schedule::command('logistics:allocation-review-batch-recover')->everyMinute()->withoutOverlapping(2)->onOneServer()->runInBackground();
+}

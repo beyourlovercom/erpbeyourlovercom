@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { existingGridAction as historical, useGridActions } from '../../Components/DataGrid/useGridActions'
 import { Head, Link, router } from '@inertiajs/vue3'
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue'
 import type { ColDef } from 'ag-grid-community'
 import AuthenticatedLayout from '../../Layouts/AuthenticatedLayout.vue'
 import FulfillmentAllocation from './FulfillmentAllocation.vue'
@@ -21,8 +21,12 @@ type Group=Pick<CostGroup,'warehouse_name'|'status'|'amount_cny'> & Partial<Cost
 type Cost = {total_cny:number|null;known_subtotal_cny:number|null;groups?:Group[]}
 type Review = {fingerprint:string;reasons:string[];estimated_total_usd:number|null;threshold_usd:number}
 type Row = {id:number;order_id:number;order_number:string|null;original_number?:string|null;order_date?:string|null;order_kind?:string|null;source_type?:string|null;sku?:string|null;material_full_name?:string|null;quantity?:string|null;amount?:string|null;amount_currency?:string|null;country?:string|null;recipient?:string|null;contact?:string|null;parent_order_id?:number|null;decision_source?:string;submitter:string|null;submitted_at:string|null;review:Review|null;cost:Cost|null}
+type BatchItem={order_id:number;allocation_id:number;order_number:string|null;state:'pending'|'succeeded'|'already_processed'|'conflict'|'blocked'|'uncertain';message:string|null}
+type BatchReceipt={id:string;state:'pending'|'complete';decision:'approve'|'reject';items:BatchItem[]}
+type BatchPayload={id:string;decision:'approve'|'reject';note?:string;items:Array<{order_id:number;allocation_id:number;fingerprint:string}>}
+type RefreshEvidence={requires_confirmation:boolean;changed_fields:string[];current_address:Record<string,string|null>;stock_changed:boolean;stock_warnings:Array<{sku?:string;warehouse_name?:string;required_quantity?:number;available_quantity?:number|null}>;gift_stock_warnings:Array<{resolved_fulfillment_sku?:string;warehouse_code?:string;required_quantity?:number;available_quantity?:number|null}>;quote:Cost;submitted_total_cny:number|null;segments:Array<{warehouse_name:string;carrier?:string;service?:string}>;confirmation_token:string}
 type Comparison={selected_estimated_usd:number|null;alternatives:Array<{plan_key:string;label:string;warehouses:string[];estimated_usd:number;estimated_savings_usd:number|null}>;unverified_count:number;unexamined_count:number;message:string}
-const props=defineProps<{configuration:Settings;integrationReady:boolean;orderFields?:OrderFieldRegistryProjection|null;search?:string;pendingTotal?:number;returnedChildren?:number;reviews:{data:Row[];total:number;current_page:number;last_page:number;per_page:number}}>()
+const props=defineProps<{configuration:Settings;activeBatch?:BatchReceipt|null;batchActorScope?:string;integrationReady:boolean;orderFields?:OrderFieldRegistryProjection|null;search?:string;pendingTotal?:number;returnedChildren?:number;reviews:{data:Row[];total:number;current_page:number;last_page:number;per_page:number}}>()
 const configuration=ref({...props.configuration})
 watch(()=>props.configuration, value=>{configuration.value={...value}})
 const saving=ref(false)
@@ -41,7 +45,7 @@ let warehousePreviewSeq=0
 async function onReviewWarehouseChange(changes:WarehouseChange[]){
   const row=opened.value
   const sequence=++warehousePreviewSeq
-  warehouseChanges.value=changes;warehousePreview.value=null;warehousePreviewError.value='';warehousePreviewBusy.value=false
+  warehouseChanges.value=changes;refreshEvidence.value=null;warehousePreview.value=null;warehousePreviewError.value='';warehousePreviewBusy.value=false
   if(!row||!changes.length)return
   actual.value=''
   warehousePreviewBusy.value=true
@@ -54,7 +58,106 @@ async function onReviewWarehouseChange(changes:WarehouseChange[]){
 
 const selectedReviewIds=ref<number[]>([])
 const batchBusy=ref(false)
-const batchResults=ref<{succeeded:number; failures:string[]}|null>(null)
+const batchResults=ref<BatchReceipt|null>(null)
+const batchStatusError=ref('')
+const batchId=ref<string|null>(null)
+const batchPayload=ref<BatchPayload|null>(null)
+const batchLabels:Record<BatchItem['state'],string>={pending:'待处理',succeeded:'已成功',already_processed:'已有结果',conflict:'需人工核对',blocked:'已阻止',uncertain:'结果待核实'}
+const batchCounts=computed(()=>Object.fromEntries(Object.keys(batchLabels).map(state=>[state,batchResults.value?.items.filter(item=>item.state===state).length??0])))
+const storageKey=()=>props.batchActorScope?'erp.allocation-review.batch.'+props.batchActorScope:null
+let batchTimer:ReturnType<typeof setTimeout>|null=null
+let batchPollActive=true
+let batchPolling=false
+let completedReloaded=false
+const missingReadbacks=ref(0)
+function rememberBatch(id:string){
+  batchId.value=id
+  const key=storageKey();if(key)try{sessionStorage.setItem(key,id)}catch{}
+}
+function scheduleBatchPoll(){
+  if(batchTimer)clearTimeout(batchTimer)
+  if(batchPollActive&&batchId.value)batchTimer=setTimeout(()=>void pollBatch(),2000)
+}
+async function acceptBatch(result:BatchReceipt){
+  if(!result?.id||!Array.isArray(result.items)||result.id!==batchId.value)throw new Error('审核回执未确认')
+  batchResults.value=result;batchStatusError.value='';batchPayload.value=null;missingReadbacks.value=0
+  if(result.state==='complete'){
+    batchBusy.value=false
+    const key=storageKey();if(key)try{sessionStorage.removeItem(key)}catch{}
+    selectedReviewIds.value=[]
+    if(batchPollActive){completedReloaded=true;router.reload({only:['reviews','pendingTotal','returnedChildren','orderFields']})}
+  }else{
+    batchBusy.value=true;scheduleBatchPoll()
+  }
+}
+async function pollBatch(){
+  if(!batchPollActive||batchPolling||!batchId.value)return
+  const id=batchId.value
+  batchPolling=true
+  try{
+    const response=await activity.request('/logistics/allocation-cost-review/batches/'+encodeURIComponent(id),{credentials:'same-origin',headers:{Accept:'application/json'}})
+    if(!response.ok){missingReadbacks.value=response.status===404?missingReadbacks.value+1:0;throw new Error('尚未确认后台回执；不会重复创建审核操作。')}
+    const result=await response.json()
+    if(batchId.value===id)await acceptBatch(result)
+  }catch(e){
+    if(batchId.value===id){batchBusy.value=true;batchStatusError.value=e instanceof Error?e.message:'暂时无法读取审核回执';scheduleBatchPoll()}
+  } finally{batchPolling=false}
+}
+async function submitBatch(payload:BatchPayload){
+  rememberBatch(payload.id);batchPayload.value=payload;batchBusy.value=true;batchStatusError.value='';missingReadbacks.value=0
+  try{
+    const response=await activity.request('/logistics/allocation-cost-review/batches',{
+      method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},body:JSON.stringify(payload),
+    })
+    if(!response.ok){
+      if([401,403,419,422].includes(response.status)){
+        const data=await response.json().catch(()=>({}))
+        batchBusy.value=false;batchId.value=null;batchPayload.value=null
+        const key=storageKey();if(key)try{sessionStorage.removeItem(key)}catch{}
+        batchStatusError.value=data.message||'审核请求未受理，请刷新页面后核对。'
+        return
+      }
+      throw new Error('审核受理尚未确认；正在查询原操作。')
+    }
+    await acceptBatch(await response.json())
+  }catch{
+    batchStatusError.value='连接中断，正在核对原操作。请勿重复创建批次。'
+    await pollBatch()
+  }
+}
+function stopWaiting(){
+  if(missingReadbacks.value<3||batchResults.value||!window.confirm('后台连续未发现这次操作。停止本地等待不会取消任何已受理任务，先刷新订单真实状态再选择。确认？'))return
+  if(batchTimer)clearTimeout(batchTimer)
+  batchId.value=null;batchPayload.value=null;batchBusy.value=false;batchStatusError.value='';missingReadbacks.value=0
+  const key=storageKey();if(key)try{sessionStorage.removeItem(key)}catch{}
+  selectedReviewIds.value=[];router.reload({only:['reviews','pendingTotal','returnedChildren','orderFields','activeBatch']})
+}
+function resumeBatch(){
+  batchPollActive=true
+  if(batchResults.value?.state==='complete'){if(!completedReloaded){completedReloaded=true;router.reload({only:['reviews','pendingTotal','returnedChildren','orderFields']})}return}
+  let remembered:string|null=null
+  const key=storageKey();if(key)try{remembered=sessionStorage.getItem(key)}catch{}
+  if(batchId.value||remembered||props.activeBatch){
+    rememberBatch(batchId.value||remembered||props.activeBatch!.id)
+    batchBusy.value=true;void pollBatch()
+  }
+}
+function pauseBatch(){batchPollActive=false;if(batchTimer)clearTimeout(batchTimer)}
+onMounted(resumeBatch);onActivated(resumeBatch);onDeactivated(pauseBatch);onBeforeUnmount(pauseBatch)
+watch(()=>props.activeBatch,active=>{if(active&&!batchId.value)resumeBatch()})
+const refreshEvidence=ref<RefreshEvidence|null>(null)
+const refreshBusy=ref(false)
+const refreshError=ref('')
+const changedFieldLabels:Record<string,string>={recipient_name:'收件人',phone:'电话',email:'邮箱',company:'公司',country:'国家',province_state:'省州',city:'城市',address_line_1:'地址第一行',address_line_2:'地址第二行',postal_code:'邮编',recipient_customs_id:'清关资料',legacy_order_fields:'旧审核订单资料（未保存字段级快照）'}
+async function refreshOriginalPlan(){
+  const row=opened.value;if(!row||refreshBusy.value)return
+  refreshBusy.value=true;refreshError.value='';refreshEvidence.value=null
+  try{
+    const result=await requestDecision(row,'revalidate','')
+    if(opened.value?.id===row.id)refreshEvidence.value=result
+  } catch(e){if(opened.value?.id===row.id)refreshError.value=e instanceof Error?e.message:'核对实时资料失败'}
+  finally{refreshBusy.value=false}
+}
 const batchOptions=[{value:'approve',label:'批量审核通过'},{value:'reject',label:'批量驳回',reasonRequired:true}]
 function selectReviews(selected:GridListRow[]){
   if(batchBusy.value)return
@@ -65,11 +168,11 @@ watch(()=>props.reviews.data, data=>{
   const allowed=new Set(data.map(row=>row.id))
   selectedReviewIds.value=selectedReviewIds.value.filter(id=>allowed.has(id))
 })
-async function requestDecision(row:Row,decision:'approve'|'reject'|'preview',reason:string,actualUsd:string|null=null,changes:WarehouseChange[]=[]){
+async function requestDecision(row:Row,decision:'approve'|'reject'|'preview'|'revalidate',reason:string,actualUsd:string|null=null,changes:WarehouseChange[]=[],refreshToken?:string){
   if(!row.review?.fingerprint)throw new Error('审核方案已变化，请刷新后重试')
   const response=await activity.request('/logistics/allocation-cost-review/'+row.order_id+'/decide',{
     method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...currentCsrfHeaders()},
-    body:JSON.stringify({decision,...(decision==='reject'?{note:reason.trim()}:{}),fingerprint:row.review.fingerprint,actual_usd:actualUsd,...(decision!=='reject'&&changes.length?{warehouse_changes:changes}:{})}),
+    body:JSON.stringify({decision,...(decision==='reject'?{note:reason.trim()}:{}),fingerprint:row.review.fingerprint,actual_usd:actualUsd,...(refreshToken?{refresh_token:refreshToken}:{}),...(decision!=='reject'&&changes.length?{warehouse_changes:changes}:{})}),
   })
   const result=await response.json()
   if(!response.ok)throw new Error(Object.values(result.errors??{}).flat().join('；')||result.message||'审核失败')
@@ -85,20 +188,12 @@ async function executeBatch(payload:{action:string;reason:string}){
   const pending=props.reviews.data.filter(row=>ids.has(row.id))
   if(!pending.length)return
   if(!window.confirm('确认'+(decision==='approve'?'审核通过':'驳回')+' '+pending.length+' 条订单？'))return
-  batchBusy.value=true;batchResults.value=null
-  const failedIds:number[]=[]
-  const failures:string[]=[]
-  let succeeded=0
-  try{
-    for(const row of pending){
-      try{await requestDecision(row,decision,reason);succeeded++}
-      catch(e){failedIds.push(row.id);failures.push((row.order_number||'订单 '+row.order_id)+'：'+(e instanceof Error?e.message:'审核结果未确认，请刷新核对'))}
-    }
-    selectedReviewIds.value=failedIds
-    batchResults.value={succeeded,failures}
-    if(!failures.length)publishGlobalFeedback({state:'SUCCESS',title:'分仓费用审核',message:'批量处理成功 '+succeeded+' 条'})
-    router.reload({only:['reviews','pendingTotal','returnedChildren','orderFields'],onFinish:()=>{batchBusy.value=false}})
-  }catch(e){batchBusy.value=false;feedback.value=e instanceof Error?e.message:'批量审核失败，请刷新核对'}
+  batchBusy.value=true;batchResults.value=null;completedReloaded=false
+  const operation:BatchPayload={id:crypto.randomUUID(),decision,
+    ...(decision==='reject'?{note:reason}:{}),
+    items:pending.map(row=>({order_id:row.order_id,allocation_id:row.id,fingerprint:row.review?.fingerprint??''})),
+  }
+  await submitBatch(operation)
 }
 type AllocationProps=InstanceType<typeof FulfillmentAllocation>['$props']
 type ReviewContext={canEditReviewWarehouse:boolean;order:AllocationProps['orders']['data'][number];warehouses:AllocationProps['warehouses'];carrierOptions:AllocationProps['carrierOptions']}
@@ -161,7 +256,7 @@ function openReview(id:number){
   if(batchBusy.value)return
   const row=props.reviews.data.find(r=>r.id===id)
   if(!row)return
-  void onReviewWarehouseChange([]);opened.value=row;note.value='';rejecting.value=false;actual.value='';feedback.value='';comparison.value=null;context.value=null;contextError.value=''
+  void onReviewWarehouseChange([]);opened.value=row;refreshEvidence.value=null;refreshError.value='';note.value='';rejecting.value=false;actual.value='';feedback.value='';comparison.value=null;context.value=null;contextError.value=''
   void loadContext(row)
   void compare(row)
 }
@@ -193,7 +288,7 @@ async function compare(row:Row){
 }
 async function decide(decision:'approve'|'reject'){
   const row=opened.value
-  if(deciding.value||!row?.review?.fingerprint||!context.value)return
+  if(deciding.value||refreshBusy.value||!row?.review?.fingerprint||!context.value)return
   if(decision==='approve'&&warehouseChanges.value.length&&(warehousePreviewBusy.value||!warehousePreview.value))return
   if(decision==='reject'){
     if(!rejecting.value){rejecting.value=true;feedback.value='';return}
@@ -201,7 +296,7 @@ async function decide(decision:'approve'|'reject'){
   }
   deciding.value=true;feedback.value=''
   try{
-    const result=await requestDecision(row,decision,note.value,actual.value||null,decision==='approve'?warehouseChanges.value:[])
+    const result=await requestDecision(row,decision,note.value,actual.value||null,decision==='approve'?warehouseChanges.value:[],decision==='approve'&&!warehouseChanges.value.length?refreshEvidence.value?.confirmation_token:undefined)
     const message=decision==='approve'?'审核通过，进入原有物流流程':result.status==='cost_review_child_returned'?'子单驳回，原仓继续暂停发货，请重新提交':'已驳回，请运营重新分仓'
     publishGlobalFeedback({state:'SUCCESS',title:'分仓费用审核',message})
     opened.value=null;compareSequence++;contextSequence++
@@ -255,9 +350,14 @@ async function save(){
             @apply="executeBatch"/>
         </template>
       </GlobalGrid>
-      <section v-if="batchResults" data-testid="cost-review-batch-result" class="rounded border p-2 text-sm" role="status">
-        已处理成功 {{ batchResults.succeeded }} 条；失败或待核实 {{ batchResults.failures.length }} 条。
-        <p v-for="(failure,i) in batchResults.failures" :key="i" class="text-red-700">{{ failure }}</p>
+      <section v-if="batchResults||batchStatusError" data-testid="cost-review-batch-result" class="rounded border p-2 text-sm" role="status">
+        <p v-if="batchResults">已处理成功 {{ batchCounts.succeeded }} 条；已有结果 {{ batchCounts.already_processed }}；待处理 {{ batchCounts.pending }}；需人工核对 {{ batchCounts.conflict }}；已阻止 {{ batchCounts.blocked }}；结果待核实 {{ batchCounts.uncertain }}。</p>
+        <p v-if="batchResults?.state==='pending'">后台处理中，可离开本页，返回后继续读取同一批次回执。</p>
+        <p v-if="batchStatusError" class="text-amber-700">{{ batchStatusError }}</p>
+        <button v-if="batchStatusError&&batchId" class="erp-btn erp-btn-secondary" type="button" @click="pollBatch">查询原操作</button>
+        <button v-if="batchStatusError&&batchPayload" class="erp-btn erp-btn-secondary" type="button" @click="submitBatch(batchPayload)">恢复受理（同一操作编号）</button>
+        <button v-if="missingReadbacks>=3&&!batchPayload&&!batchResults" class="erp-btn erp-btn-secondary" type="button" @click="stopWaiting">停止本地等待并刷新</button>
+        <p v-for="item in batchResults?.items.filter(x=>x.state!=='succeeded')??[]" :key="item.order_id" :class="item.state==='conflict'||item.state==='blocked'?'text-amber-700':''">{{ item.order_number||'订单 '+item.order_id }}：{{ batchLabels[item.state] }}{{ item.message?' · '+item.message:'' }}</p>
       </section>
       <p v-if="returnedChildren" class="text-xs text-amber-700">驳回后仍暂停发货的子单：{{ returnedChildren }}，请运营在原订单履约发货重新提交。</p>
       <p v-if="!integrationReady" class="text-xs text-gray-500">全链路验收前禁止在正式环境开启。</p>
@@ -277,6 +377,22 @@ async function save(){
       :rejection-count="0" rejection-notice-version="" :rejection-filter="false" :can-operate="false" @review-close="closeReview">
       <template #review-actions>
         <section class="mx-4 my-2 space-y-2" data-testid="review-auxiliary">
+          <section v-if="opened.decision_source==='manual'&&context.canEditReviewWarehouse&&!warehouseChanges.length" class="rounded border p-2 text-sm" data-testid="review-original-refresh">
+            <button type="button" class="erp-btn erp-btn-secondary" :disabled="refreshBusy||deciding" @click="refreshOriginalPlan">{{ refreshBusy?'核对中…':'保持原仓，核对实时资料' }}</button>
+            <p v-if="refreshError" role="alert" class="text-amber-700">{{ refreshError }}</p>
+            <template v-if="refreshEvidence">
+              <p>原选仓不变：{{ refreshEvidence.segments.map(s=>s.warehouse_name).join(' + ') }}。</p>
+              <p v-if="refreshEvidence.changed_fields.length">变更字段：{{ refreshEvidence.changed_fields.map(x=>changedFieldLabels[x]||x).join('、') }}。请核对当前订单资料。</p>
+              <p v-if="refreshEvidence.changed_fields.length">现地址：{{ ['address_line_1','address_line_2','city','province_state','postal_code','country'].map(k=>refreshEvidence?.current_address[k]).filter(Boolean).join(', ') }}</p>
+              <p v-for="field in refreshEvidence.changed_fields.filter(f=>['recipient_name','phone','email','company'].includes(f))" :key="field">{{ changedFieldLabels[field] }}：{{ refreshEvidence.current_address[field]||'—' }}</p>
+              <p v-if="refreshEvidence.changed_fields.includes('recipient_customs_id')">清关资料已变化，请在订单详情中核对。</p>
+              <p>提交时预估 {{ cny(refreshEvidence.submitted_total_cny) }}；现在预估 {{ cny(refreshEvidence.quote.total_cny) }}。</p>
+              <p v-if="refreshEvidence.stock_changed" class="text-amber-700">库存证据已变化，本次只确认分仓，实际发货仍需库存核实。</p>
+              <p v-for="(warning,i) in refreshEvidence.stock_warnings" :key="i">{{ warning.warehouse_name }} {{ warning.sku }}：需 {{ warning.required_quantity }}，可用 {{ warning.available_quantity??'未知' }}</p>
+              <p v-for="(warning,i) in refreshEvidence.gift_stock_warnings" :key="'gift'+i">赠品 {{ warning.warehouse_code }} {{ warning.resolved_fulfillment_sku }}：需 {{ warning.required_quantity }}，可用 {{ warning.available_quantity??'未知' }}</p>
+              <p>点击“确认原仓并通过”即确认当前资料与提示，不会执行仓库发货。</p>
+            </template>
+          </section>
           <section v-if="warehouseChanges.length" class="rounded border border-amber-300 bg-amber-50 p-3 text-sm" data-testid="review-warehouse-preview">
             <strong>改仓后的履约与运费</strong>
             <p v-if="warehousePreviewBusy">正在重新核算新仓费用…</p>
@@ -317,7 +433,7 @@ async function save(){
       <template #review-footer>
             <button type="button" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="closeReview">关闭</button>
             <button type="button" data-testid="cost-review-reject" class="erp-btn erp-btn-secondary" :disabled="deciding" @click="decide('reject')">{{ rejecting?'确认驳回':'驳回重新分仓' }}</button>
-            <button type="button" data-testid="cost-review-approve" class="erp-btn erp-btn-primary" :disabled="deciding||(warehouseChanges.length>0&&(warehousePreviewBusy||!warehousePreview))" @click="decide('approve')">{{ warehouseChanges.length?'改仓并通过审核':'通过审核' }}</button>
+            <button type="button" data-testid="cost-review-approve" class="erp-btn erp-btn-primary" :disabled="deciding||refreshBusy||(warehouseChanges.length>0&&(warehousePreviewBusy||!warehousePreview))" @click="decide('approve')">{{ warehouseChanges.length?'改仓并通过审核':refreshEvidence?'确认原仓并通过':'通过审核' }}</button>
       </template>
     </FulfillmentAllocation>
   </AuthenticatedLayout>
