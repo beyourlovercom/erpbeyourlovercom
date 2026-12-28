@@ -15,6 +15,7 @@ use App\Modules\Logistics\Experience\Controllers\DeTianyunOutboundBatchControlle
 use App\Modules\Logistics\Experience\Controllers\DomesticInlineTrackingController;
 use App\Modules\Logistics\Experience\Controllers\DomesticLogisticsController;
 use App\Modules\Logistics\Experience\Controllers\HistoricalImportController;
+use App\Modules\Logistics\Experience\Controllers\LegacyShipmentArchiveController;
 use App\Modules\Logistics\Experience\Controllers\LogisticsController;
 use App\Modules\Logistics\Experience\Controllers\LogisticsRateCenterController;
 use App\Modules\Logistics\Experience\Controllers\LogisticsTrackingPushController;
@@ -287,6 +288,11 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::patch('/logistics/carriers/{carrier}/customs-rules', [CarrierController::class, 'updateCustomsRules'])->middleware('can:logistics.operate')->name('logistics.carriers.customs-rules');
     Route::patch('/logistics/carriers/{carrier}', [CarrierController::class, 'update'])->middleware('can:logistics.operate')->name('logistics.carriers.update');
     Route::get('/logistics/historical-import', [HistoricalImportController::class, 'index'])->middleware('can:logistics.view')->name('logistics.historical-import');
+    Route::get('/logistics/historical-archive', [LegacyShipmentArchiveController::class, 'index'])->name('logistics.legacy-archive');
+    Route::post('/logistics/historical-archive/preview', [LegacyShipmentArchiveController::class, 'preview'])->middleware('throttle:10,1')->name('logistics.legacy-archive.preview');
+    Route::post('/logistics/historical-archive/{batch}/refresh', [LegacyShipmentArchiveController::class, 'refresh'])->whereNumber('batch')->middleware('throttle:10,1')->name('logistics.legacy-archive.refresh');
+    Route::post('/logistics/historical-archive/{batch}/commit', [LegacyShipmentArchiveController::class, 'commit'])->whereNumber('batch')->middleware('throttle:10,1')->name('logistics.legacy-archive.commit');
+    Route::post('/logistics/historical-archive/{batch}/rollback', [LegacyShipmentArchiveController::class, 'rollback'])->whereNumber('batch')->middleware('throttle:10,1')->name('logistics.legacy-archive.rollback');
     Route::post('/logistics/historical-import/preview', [HistoricalImportController::class, 'preview'])->middleware('can:logistics.operate')->name('logistics.historical-import.preview');
     Route::post('/logistics/historical-import/{batch}/commit', [HistoricalImportController::class, 'commit'])->middleware('can:logistics.operate')->name('logistics.historical-import.commit');
     Route::post('/logistics/historical-import/{batch}/review-rescue/commit', [HistoricalImportController::class, 'commitReviewRescue'])->middleware('can:logistics.operate')->name('logistics.historical-import.review-rescue.commit');

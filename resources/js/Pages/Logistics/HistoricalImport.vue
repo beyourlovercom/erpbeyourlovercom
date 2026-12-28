@@ -25,7 +25,7 @@ type ControlCenter = {
   r5:{ batch_id:number|null; status:string; total:number; ready:number; review:number; applied:number; manifest_sha256:string|null; stored_manifest_sha256:string|null; fresh_sha_matches:boolean; global_apply_gate:boolean; can_apply:boolean; confirmation:string|null; warehouse:{exact:number;unresolved:number;master_missing:number}; unique_tracking:number; review_reasons:{reason:string;count:number}[] };
   attempts:AttemptPage; permanent_review_rows:ReviewRow[]; latest_backup:{id:number;uuid:string;state:string;created_at:string|null;checksum:string|null;size:number|null}|null
 }
-const props = defineProps<{ batch: Batch|null; commitEnabled:boolean; reviewRescue:ReviewRescue|null; rescueCommitEnabled:boolean; controlCenter:ControlCenter|null; canOperate:boolean; canViewOrders:boolean }>()
+const props = defineProps<{ batch: Batch|null; commitEnabled:boolean; reviewRescue:ReviewRescue|null; rescueCommitEnabled:boolean; controlCenter:ControlCenter|null; canOperate:boolean; canViewOrders:boolean; canBrowseLegacyArchive?:boolean }>()
 const batch = ref<Batch|null>(props.batch)
 const reviewRescue = ref<ReviewRescue|null>(props.reviewRescue)
 const file = ref<File|null>(null)
@@ -114,7 +114,7 @@ const r5StatusLabel = (value:string) => ({ not_previewed:'待冻结 Preview', pr
   <AuthenticatedLayout title="物流" :breadcrumbs="['BYL ERP', '物流', '历史物流控制台']">
     <section class="mvp-page historical-import-page">
       <div class="mvp-page-heading">
-        <div><p class="mvp-kicker">Historical Logistics · Owner UAT</p><h2>历史物流控制台</h2><p>先看真实总账和逐条 Preview，再由 Owner 在 ERP 页面批准写入；不再依赖聊天里的 pass。</p></div>
+        <div><p class="mvp-kicker">Historical Logistics · Owner UAT</p><h2>历史物流控制台</h2><Link v-if="canBrowseLegacyArchive" class="mvp-button" href="/logistics/historical-archive">历史物流档案 V1 · 全来源查询</Link><p>先看真实总账和逐条 Preview，再由 Owner 在 ERP 页面批准写入；不再依赖聊天里的 pass。</p></div>
         <div v-if="canOperate" class="mvp-actions">
           <label class="file-control"><input type="file" accept=".xlsx" :disabled="busy" @change="choose"><span>{{ file?.name ?? '选择 XLSX' }}</span></label>
           <button class="mvp-button mvp-button-primary" :disabled="!file || busy" @click="preview">{{ busy ? '处理中…' : '生成预览' }}</button>

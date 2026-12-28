@@ -46,6 +46,7 @@ final class HistoricalImportController
             ) : null,
             'canOperate' => (bool) $request->user()?->can('logistics.operate'),
             'canViewOrders' => (bool) $request->user()?->can('orders.view'),
+            'canBrowseLegacyArchive' => \App\Modules\Logistics\Application\HistoricalImport\LegacyShipmentArchive::available() && \App\Modules\Logistics\Application\HistoricalImport\LegacyShipmentArchive::canView($request->user()),
         ]);
     }
 

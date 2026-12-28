@@ -67,4 +67,15 @@ describe('Orders read-only master workspace', () => {
     expect(wrapper.findAll('.quick-chip')).toHaveLength(5)
     wrapper.unmount()
   })
+  it('shows independent historical evidence without changing canonical order totals', () => {
+    const row={id:1,source_row_number:2,source_order_no:'OLD-123',source_tracking_raw:'TRACK12345',source_status_raw:'Shipped',source_warehouse_raw:'US',source_carrier_raw:'UP',source_input_time_raw:'11月20日',source_sku_raw:'SKU',source_quantity_raw:'1',filename:'synthetic.xlsx',match_kind:'unmatched',duplicate_evidence:false,batch_state:'committed',order_number:null,order_url:null}
+    const wrapper=mount(Master,{props:{...props,filters:{...props.filters,search:'OLD-123'},legacyArchive:{total:1,rows:[row]}}})
+    expect(wrapper.find('.master-heading').text()).toContain('8,104')
+    expect(wrapper.text()).toContain('历史物流档案搜索 · 1 条')
+    expect(wrapper.text()).toContain('TRACK12345')
+    expect(wrapper.text()).toContain('不计入订单总数')
+    expect(wrapper.find('a[href="/logistics/historical-archive?q=OLD-123"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
 })

@@ -16,7 +16,7 @@ final class HistoricalShipmentXlsxReader
     private const ALIASES = [
         'status' => ['status 进度', 'status', '状态'],
         'warehouse' => ['stock 仓库', 'stock/warehouse', 'stock / warehouse', 'warehouse', '仓库', '库存/仓库'],
-        'carrier' => ['代理 carrier', 'carrier', '物流商', '承运商'],
+        'carrier' => ['代理 carrier', '代理', 'carrier', '物流商', '承运商'],
         'tracking' => ['追踪单号 tracking no.', '追踪单号 tracking no', 'tracking no.', 'tracking no', 'tracking', '物流单号', '追踪号'],
         'input_time' => ['input time', '录入时间', '输入时间'],
         'order_no' => ['单号 order no.', '单号 order no', 'order no.', 'order no', 'order number', '订单号'],
