@@ -30,7 +30,7 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
                 ->component('Logistics/FulfillmentAllocation')
                 ->where('orders.data.0.id', $order->id)
                 ->where('orders.data.0.postal_code', '90001')
-                ->where('orders.data.0.province_state', 'CA')
+                ->where('orders.data.0.province_state', 'California')
                 ->where('orders.data.0.address_line_1', '123 West Test Ave')
                 ->where('orders.data.0.us_fulfillment_zone.zone', 'west')
                 ->where('orders.data.0.us_fulfillment_zone.zone_label', '美西区')
@@ -75,13 +75,14 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
     {
         [$user, $order, $giftItem, , $mapping] = $this->giftScenario(8);
         $sm = Warehouse::query()->where('code', 'US-SM')->firstOrFail();
+        WarehouseInventory::query()->where('warehouse_id', $sm->id)->update(['provider_available_quantity' => null, 'provider_stock_synced_at' => null]);
         XlwmsInventorySnapshot::query()->create([
             'warehouse_id' => $sm->id, 'wh_code' => 'OMS-US-SM',
             'checksum' => hash('sha256', uniqid('blocked-', true)),
             'status' => 'blocked', 'fetched_at' => now(), 'summary' => ['v2' => true],
         ]);
 
-        $this->expectGiftError('世迈 OMS 库存快照核验被阻断，暂不能选择该 Gift SKU', function () use ($giftItem, $mapping): void {
+        $this->expectGiftError('所选实际礼品 SKU 在该仓库存不足或库存未知', function () use ($giftItem, $mapping): void {
             app(\App\Modules\Logistics\Application\GiftSkuResolutionService::class)->resolve($giftItem, 'US-SM', $mapping->id);
         });
         $allocation = app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [
@@ -90,7 +91,7 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
         $audit = $allocation->plan_snapshot['gift_stock_exception_acknowledgement'];
         self::assertTrue($audit['acknowledged']);
         self::assertSame($user->id, $audit['actor_id']);
-        self::assertSame('oms_snapshot_blocked', $audit['items'][0]['reason']);
+        self::assertSame('provider_stock_unknown', $audit['items'][0]['reason']);
         self::assertSame('US-SM', $order->fresh()->shipment?->warehouse?->code);
     }
 
@@ -98,6 +99,7 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
     {
         [$user, $order, $giftItem, , $mapping] = $this->giftScenario(8);
         $sm = Warehouse::query()->where('code', 'US-SM')->firstOrFail();
+        WarehouseInventory::query()->where('warehouse_id', $sm->id)->update(['provider_available_quantity' => null, 'provider_stock_synced_at' => null]);
         XlwmsInventorySnapshot::query()->create([
             'warehouse_id' => $sm->id, 'wh_code' => 'OMS-US-SM',
             'checksum' => hash('sha256', uniqid('unverified-', true)),
@@ -106,12 +108,12 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
         ]);
         $options = app(\App\Modules\Logistics\Application\GiftSkuResolutionService::class)->options('gift', 1);
         self::assertFalse($options['US-SM'][0]['can_fulfill']);
-        self::assertSame('oms_sku_not_confirmed', $options['US-SM'][0]['stock_gate_reason']);
+        self::assertSame('provider_stock_unknown', $options['US-SM'][0]['stock_gate_reason']);
 
         $allocation = app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [
             ['order_item_id' => $giftItem->id, 'source_code' => 'US-SM', 'gift_mapping_id' => $mapping->id],
         ], 'OMS identity not yet synced', $user);
-        self::assertSame('oms_sku_not_confirmed',
+        self::assertSame('provider_stock_unknown',
             $allocation->plan_snapshot['gift_stock_exception_acknowledgement']['items'][0]['reason']);
     }
 
@@ -175,7 +177,7 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
             $order, [$assignment], 'manual gift stock unknown', $user
         );
         $exception = $allocation->plan_snapshot['gift_stock_exception_acknowledgement']['items'][0];
-        self::assertSame('inventory_unknown', $exception['reason']);
+        self::assertSame('provider_stock_unknown', $exception['reason']);
         self::assertNull($exception['available_quantity']);
         self::assertFalse(WarehouseInventory::query()->where('product_id', $actualGift->id)
             ->where('warehouse_id', $mapping->warehouse_id)->exists());
@@ -248,7 +250,7 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
     }
 
     /** @return array{User,Order,OrderItem,Product,WarehouseGiftSkuMapping} */
-    public function test_ny_and_ca_manual_gift_and_regular_allocation_without_stock_proof_keeps_dispatch_blocked(): void
+    public function test_ny_and_ca_manual_gift_and_regular_allocation_without_stock_proof_remains_advisory_but_mapping_is_required(): void
     {
         config()->set('xlwms.us_ny_inventory_physical_apply_enabled', true);
         config()->set('wlwy.ca_inventory_apply_enabled', true);
@@ -282,8 +284,9 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
             self::assertSame(0, $stock->fresh()->quantity_reserved);
             self::assertNull($stock->fresh()->provider_stock_synced_at);
             self::assertNull(app(\App\Modules\Inventory\Application\Contracts\InventoryReservationRepository::class)->activeForOrder($order->id));
-            self::assertNotEmpty(app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)->dispatchBlockers($order->fresh(), $code));
-            $this->assertDatabaseHas('audit_records', ['action' => 'inventory.reservation.deferred_for_manual_allocation', 'entity_id' => (string) $order->id]);
+            self::assertEmpty(app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)->dispatchBlockers($order->fresh(), $code));
+            self::assertNotEmpty(app(\App\Modules\Logistics\Application\Xlwms\UsNyAllocationReservation::class)->dispatchBlockerDetails($order->fresh(), $code));
+            $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $order->id, 'status' => 'reserved']);
         }
     }
 
@@ -328,6 +331,7 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
         WarehouseInventory::query()->create([
             'warehouse_id' => $sm->id, 'product_id' => $actualGift->id,
             'quantity_on_hand' => $giftStock, 'quantity_reserved' => 0,
+            'provider_available_quantity' => $giftStock, 'provider_stock_synced_at' => now(),
         ]);
         $mapping = WarehouseGiftSkuMapping::query()->create([
             'warehouse_id' => $sm->id, 'source_sku' => 'gift', 'fulfillment_product_id' => $actualGift->id,

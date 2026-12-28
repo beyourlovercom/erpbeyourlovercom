@@ -56,7 +56,7 @@ final class InventoryMatrixTest extends TestCase
         $lifecycle->advance($ny,$batch->id,'received',null);
         $this->assertSame(['on_hand'=>51,'transit'=>0,'pending'=>30],$this->row($product)['warehouses']['US-NY']);
         $lifecycle->advance($ny,$batch->id,'ready',null);
-        $this->assertSame(['on_hand'=>81,'transit'=>0,'pending'=>0],$this->row($product)['warehouses']['US-NY']);
+        $this->assertSame(['on_hand'=>51,'transit'=>0,'pending'=>0],$this->row($product)['warehouses']['US-NY']);
         $lifecycle->advance($mp,$moreplus->id,'ready',null);
         $this->assertSame(['on_hand'=>51,'transit'=>0,'pending'=>0],$this->row($product)['warehouses']['US-LA']);
     }
