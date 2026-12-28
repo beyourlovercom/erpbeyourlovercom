@@ -5,4 +5,4 @@ export type ConversationCard = {
     job_id?:string; accepted_at?:number; source_id?:string;
     orders?:{id:number;number:string}[]; relation?:string[]; origin?:'search';
 }
-export type ConversationBody = {text?:string|null;body_html?:string|null;attachments?:{part:number;name:string}[];from?:string;to?:string;subject?:string}
+export type ConversationBody = {text?:string|null;body_html?:string|null;attachments?:{part:number;name:string}[];from?:string;to?:string;subject?:string;reply_all_addresses?:string[];reply_target?:string|null}

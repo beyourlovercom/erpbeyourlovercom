@@ -581,6 +581,34 @@ class VitaSupportOutboxTest extends TestCase
         $this->actingAs($this->vita)->postJson($url,['page'=>0])->assertStatus(409);
     }
 
+    public function test_order_recommendations_require_exact_number_segment_and_verified_sender_no_write(): void
+    {
+        $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
+        $this->vita->forceFill(['permission_mode'=>'custom'])->save();
+        $this->vita->customPermissions()->attach(\App\Modules\Identity\Infrastructure\Models\Permission::query()->firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
+        $db=\Illuminate\Support\Facades\DB::class;
+        $mk=function($key,$number,$email)use($db){
+            $id=$db::table('orders')->insertGetId(['internal_order_number'=>$key,'external_order_number'=>$number,'source_type'=>'manual','order_kind'=>'customer','order_date'=>'2026-12-15','order_status'=>'completed']);
+            $db::table('order_addresses')->insert(['order_id'=>$id,'recipient_name'=>'Fixture','phone'=>'000','country'=>'US','city'=>'Test','address_line_1'=>'Test','postal_code'=>'10001','email'=>$email]);
+            return $id;
+        };
+        $a=$mk('RECOMMEND-A','WEB-43503','buyer@example.test');
+        $b=$mk('RECOMMEND-B','43503-VA617A','Buyer@example.test');
+        $mk('RECOMMEND-C','WEB-143503','buyer@example.test');
+        $mk('RECOMMEND-D','WEB-43503','other@example.test');
+        $mk('RECOMMEND-E','WEB-43999','buyer@example.test');
+        $mid=str_repeat('7',32);
+        $mail=['id'=>$mid,'from'=>'Buyer <BUYER@example.test>','subject'=>'Re: Order #43503','text'=>'Please check my shipment.'];
+        Http::fake(fn(Request $x)=>str_ends_with($x->url(),'/messages/'.$mid)?Http::response($mail):Http::response([],404));
+        $url='/account/mailboxes/'.self::BOX.'/workspace/messages/'.$mid.'/orders';
+        $res=$this->actingAs($this->vita->fresh())->postJson($url,['op'=>'recommend','query'=>'43999'])->assertOk()->assertJsonCount(2,'orders')->json('orders');
+        self::assertEqualsCanonicalizing([$a,$b],array_column($res,'id'));
+        self::assertSame(['exact_order_and_sender','exact_order_and_sender'],array_column($res,'match'));
+        $this->assertDatabaseCount('mail_business_links',0);
+        $this->actingAs($this->other)->postJson($url,['op'=>'recommend'])->assertForbidden();
+        $this->assertDatabaseCount('mail_business_links',0);
+    }
+
     public function test_conversation_order_links_are_separate_authorized_readonly_context():void
     {
         $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);

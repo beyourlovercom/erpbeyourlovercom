@@ -43,6 +43,7 @@ try {
    await mkdir(process.env.MAIL_COMPACT_ARTIFACT_DIR,{recursive:true})
    await page.locator('.modal').screenshot({path:path.join(process.env.MAIL_COMPACT_ARTIFACT_DIR,'Mail-Compact-Compose-'+(width===1440?'Desktop':'Mobile')+'.png')})
   }
+  await page.locator('.gmail-recipient-line').click()
   await cc.locator('summary').click()
   await cc.locator('input').nth(0).fill('cc@example.test')
   await cc.locator('input').nth(1).fill('bcc@example.test')

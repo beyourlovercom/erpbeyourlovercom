@@ -12,7 +12,7 @@ try{
   const page=await browser.newPage({viewport:{width,height:844}})
   await page.goto('http://127.0.0.1:4183/tests/e2e/fixtures/mail-customer-communication-flow.html')
   const timeline=page.locator('[aria-label="客户往来邮件"]')
-  await timeline.locator('.conversation-card').first().getByText('Thank you for your message. Here is the latest delivery update.',{exact:true}).waitFor()
+  await timeline.locator('.conversation-card').last().getByText('Thank you for your message. Here is the latest delivery update.',{exact:true}).waitFor()
   assert.equal(await timeline.locator('.conversation-card').count(),4)
   assert.equal(await page.getByText('ORDER-1001',{exact:false}).count()>0,true)
   if(process.env.MAIL_CUSTOMER_ARTIFACT_DIR){

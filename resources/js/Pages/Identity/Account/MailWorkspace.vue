@@ -54,8 +54,8 @@ type Row = {
     ticket_linked?: boolean
     reply_unknown?: boolean
 }
-type Detail = Row & { text: string; body_html?: string; attachments: { part: number; name: string }[]; message_id: string }
-type Order = { id: number; number: string; customer: string; date: string; status: string; url: string }
+type Detail = Row & { text: string; body_html?: string; attachments: { part: number; name: string }[]; message_id: string; reply_all_addresses?:string[] }
+type Order = { id: number; number: string; customer: string; date: string; status: string; url: string; match?: 'exact_order_and_sender' }
 type DetailResponse = Partial<Detail> & { linked_orders?: Order[]; orders_unavailable?: boolean; ticket_association?:MailTicketAssociation|null }
 type Cursor = { epoch: number; before: number } | number
 type Sync = SyncReceipt
@@ -139,12 +139,28 @@ const busy = ref(false),
     notice = ref(''),
     panel = ref(''),
     sync = ref<Record<string, Sync>>({})
+const composeExpanded=ref(false),composeMinimized=ref(false),composeRecipientsOpen=ref(false)
+function replyAllAddresses(m:Detail|undefined){
+    if(!m||sendMode.value.vita||!sendMode.value.write||(activeRow.value?.folder||view.value)==='sent'||!Array.isArray(m.reply_all_addresses))return []
+    const target=replyRecipient(m,'inbox',false)
+    if(target.warning||!target.recipient)return []
+    const excluded=new Set([sendMode.value.address,props.account.address,target.recipient].map(v=>v.toLowerCase()))
+    return [...new Map(m.reply_all_addresses.filter(a=>typeof a==='string'&&/^[^\s@<>;,]+@[^\s@<>;,]+$/.test(a)&&!excluded.has(a.toLowerCase())).map(a=>[a.toLowerCase(),a])).values()].slice(0,19)
+}
+const inlineCompose=computed(()=>['回复','转发'].includes(panel.value)&&!!selected.value)
+function closeComposePanel(){
+    if(busy.value||ticketBusy.value||imageReading.value)return
+    if(uncertain.value&&['写邮件','回复','转发'].includes(panel.value)){error.value='发送结果尚未核实，请保留本次草稿并核对发送记录。';return}
+    if(['写邮件','回复','转发'].includes(panel.value)&&(draft.value.body.trim()||draft.value.rich||files.value.length||include.value.length)&&!window.confirm('放弃本次未发送草稿？'))return
+    panel.value=''
+}
 const chosen = ref<string[]>([]),
     name = ref(''),
     color = ref('teal'),
     edit = ref('')
 const orders = ref<Order[]>([]),
     results = ref<Order[]>([]),
+    recommended = ref<Order[]>([]), recommendationError=ref(''), recommendationLoading=ref(false),
     term = ref(''),
     picked = ref<number[]>([])
 const colors: Record<string, string> = {
@@ -372,6 +388,16 @@ function toolbarAction(action: ExmailAction) {
             orders.value = data.orders;orderKnown.value=true
         }
         open('关联订单')
+        recommendationLoading.value=true
+        recommendationError.value=''
+        try {
+            const data=await link('recommend')
+            if(selected.value?.id===messageId&&panel.value==='关联订单'){
+                if(!Array.isArray(data.orders))throw Error('候选格式异常')
+                recommended.value=data.orders.filter((o:Order)=>o.match==='exact_order_and_sender')
+            }
+        } catch { recommendationError.value='暂未读取推荐订单，仍可手动搜索。' }
+        finally { recommendationLoading.value=false }
     })
 }
 function page(dir: 'previous'|'next') {
@@ -791,7 +817,7 @@ async function expandConversation(id:string):Promise<(ConversationBody & Partial
         if(scope===accountRevision&&revision===conversationRevision)conversationBusyIds.value=conversationBusyIds.value.filter(x=>x!==id)
     }
 }
-async function replyConversation(id?:string){
+async function replyConversation(id?:string,mode:'回复'|'转发'|'回复全部'='回复'){
     if(!sendMode.value.write||panel.value||blocked.value)return
     const candidateSet=id?[findContextCard(id)].filter((r):r is ConversationCard=>!!r):conversationCards.value
     const candidates=candidateSet.filter(c=>c.folder==='inbox'&&(id?id===c.id:conversationLoadedIds.value.includes(c.id)))
@@ -801,14 +827,14 @@ async function replyConversation(id?:string){
         if(!body&&detailControllers.has(candidate.id)){error.value='正在读取来信，请稍后重试回复。';return}
         if(!body)body=await expandConversation(candidate.id)
         if(!body){error.value='来信暂未成功读取，请重试。';return}
-        if(!body.message_id||replyRecipient(body as Detail,'inbox',sendMode.value.vita).warning)continue
+        if(!body.message_id||(mode!=='转发'&&replyRecipient(body as Detail,'inbox',sendMode.value.vita).warning))continue
         if(selected.value?.id!==candidate.id){
             if(isOutboxView(view.value))await load('inbox')
             // Only this deliberate reply choice opens/marks that exact incoming
             // message. Other expanded cards remain at their own true read state.
             await read({...candidate,...body,id:candidate.id,folder:'inbox',files:candidate.files||0,snippet:'',subject:candidate.subject||'',from:candidate.from||'',to:candidate.to||'',date_header:candidate.date_header||''} as Row)
         }
-        if(selected.value?.id===candidate.id&&!blocked.value){compose('回复');return}
+        if(selected.value?.id===candidate.id&&!blocked.value){if(mode==='回复全部'){openReplyAll()}else compose(mode);return}
     }
     error.value=!id&&conversationNext.value!==null?'请先加载更早邮件，核实最近一封可回复的来信。':'未核实可回复的来信，请选择具体邮件重新读取。'
 }
@@ -1121,6 +1147,7 @@ onBeforeUnmount(() => {
 })
 function linkedOrderPath(order: Order) { return orderDetailPath(order, window.location.origin) }
 function open(p: string) {
+    composeExpanded.value=false;composeMinimized.value=false;composeRecipientsOpen.value=false
     panel.value = p
     error.value = ''
     notice.value = ''
@@ -1131,6 +1158,7 @@ function open(p: string) {
     picked.value = []
     term.value = ''
     results.value = []
+    recommended.value=[];recommendationError.value='';recommendationLoading.value=false
 }
 function editTag(t: Tag) {
     edit.value = t.id
@@ -1342,6 +1370,15 @@ function clearQuote() {
     quoteAttribution.value = ''
 }
 watch(panel, value => { if (value !== '回复' && value !== '转发') clearQuote();if(!['写邮件','回复','转发'].includes(value))omitSignature() })
+function openReplyAll(){
+    const addresses=replyAllAddresses(selected.value)
+    if(!addresses.length)return
+    compose('回复')
+    if(panel.value==='回复'){
+        draft.value.cc=addresses.join(', ')
+        composeRecipientsOpen.value=true
+    }
+}
 function compose(mode: string) {
     if (props.account.support_readonly && !sendMode.value.write) return
     if (mode === '转发' && (!sendMode.value.forward || !selected.value || loadingMessage.value)) return
@@ -1393,6 +1430,7 @@ async function encoded(file: Blob) {
 }
 function confirmCompose() {
     if (!props.account.send || !props.account.enabled || uncertain.value || busy.value || imageReading.value) return
+    if(!draft.value.to.trim()){composeRecipientsOpen.value=true;error.value='请输入收件人。';return}
     if (panel.value === '转发' && !draft.value.body.trim() && !quote.value && !quoteHtml.value) { error.value='请输入转发说明或保留原邮件正文。';return }
     if (panel.value === '回复' && sendMode.value.vita) {
         const target=replyRecipient(selected.value,activeRow.value?.folder || view.value,true)
@@ -1466,13 +1504,13 @@ async function send() {
       :subtitle="account.support_readonly ? (supportSyncAvailable ? 'Support 邮件 · 每 5 分钟自动同步' : 'Support 邮件 · 同步状态暂不可用') : account.sync_days ? '最近 ' + account.sync_days + ' 天' : '全部'"
       :folders="folderOptions"
       :folder="view" :rows="viewRows" :active-id="activeRow?.id ?? viewMessage?.id" :message="viewMessage"
-      :conversation-mode="readerContextMode" :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
+      :inline-panel="inlineCompose" :conversation-mode="readerContextMode" :loading-message="loadingMessage" :body-unavailable-text="readerNotice || '此入口未提供正文，请到企业邮箱查看。'"
       :search="q"  :search-placeholder="view === 'vita_sent' ? '搜索已发送邮件' : view === 'outbox' ? '搜索当前发送记录' : sendMode.vita && view === 'sent' ? '搜索 Support 历史已发送' : (searchAll && folders[view] ? '搜索全部已同步邮件' : '搜索此文件夹全部已同步邮件')" :submit-search="!isOutboxView(view)" :sort-direction="selectedSort" :total-count="view === 'vita_sent' && folderTotal !== null ? filtered.length : folderTotal"
-      :folder-link-selected="canOpenSupportAllMail && view === 'unread'" :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage" :loading="busy && !rows.length" :error="panel ? '' : error"
+      :folder-link-selected="canOpenSupportAllMail && view === 'unread'" :capabilities="methods" :ticket-action-label="ticketActionLabel" :order-action-label="orderActionLabel" :busy="busy || loadingMessage || inlineCompose" :loading="busy && !rows.length" :error="panel ? '' : error"
       :notice="notice" :status-icons="statusIcons" :show-outbox-body="sendMode.vita && view === 'vita_sent'" :can-select="view !== 'vita_sent'" :can-previous="!!history.length" :can-next="!!next"
       :status-text="syncStatusText"
-      @folder="run(async()=>{if($event==='unread'&&view==='unread')await refreshUnreadPage(undefined,true);else await load($event)})" @search="q = $event" @submit-search="run(submitFolderSearch)" @sort="run(async () => { selectedSort = $event; await load(view) })"
-      @open="openRow" @close="closeReader" @page="page" @action="toolbarAction"
+      @folder="!panel && run(async()=>{if($event==='unread'&&view==='unread')await refreshUnreadPage(undefined,true);else await load($event)})" @search="q = $event" @submit-search="!panel && run(submitFolderSearch)" @sort="!panel && run(async () => { selectedSort = $event; await load(view) })"
+      @open="openRow" @close="!panel && closeReader()" @page="!panel && page($event)" @action="toolbarAction"
     >
       <template #header-actions>
         <Link v-if="canSwitch" class="exmail-button" href="/mail?view=mailboxes">切换邮箱</Link>
@@ -1564,18 +1602,18 @@ async function send() {
             </label>
             <small v-if="customerSenderRecent">独立发件通道仅展示最近可核实的已发送回执；不补同步历史。</small>
             <MailConversation v-if="customerCards.length" :anchor="customerAnchor?.id+':'+customerAddress+':'+(customerOrder??'')" :entries="customerCards" :bodies="conversationBodies"
-                 :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel" :complete="customerComplete"
+                 :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel" :can-forward="sendMode.forward&&!busy&&!panel" :can-reply-all="!sendMode.vita&&sendMode.write&&!busy&&!panel" :reply-all-excluded="[sendMode.address.toLowerCase(),account.address.toLowerCase()]" :complete="customerComplete"
                  heading="客户往来" aria-label="客户往来邮件" :has-more="customerNext!==null" :loading="customerLoading"
-                 @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" @more="loadCustomer(customerAddress,true)" />
+                 @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" @forward="id=>run(()=>replyConversation(id,'转发'))" @reply-all="id=>run(()=>replyConversation(id,'回复全部'))" @more="loadCustomer(customerAddress,true)" />
             <p v-else-if="!customerLoading">当前已同步范围没有匹配邮件，或暂未完整核实。</p>
             <button type="button" class="exmail-button" :disabled="customerLoading||!!panel" @click="loadCustomer(customerAddress)">刷新客户沟通</button>
           </template>
         </section>
         <template v-else>
         <MailConversation v-if="activeRow" :anchor="activeRow.id" :entries="conversationCards" :bodies="conversationBodies"
-          :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel"
+          :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel" :can-forward="sendMode.forward&&!busy&&!panel" :can-reply-all="!sendMode.vita&&sendMode.write&&!busy&&!panel" :reply-all-excluded="[sendMode.address.toLowerCase(),account.address.toLowerCase()]"
           :complete="conversationComplete" :has-more="conversationNext!==null" :loading="conversationLoading"
-          @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" @more="activeRow&&loadConversation(activeRow.id,true)" />
+          @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" @forward="id=>run(()=>replyConversation(id,'转发'))" @reply-all="id=>run(()=>replyConversation(id,'回复全部'))" @more="activeRow&&loadConversation(activeRow.id,true)" />
         <button type="button" class="exmail-button" :disabled="busy||conversationLoading||!!panel" @click="run(refreshConversation)">刷新会话</button>
         </template>
       </template>
@@ -1589,9 +1627,9 @@ async function send() {
             <p v-if="relatedCards.filter(r=>r.relation?.length).length">已关联订单或工单的其他邮件（{{ relatedCards.filter(r=>r.relation?.length).length }} 封，不属于本会话）</p>
             <p v-if="relatedCards.filter(r=>r.origin==='search').length">当前搜索的其他邮件（{{ relatedCards.filter(r=>r.origin==='search').length }} 封，未确认为同一会话）</p>
             <MailConversation :anchor="selected.id+':related'" :entries="relatedCards" :bodies="conversationBodies"
-              :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel"
+              :busy-ids="conversationBusyIds" :errors="conversationErrors" :base="base" :can-reply="sendMode.write&&!busy&&!panel" :can-forward="sendMode.forward&&!busy&&!panel" :can-reply-all="!sendMode.vita&&sendMode.write&&!busy&&!panel" :reply-all-excluded="[sendMode.address.toLowerCase(),account.address.toLowerCase()]"
               heading="相关邮件（单独辅助区）" aria-label="相关邮件卡片" :default-expand="false" :complete="true" :has-more="false" :loading="false"
-              @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" />
+              @expand="expandConversation" @reply="id=>run(()=>replyConversation(id))" @forward="id=>run(()=>replyConversation(id,'转发'))" @reply-all="id=>run(()=>replyConversation(id,'回复全部'))" />
           </section>
           <SupportTicketSuggestion v-if="canSuggestTickets && panel !== '关联工单' && !ticketAssociation?.tickets.length && !ticketAssociation?.restricted && (activeRow?.folder || view) === 'inbox'" :message-id="selected.id" :initial-snapshot="ticketAssociation" @association="updateTicketAssociation"/>
           <small v-if="orderNotice" role="status">{{ orderNotice }}</small>
@@ -1609,21 +1647,33 @@ async function send() {
           </span>
         </div>
       </template>
+      <template #reader-bottom>
+        <div v-if="selected && !loadingMessage && !panel" class="gmail-bottom-actions">
+          <button v-if="methods.reply" type="button" class="exmail-button" @click="toolbarAction({kind:'reply',messageId:selected.id})">↩ 回复</button>
+          <button v-if="methods.reply&&replyAllAddresses(selected).length" type="button" class="exmail-button" @click="openReplyAll">↩ 回复全部</button>
+          <button v-if="methods.forward" type="button" class="exmail-button" @click="toolbarAction({kind:'forward',messageId:selected.id})">➦ 转发</button>
+        </div>
+
+      </template>
       <template #panels>
             <div
                 v-if="panel"
-                class="dialog open" :class="{'ticket-dialog-shell':panel==='关联工单'}"
+                class="dialog open" :class="{'ticket-dialog-shell':panel==='关联工单','gmail-compose-inline':inlineCompose&&!composeExpanded,'gmail-compose-expanded':inlineCompose&&composeExpanded}"
                 role="dialog"
-                aria-modal="true"
+                :aria-modal="!inlineCompose || composeExpanded"
                  :aria-label="panel === '关联工单' ? ticketActionLabel : panel==='关联订单'?orderActionLabel:panel"
-                @keydown.esc="!busy && !ticketBusy && (panel = '')"
+                @keydown.esc="inlineCompose ? (composeExpanded=false) : closeComposePanel()"
             >
                 <section class="modal" :class="{'ticket-modal':panel==='关联工单'}">
                     <header class="modalheader">
                         <div><h2>{{ panel === '关联工单' ? ticketActionLabel : panel==='关联订单'?orderActionLabel:panel }}</h2><small v-if="panel === '关联工单'">针对订单的售后问题，由人工发起或关联</small></div>
-                        <button :disabled="busy || ticketBusy" @click="panel = ''">关闭</button>
+                        <div class="gmail-compose-controls">
+                          <button v-if="inlineCompose" type="button" :disabled="busy||imageReading" :aria-label="composeMinimized?'展开草稿':'收起草稿'" @click="composeMinimized=!composeMinimized">{{composeMinimized?'＋':'−'}}</button>
+                          <button v-if="inlineCompose" type="button" :disabled="busy||imageReading" :aria-label="composeExpanded?'还原回复窗口':'放大回复窗口'" @click="composeExpanded=!composeExpanded;composeMinimized=false">{{composeExpanded?'↙':'⤢'}}</button>
+                          <button :disabled="busy || ticketBusy" @click="closeComposePanel">关闭</button>
+                        </div>
                     </header>
-                    <div class="modalbody" :inert="busy">
+                    <div v-show="!inlineCompose||!composeMinimized" class="modalbody" :inert="busy">
                         <p role="alert">{{ error }}</p>
                         <p v-if="panel === '关联订单' && notice" role="status">{{ notice }}</p>
                         <template v-if="panel==='发送结果' && activeRecovery">
@@ -1696,6 +1746,18 @@ async function send() {
                                     </div>
                                 </div>
                             </div>
+                            <section aria-label="推荐订单" class="gmail-recommendations">
+                              <strong>推荐订单</strong><small>按邮件中的订单号及发件人邮箱精确匹配，仅供选择。</small>
+                              <p v-if="recommendationLoading" role="status">读取候选…</p>
+                              <p v-else-if="recommendationError" role="status">{{recommendationError}}</p>
+                              <label v-for="o in recommended" :key="'recommended-'+o.id" class="field">
+                                <input type="checkbox" v-model="picked" :value="o.id" />{{o.number}} · {{o.customer}} · {{o.status}} · {{o.date}}
+                                <small>✓ 订单号精确匹配 · 邮箱匹配</small>
+                              </label>
+                              <small v-if="!recommendationLoading&&!recommendationError&&!recommended.length">没有同时满足订单号和邮箱的授权候选。可手动查找。</small>
+                            </section>
+                            <details open class="gmail-manual-search">
+                            <summary>手动搜索</summary>
                             <form
                                 class="search"
                                 @submit.prevent="
@@ -1703,7 +1765,7 @@ async function send() {
                                         const data = await link('search', { query: term })
                                         if (!Array.isArray(data.orders)) throw Error('订单搜索结果未能确认，请重试')
                                         results = data.orders
-                                        picked = []
+                                        picked = picked.filter(id=>recommended.some(o=>o.id===id))
                                     })
                                 "
                             >
@@ -1711,14 +1773,15 @@ async function send() {
                                     搜索
                                 </button>
                             </form>
-                            <label v-for="o in results" :key="o.id" class="field"
+                            <label v-for="o in results.filter(o=>!recommended.some(r=>r.id===o.id)&&!orders.some(r=>r.id===o.id))" :key="o.id" class="field"
                                 ><input type="checkbox" v-model="picked" :value="o.id" />{{ o.number }} ·
                                 {{ o.customer }} · {{ o.status }} · {{ o.date }}</label
                             ><small v-if="!results.length">暂无候选，可输入邮箱、部分订单号或物流单号查找。</small>
+                            </details>
                             <div class="modalfooter">
                                 <button :disabled="!picked.length" @click="run(() => change('add', picked))">
                                     保存关联 ({{ picked.length }})
-                                </button>
+                                </button><button type="button" :disabled="!picked.length" @click="picked=[]">清除</button>
                             </div></template
                         >
                         <div v-else-if="confirmation" class="send-confirm">
@@ -1736,6 +1799,9 @@ async function send() {
                                 <button class="primary" type="button" :disabled="uncertain || busy || !account.send" @click="run(send)">确认发送</button></div>
                         </div>
                         <form v-else @submit.prevent="confirmCompose">
+                            <button v-if="inlineCompose&&!composeRecipientsOpen" type="button" class="gmail-recipient-line" @click="composeRecipientsOpen=true">↩ {{draft.to || '编辑收件人'}}{{draft.cc ? ' · 抄送 ' + draft.cc : ''}} ▾</button>
+                            <button v-if="inlineCompose&&composeRecipientsOpen" type="button" class="gmail-recipient-line" @click="composeRecipientsOpen=false">收起收件人详情 ⌃</button>
+                            <div v-show="!inlineCompose||composeRecipientsOpen||!draft.to.trim()">
                             <small>发件人 {{ sendMode.address }}</small>
                             <label class="field"
                                 >收件人<input
@@ -1752,7 +1818,8 @@ async function send() {
                             </details>
                             <label class="field"
                                 >主题<input v-model="draft.subject" required maxlength="250" /></label
-                            ><MailComposeEditor :key="draft.key" v-model="draft.body" v-model:rich="draft.rich" v-model:files="files" :allow-attachments="!account.send_address" :allow-inline-images="inlineImagesEnabled && !account.send_address" :forwarded-count="include.length" :disabled="uncertain" @update:reading="imageReading=$event" />
+                            >
+                            </div><MailComposeEditor :key="draft.key" v-model="draft.body" v-model:rich="draft.rich" v-model:files="files" :allow-attachments="!account.send_address" :allow-inline-images="inlineImagesEnabled && !account.send_address" :forwarded-count="include.length" :disabled="uncertain" @update:reading="imageReading=$event" />
                             <DraftMailSignature :key="draft.key" :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
                             <MailReplyQuote v-if="quote || quoteHtml" :html="quoteHtml" :plain="quote"
                                 :attribution="quoteAttribution" @remove="clearQuote" />
@@ -1792,4 +1859,6 @@ async function send() {
 .compose-copy-fields{margin:6px 0;color:#435e55;font-size:12px}.compose-copy-fields summary{cursor:pointer;width:fit-content;padding:3px 0}.compose-copy-indicator{color:#17633f;font-weight:600}
 .reply-send-preview{margin:10px 0;color:#52645d}.reply-send-preview>pre{max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;padding:6px;border-left:2px solid #e1e9e4}
 .send-confirm dl{display:grid;grid-template-columns:48px minmax(0,1fr);gap:3px 8px}.send-confirm dd{overflow-wrap:anywhere}.send-confirm h3{margin-top:0}
+.gmail-recommendations{display:grid;gap:5px;padding:8px 0;border-bottom:1px solid #e1e9e4}.gmail-recommendations small{color:#52645d}.gmail-manual-search{margin:10px 0}.gmail-manual-search summary{cursor:pointer;margin-bottom:8px}.gmail-bottom-actions,.gmail-compose-controls{display:flex;gap:6px;align-items:center}
+.gmail-bottom-actions{margin:12px 0}.gmail-compose-inline.dialog{position:static;inset:auto;z-index:auto;padding:0;display:block;background:none;margin:12px 0}.gmail-compose-inline .modal{width:100%;max-height:none;overflow:visible;border-radius:9px;box-shadow:0 1px 6px #10291d20}.gmail-compose-inline .modalheader{padding:7px 10px}.gmail-compose-inline .modalheader h2{font-size:13px}.gmail-compose-inline .modalbody{padding:6px 10px}.gmail-compose-inline .modalbody button.gmail-recipient-line{display:block;width:100%;border:none;text-align:left;text-overflow:ellipsis;overflow:hidden;color:#465b54;padding:4px 0}.gmail-compose-expanded .modal{width:min(850px,100%)}.gmail-compose-inline :deep([contenteditable]){min-height:86px}
 </style>

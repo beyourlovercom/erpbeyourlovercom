@@ -46,6 +46,13 @@ type Draft = { to:string; subject:string; body:string; rich:string; replyTo:stri
 type Receipt = { id:string; status:string }
 type SentRow = { id:string; subject:string; to:string[]; text:string; body_html?:string; accepted_at:number }
 const composeVersion=ref(0)
+const composeExpanded=ref(false),composeMinimized=ref(false),recipientOpen=ref(false)
+const inlineReply=computed(()=>view.value==='compose'&&!!draft.value.replyTo&&active.value===draft.value.replyTo&&!!message.value)
+function closeCompose(){
+  if(busy.value)return
+  if(!frozen.value&&(draft.value.body.trim()||draft.value.rich)&&!window.confirm('放弃本次未发送草稿？'))return
+  view.value=previousFolder.value
+}
 const draft=ref<Draft>({to:'',subject:'',body:'',rich:'',replyTo:''}), receipt=ref<Receipt|null>(null), frozen=ref<Record<string,unknown>|null>(null)
 const sent=ref<SentRow[]>([]), sentOpen=ref<SentRow|null>(null), validation=ref(false), quote=ref(''), quoteHtml=ref(''), quoteAttribution=ref(''), outboxSelected=ref(false), sort=ref<'asc'|'desc'>('desc')
 const outgoing=ref<{plain:string;html:string;basePlain:string}|null>(null)
@@ -69,6 +76,7 @@ function composeNew(reply=false){
   if(!props.canCompose) return
   if(view.value==='inbox'||view.value==='sent'||view.value==='outbox') previousFolder.value=view.value
   if(frozen.value){view.value='compose';return}
+  composeExpanded.value=false;composeMinimized.value=false;recipientOpen.value=false
   if(reply&&(!active.value||!message.value))return
   composeVersion.value++
   draft.value={to:'',subject:reply?message.value!.subject:'',body:'',rich:'',replyTo:reply?active.value:''}
@@ -151,18 +159,19 @@ const displayedMessage = computed<ExmailMessage|undefined>(() => {
     }))}:undefined
 })
 async function switchFolder(folder:string){
-  if(busy.value)return
+  if(busy.value||view.value==='compose')return
   if(folder==='inbox'){view.value='inbox';await load()}
   else if(folder==='sent'&&props.canCompose)await goSent()
   else if(folder==='outbox'&&props.canCompose&&receipt.value){view.value='outbox';outboxSelected.value=false}
 }
 async function readRow(id:string){
+  if(view.value==='compose')return
   if(mailboxFolder.value==='sent')return openSent(id)
   if(mailboxFolder.value==='outbox'){outboxSelected.value=true;return checkReceipt()}
   return open(id)
 }
 function handleAction(a:ExmailAction){
-  if(!props.canCompose||busy.value)return
+  if(!props.canCompose||busy.value||view.value==='compose')return
   if(a.kind==='compose')composeNew()
   if(a.kind==='reply'&&mailboxFolder.value==='inbox'&&a.messageId===active.value)composeNew(true)
 }
@@ -170,21 +179,30 @@ function handleAction(a:ExmailAction){
 <template>
   <AuthenticatedLayout title="Greta 邮箱" :breadcrumbs="['BYL ERP','邮件','Greta']">
     <ExmailWorkspace title="Greta" :address="address" subtitle="腾讯企业邮箱 · 已验证邮件及 Andy 授权共享"
-      :folders="folders" :folder="mailboxFolder" :rows="mailRows" :message="displayedMessage" :active-id="displayedMessage?.id"
+      :inline-panel="inlineReply" :folders="folders" :folder="mailboxFolder" :rows="mailRows" :message="displayedMessage" :active-id="displayedMessage?.id"
       :capabilities="{compose:canCompose,reply:canCompose&&mailboxFolder==='inbox'&&!!message,download:!!displayedMessage?.attachments?.length}"
-      :busy="busy" :search="search" search-placeholder="在已加载的邮件中查找" :error="error"
+       :busy="busy||inlineReply" :search="search" search-placeholder="在已加载的邮件中查找" :error="error"
       can-select :can-next="mailboxFolder==='inbox'&&!!next" :sort-direction="sort"
       @folder="switchFolder" @search="search=$event" @sort="sort=$event"
       @open="readRow" @page="$event==='next' && load(true)" @action="handleAction">
       <template #header-actions><a v-if="canCompose" class="exmail-button" href="/mail/settings#mail-signatures">签名设置</a></template>
+      <template #reader-bottom>
+        <button v-if="canCompose&&mailboxFolder==='inbox'&&message&&view!=='compose'" type="button" class="exmail-button" @click="composeNew(true)">↩ 回复</button>
+
+      </template>
       <template #panels>
-        <div v-if="view==='compose'" class="greta-dialog" role="dialog" aria-modal="true"
+        <div v-if="view==='compose'" class="greta-dialog" :class="{'greta-inline':inlineReply&&!composeExpanded,'greta-expanded':inlineReply&&composeExpanded}" role="dialog" :aria-modal="!inlineReply||composeExpanded"
              :aria-label="draft.replyTo?'回复邮件':'写邮件'"
-             @keydown.esc.stop="!busy&&(view=previousFolder)">
+             @keydown.esc.stop="inlineReply ? (composeExpanded=false) : closeCompose()">
           <form v-if="view==='compose'" class="greta-form" @submit.prevent="queue">
-            <header><h2>{{ draft.replyTo ? '回复邮件' : '写邮件' }}</h2><button type="button" :disabled="busy" @click="view=previousFolder">关闭</button></header>
+            <header><h2>{{ draft.replyTo ? '回复邮件' : '写邮件' }}</h2><div>
+            <button v-if="inlineReply" type="button" :disabled="busy" :aria-label="composeMinimized?'展开草稿':'收起草稿'" @click="composeMinimized=!composeMinimized">{{composeMinimized?'＋':'−'}}</button>
+            <button v-if="inlineReply" type="button" :disabled="busy" :aria-label="composeExpanded?'还原回复窗口':'放大回复窗口'" @click="composeExpanded=!composeExpanded;composeMinimized=false">{{composeExpanded?'↙':'⤢'}}</button>
+            <button type="button" :disabled="busy" @click="closeCompose">关闭</button></div></header>
+            <div v-show="!inlineReply||!composeMinimized">
             <p v-if="error" role="alert">{{error}}</p>
-            <label>发件人和回复地址<input :value="address" readonly /></label>
+            <button v-if="inlineReply&&!recipientOpen" type="button" class="greta-recipient-line" @click="recipientOpen=true">↩ 回复原来信 ▾</button>
+            <div v-show="!inlineReply||recipientOpen"><label>发件人和回复地址<input :value="address" readonly /></label></div>
             <div v-if="validation && !frozen">
               <h3>确认发送</h3><p v-if="!draft.replyTo">收件人：{{ draft.to }}</p><p v-else>使用原邮件的已核验回复地址。</p>
               <p>主题：{{draft.subject}}</p>
@@ -196,7 +214,7 @@ function handleAction(a:ExmailAction){
                 <MailFrequentContacts v-model="draft.to" :disabled="busy || !!frozen" />
                 <label>主题<input v-model="draft.subject" :disabled="!!frozen" maxlength="250" required /></label>
               </template>
-              <p v-else>回复「{{ draft.subject }}」；使用原信的回复地址，不能手改。</p>
+              <p v-else v-show="recipientOpen">回复「{{ draft.subject }}」；使用原信的回复地址，不能手改。</p>
               <MailComposeEditor :key="composeVersion" v-model="draft.body" v-model:rich="draft.rich" :disabled="!!frozen" />
               <DraftMailSignature v-if="!frozen" :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
               <MailReplyQuote v-if="(quote || quoteHtml) && !frozen" :html="quoteHtml" :plain="quote" :attribution="quoteAttribution" @remove="clearQuote" />
@@ -207,6 +225,7 @@ function handleAction(a:ExmailAction){
               <button v-else :disabled="busy" type="button" @click="checkReceipt">查看发送状态</button>
               <button v-if="receipt && ['accepted','failed'].includes(receipt.status)" type="button" @click="clearReceipt">写下一封</button>
             </div><p v-if="receipt" role="status">{{ labels[receipt.status] ?? '未知状态' }}</p>
+            </div>
           </form>
 
         </div>
@@ -219,4 +238,5 @@ function handleAction(a:ExmailAction){
 .greta-form{width:min(565px,100%);max-height:92dvh;overflow:auto;background:#fff;color:#182723;border:1px solid #e1e9e4;border-radius:16px;display:grid;gap:10px;padding:16px}
 .greta-form header,.greta-actions{display:flex;gap:8px;align-items:center;justify-content:space-between}.greta-form h2{font-size:20px;margin:0}.greta-form label{display:grid;gap:4px}.greta-form pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
 .greta-form button,.exmail-button{border:1px solid #e1e9e4;background:white;border-radius:7px;padding:5px 9px}.greta-form input,.greta-form textarea{border:1px solid #e1e9e4;border-radius:7px;padding:5px 9px}.greta-form .primary{background:#116354;color:#fff}.greta-form button:disabled{opacity:.55}
+.greta-inline.greta-dialog{position:static;inset:auto;z-index:auto;background:none;padding:0;display:block;margin:12px 0}.greta-inline .greta-form{width:100%;max-height:none;border-radius:9px;padding:8px 10px}.greta-inline .greta-form h2{font-size:13px}.greta-inline .greta-recipient-line{border:none;text-align:left;width:100%}.greta-expanded .greta-form{width:min(850px,100%)}
 </style>

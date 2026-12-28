@@ -2,14 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import MailHtmlBody from './MailHtmlBody.vue'
 import type {ConversationCard,ConversationBody} from './mailConversationTypes'
-const props=withDefaults(defineProps<{heading?:string;ariaLabel?:string;defaultExpand?:boolean;anchor:string;entries:ConversationCard[];bodies:Record<string,ConversationBody>;busyIds:string[];errors:Record<string,string>;base:string;canReply:boolean;complete:boolean;hasMore:boolean;loading:boolean}>(),{heading:'邮件会话',ariaLabel:'邮件会话',defaultExpand:true})
-const emit=defineEmits<{expand:[id:string];reply:[id:string];more:[]}>()
+const props=withDefaults(defineProps<{heading?:string;ariaLabel?:string;defaultExpand?:boolean;anchor:string;entries:ConversationCard[];bodies:Record<string,ConversationBody>;busyIds:string[];errors:Record<string,string>;base:string;canReply:boolean;canForward?:boolean;canReplyAll?:boolean;replyAllExcluded?:string[];complete:boolean;hasMore:boolean;loading:boolean}>(),{heading:'邮件会话',ariaLabel:'邮件会话',defaultExpand:true})
+const emit=defineEmits<{expand:[id:string];reply:[id:string];forward:[id:string];replyAll:[id:string];more:[]}>()
 const opened=ref<string[]>([])
 let previousLatest=''
-const sorted=computed(()=>[...props.entries].sort((a,b)=>(b.sort_at||Date.parse(b.date_header||'')/1000||0)-(a.sort_at||Date.parse(a.date_header||'')/1000||0)||b.id.localeCompare(a.id)))
+const sorted=computed(()=>[...props.entries].sort((a,b)=>(a.sort_at||Date.parse(a.date_header||'')/1000||0)-(b.sort_at||Date.parse(b.date_header||'')/1000||0)||a.id.localeCompare(b.id)))
 watch(()=>props.anchor,()=>{opened.value=[];previousLatest=''},{immediate:true})
 watch(()=>sorted.value.map(r=>r.id).join(','),()=>{
-    const latest=sorted.value[0]
+    const latest=sorted.value.at(-1)
     opened.value=opened.value.filter(id=>sorted.value.some(r=>r.id===id))
     if(props.defaultExpand&&latest&&latest.id!==previousLatest){opened.value=[latest.id,...opened.value.filter(id=>id!==latest.id&&id!==previousLatest)];emit('expand',latest.id);previousLatest=latest.id}
 },{immediate:true})
@@ -21,6 +21,7 @@ function attachment(id:string,part:number){return /^[a-f0-9]{32}$/.test(id)&&Num
 <template>
 <section class="mail-conversation" :aria-label="ariaLabel">
     <header class="conversation-heading"><strong>{{ heading }} · {{ entries.length }} 封{{ hasMore?'（还有更多）':'' }}</strong><small v-if="!complete">仅显示当前已同步、可核实的邮件；历史或部分关系未完整确认。</small></header>
+    <button v-if="hasMore" type="button" class="exmail-button" :disabled="loading" @click="emit('more')">加载更早邮件</button>
     <article v-for="row in sorted" :key="row.id" class="conversation-card" :class="{'conversation-sent':row.folder==='sent'}">
         <div class="conversation-row">
             <button type="button" class="conversation-toggle" :aria-expanded="opened.includes(row.id)" @click="toggle(row.id)">
@@ -29,6 +30,8 @@ function attachment(id:string,part:number){return /^[a-f0-9]{32}$/.test(id)&&Num
                 <small v-if="row.from||row.to||bodies[row.id]?.from||bodies[row.id]?.to">{{ row.folder==='sent'?'收件人：'+(row.to||bodies[row.id]?.to||''):(row.from||bodies[row.id]?.from||'') }}</small>
             </button>
             <button v-if="row.folder==='inbox'&&canReply" type="button" class="exmail-button" @click="emit('reply',row.id)">回复此封</button>
+            <button v-if="row.folder==='inbox'&&canReplyAll&&bodies[row.id]?.reply_all_addresses?.some(a=>!replyAllExcluded?.includes(a.toLowerCase())&&a.toLowerCase()!==bodies[row.id]?.reply_target?.toLowerCase())" type="button" class="exmail-button" @click="emit('replyAll',row.id)">回复全部</button>
+            <button v-if="row.folder==='inbox'&&canForward" type="button" class="exmail-button" @click="emit('forward',row.id)">转发</button>
         </div>
         <div class="conversation-badges">
             <span v-if="row.unread===true">✉ 未读</span><span v-else-if="row.unread===false&&row.folder==='inbox'">▱ 已读</span>
@@ -51,9 +54,8 @@ function attachment(id:string,part:number){return /^[a-f0-9]{32}$/.test(id)&&Num
             <p v-else>正文尚未读取。</p>
         </div>
     </article>
-    <button v-if="hasMore" type="button" class="exmail-button" :disabled="loading" @click="emit('more')">加载更早邮件</button>
 </section>
 </template>
 <style scoped>
-.mail-conversation{display:grid;gap:.65rem;margin:.75rem 0}.conversation-heading{display:flex;flex-direction:column;gap:.25rem}.conversation-heading small,.conversation-note{color:#667085}.conversation-card{border:1px solid #dbe1e8;border-radius:8px;overflow:hidden;background:#fff}.conversation-sent{border-left:3px solid #7763bf}.conversation-row{display:flex;align-items:center;gap:.5rem;padding:.65rem}.conversation-toggle{border:0;background:none;flex:1;min-width:0;text-align:left;display:grid;gap:.2rem;cursor:pointer}.conversation-toggle span,.conversation-toggle small{overflow-wrap:anywhere}.conversation-toggle time,.conversation-toggle small{font-size:.78rem;color:#667085}.conversation-badges{display:flex;flex-wrap:wrap;gap:.6rem;padding:0 .75rem .5rem;color:#475467;font-size:.78rem}.conversation-body{padding:.75rem;border-top:1px solid #e5e7eb;background:#fafafa;overflow-wrap:anywhere}.conversation-plain{white-space:pre-wrap}.conversation-attachments{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;margin-top:.65rem}
+.mail-conversation{display:grid;gap:.65rem;margin:.75rem 0}.conversation-heading{display:flex;flex-direction:column;gap:.25rem}.conversation-heading small,.conversation-note{color:#667085}.conversation-card{border:1px solid #dbe1e8;border-radius:8px;overflow:hidden;background:#fff}.conversation-sent{border-left:3px solid #7763bf}.conversation-row{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;padding:.65rem}.conversation-toggle{border:0;background:none;flex:1;min-width:0;text-align:left;display:grid;gap:.2rem;cursor:pointer}.conversation-toggle span,.conversation-toggle small{overflow-wrap:anywhere}.conversation-toggle time,.conversation-toggle small{font-size:.78rem;color:#667085}.conversation-badges{display:flex;flex-wrap:wrap;gap:.6rem;padding:0 .75rem .5rem;color:#475467;font-size:.78rem}.conversation-body{padding:.75rem;border-top:1px solid #e5e7eb;background:#fafafa;overflow-wrap:anywhere}.conversation-plain{white-space:pre-wrap}.conversation-attachments{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;margin-top:.65rem}
 </style>
