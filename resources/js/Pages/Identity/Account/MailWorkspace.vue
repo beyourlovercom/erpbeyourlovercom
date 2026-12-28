@@ -1430,7 +1430,6 @@ async function encoded(file: Blob) {
 }
 function confirmCompose() {
     if (!props.account.send || !props.account.enabled || uncertain.value || busy.value || imageReading.value) return
-    if(!draft.value.to.trim()){composeRecipientsOpen.value=true;error.value='请输入收件人。';return}
     if (panel.value === '转发' && !draft.value.body.trim() && !quote.value && !quoteHtml.value) { error.value='请输入转发说明或保留原邮件正文。';return }
     if (panel.value === '回复' && sendMode.value.vita) {
         const target=replyRecipient(selected.value,activeRow.value?.folder || view.value,true)
@@ -1438,6 +1437,7 @@ function confirmCompose() {
             error.value=target.warning || '回复地址必须与原邮件一致，请重新打开原邮件。';return
         }
     }
+    if(!draft.value.to.trim()){composeRecipientsOpen.value=true;error.value='请输入收件人。';return}
     if(signatureLoading.value||signatureError.value){error.value='请等签名读取完成，或选择本封不附签名。';return}
     if(files.value.length+include.value.length>8||files.value.reduce((n,f)=>n+f.file.size,0)>5242880){error.value='附件与正文图片合计最多 8 件、5 MB';return}
     error.value = ''
