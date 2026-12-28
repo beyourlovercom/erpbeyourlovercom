@@ -88,9 +88,8 @@ final class UsNyAllocationReservation
     public function dispatchBlockerDetails(Model $order, string $warehouseCode = 'US-NY'): array
     {
         $ny = (int) Warehouse::query()->where('code', $warehouseCode)->value('id');
-        $active = $this->reservations->activeForOrder((int) $order->id);
-        $own = $active && (int) $active['warehouse_id'] === $ny
-            ? collect($active['items'])->pluck('quantity', 'product_id') : collect();
+        $calculator = app(ProviderStockAvailability::class);
+        $own = collect($calculator->ownQuantities((int)$order->id, $ny));
         $required = $order->items()->get(['product_id', 'quantity', 'sku', 'final_sku'])->groupBy('product_id');
         $blockers = [];
         foreach ($required as $pid => $items) {
@@ -104,7 +103,7 @@ final class UsNyAllocationReservation
 
                 continue;
             }
-            $available = app(ProviderStockAvailability::class)->forRow($stock, $warehouseCode, (int) $own->get($pid, 0), ownOrderId: (int)$order->id);
+            $available = $calculator->forRow($stock, $warehouseCode, (int) $own->get($pid, 0), ownOrderId: (int)$order->id);
             if ($qty < 1 || $available < $qty) {
                 $blockers[] = ['code' => $warehouseCode === 'CA' ? 'CA_STOCK_RESERVED_OR_INSUFFICIENT' : 'US_NY_STOCK_RESERVED_OR_INSUFFICIENT',
                     'sku' => $sku, 'required' => $qty, 'available' => $available];

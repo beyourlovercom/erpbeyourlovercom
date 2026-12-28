@@ -46,6 +46,23 @@ final class ProviderStockAvailability
         return self::calculate((int)$stock->quantity_on_hand, (int)$stock->quantity_reserved, (int)$provider, $eligible, $committed, $own);
     }
 
+    /** Credit only a single exact, active order hold, never a stale/mismatched one. */
+    public function ownQuantities(int $orderId, int $warehouseId): array
+    {
+        if (!Schema::hasTable('inventory_reservations')) return [];
+        $holds = DB::table('inventory_reservations')->where('order_id',$orderId)
+            ->where('status','reserved')->get(['id','warehouse_id','expires_at']);
+        if ($holds->count() !== 1 || (int)$holds->first()->warehouse_id !== $warehouseId) return [];
+        $hold = $holds->first();
+        if ($hold->expires_at !== null && Carbon::parse($hold->expires_at)->lte(now())) return [];
+        $current = DB::table('order_items')->where('order_id',$orderId)->get(['product_id','quantity']);
+        if ($current->isEmpty() || $current->contains(fn($item)=>!$item->product_id || (int)$item->quantity<1)) return [];
+        $required = $current->groupBy('product_id')->map(fn($rows)=>(int)$rows->sum('quantity'))->sortKeys()->all();
+        $reserved = DB::table('inventory_reservation_items')->where('inventory_reservation_id',$hold->id)->get(['product_id','quantity'])
+            ->pluck('quantity','product_id')->map(fn($qty)=>(int)$qty)->sortKeys()->all();
+        return $required === $reserved ? $reserved : [];
+    }
+
     /** Batch read path: compare database timestamps in the same session zone. */
     public function recentCommitMap(array $inventoryIds): array
     {
