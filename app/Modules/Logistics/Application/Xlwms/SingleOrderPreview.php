@@ -135,7 +135,10 @@ final class SingleOrderPreview
             $identity = $this->identities->resolve($sku);
             $mapped = $this->finalSkus->mapped((int) $item->product_id, (int) $shipment?->warehouse_id);
             $verifiedByMapping = $mapped !== null && strcasecmp($mapped, $sku) === 0;
-            if (! $verifiedByMapping && (($identity['status'] ?? null) !== 'resolved'
+            if ($verifiedByMapping && ($identity['status'] ?? null) === 'resolved' && (int)($identity['product_id'] ?? 0) !== (int)$item->product_id) {
+                // A verified warehouse alias must never silently identify a different canonical product.
+                $blocking[] = 'OMS_PRODUCT_IDENTITY_CONFLICT';
+            } elseif (! $verifiedByMapping && (($identity['status'] ?? null) !== 'resolved'
                 || (int) ($identity['product_id'] ?? 0) !== (int) $item->product_id)) {
                 $blocking[] = (string) ($identity['code'] ?? 'OMS_PRODUCT_IDENTITY_NOT_VERIFIED');
             }

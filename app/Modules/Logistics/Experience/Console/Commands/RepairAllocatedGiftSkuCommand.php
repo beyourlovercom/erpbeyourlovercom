@@ -164,7 +164,7 @@ final class RepairAllocatedGiftSkuCommand extends Command
             throw new RuntimeException('GIFT_SOURCE_LINE_CHANGED');
         }
         $resolution = $gifts->resolve($item, (string) $shipment->warehouse->code,
-            (int) ($line['gift_mapping_id'] ?? 0));
+            (int) ($line['gift_mapping_id'] ?? 0), \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns($shipment->warehouse->code));
         if (strcasecmp((string) ($line['resolved_fulfillment_sku'] ?? ''), $resolution['resolved_fulfillment_sku']) !== 0
             || (int) ($line['resolved_product_id'] ?? 0) !== $resolution['resolved_product_id']) {
             throw new RuntimeException('SELECTED_GIFT_MAPPING_CHANGED');

@@ -337,7 +337,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         self::assertSame(1, $progress->domesticReady(Order::query())->whereKey($order->id)->count());
     }
 
-    public function test_ca_manual_allocation_reserves_verified_stock_across_mysql_session_zones(): void
+    public function test_ca_manual_allocation_preserves_provider_stock_across_mysql_session_zones(): void
     {
         config()->set('wlwy.ca_inventory_apply_enabled', true);
         [$user, $order] = $this->scenario(1);
@@ -367,7 +367,7 @@ final class FulfillmentAllocationV1Test extends TestCase
             $this->assertSame(0, $stock->fresh()->quantity_reserved);
             $this->assertSame(25, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
             if ($mysql) {
-                $this->assertSame('-08:00', \DB::scalar('SELECT @@session.time_zone'));
+                $this->assertSame('+00:00', \DB::scalar('SELECT @@session.time_zone'));
             }
         } finally {
             if ($mysql) {

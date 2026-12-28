@@ -81,18 +81,18 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
             ->whereIn('warehouse_id', $warehouses->pluck('id')->all())
             ->get()
             ->keyBy(fn (WarehouseInventory $row): string => $row->product_id.':'.$row->warehouse_id);
-        $usSm = $warehouses->firstWhere('code', 'US-SM');
-        $providerAvailable = $usSm !== null
-            ? app(XlwmsInventoryCoverage::class)->providerAvailableByProductId((int) $usSm['id']) : null;
-        $de = $warehouses->firstWhere('code', 'DE');
-        $deProviderAvailable = $de !== null && config('xlwms.de_authoritative_auto_apply_enabled', false)
-            ? (app(XlwmsInventoryCoverage::class)->providerAvailableByProductId((int) $de['id']) ?? [])
-            : null;
+        $coverageByWarehouse = [];
+        $coverageFreshByWarehouse = [];
+        foreach ($warehouses as $warehouse) {
+            if (!ExternalWarehouseInventoryPolicy::owns($warehouse['code'])) continue;
+            $coverageByWarehouse[$warehouse['id']] = ExternalWarehouseInventoryPolicy::coverage((int)$warehouse['id'], $warehouse['code']);
+            $coverageFreshByWarehouse[$warehouse['id']] = ExternalWarehouseInventoryPolicy::coverageFresh((int)$warehouse['id'], $coverageByWarehouse[$warehouse['id']]);
+        }
         $ownWarehouse = (int) ($ownReservation['warehouse_id'] ?? 0);
         $ownItems = collect($ownReservation['items'] ?? [])->pluck('quantity', 'product_id');
         $result = [];
         foreach ($ids as $productId) {
-            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $usSm, $providerAvailable, $de, $deProviderAvailable, $ownWarehouse, $ownItems): array {
+            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $coverageByWarehouse, $coverageFreshByWarehouse, $ownWarehouse, $ownItems): array {
                 /** @var WarehouseInventory|null $row */
                 $row = $rows->get($productId.':'.$warehouse['id']);
                 $state = (string) $warehouse['inventory_state'];
@@ -109,13 +109,11 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                 $stockGateReason = null;
                 if (ExternalWarehouseInventoryPolicy::owns((string)$warehouse['code'])) {
                     $reserved = 0;
-                    $available = $row?->provider_available_quantity !== null
-                        ? max(0,(int)$row->provider_available_quantity) : null;
-                    // Older signed XLWMS provider snapshots can supply raw availability.
-                    if ($available === null && $usSm !== null && (int)$warehouse['id'] === (int)$usSm['id'] && $providerAvailable !== null) $available = $providerAvailable[(int)$productId] ?? null;
-                    if ($available === null && $deProviderAvailable !== null && (int)$warehouse['id'] === (int)$de['id']) $available = $deProviderAvailable[(int)$productId] ?? null;
+                    $available = ExternalWarehouseInventoryPolicy::observed($row, (string)$warehouse['code'], (int)$productId,
+                        $coverageByWarehouse[$warehouse['id']] ?? null, $coverageFreshByWarehouse[$warehouse['id']] ?? false);
                     $erpAvailable = $available;
-                    $stockGateReason = !UsNyStockClock::fresh($row,(string)$warehouse['code']) ? 'provider_stock_unknown' : null;
+                    $stockGateReason = $available === null ? 'provider_stock_unknown' : null;
+
                 }
                 if (strtoupper((string)$warehouse['code']) === 'FACTORY' && $row?->factory_native_status === 'held') {
                     $available=0;

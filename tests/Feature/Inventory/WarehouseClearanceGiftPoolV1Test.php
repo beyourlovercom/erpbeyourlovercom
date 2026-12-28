@@ -182,7 +182,7 @@ final class WarehouseClearanceGiftPoolV1Test extends TestCase
         self::assertSame('provider_stock_unknown', $blockedOption['stock_gate_reason']);
 
         $clearance = app(WarehouseClearanceService::class)->listForWarehouse($warehouse);
-        self::assertSame(0, $clearance[0]['quantity_available']);
+        self::assertNull($clearance[0]['quantity_available']);
         self::assertNull($clearance[0]['gift_quantity_available']);
         self::assertFalse($clearance[0]['gift_stock_mismatch']);
         self::assertSame('provider_stock_unknown', $clearance[0]['gift_stock_gate_reason']);
