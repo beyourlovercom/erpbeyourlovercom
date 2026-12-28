@@ -18,7 +18,7 @@ final class InventoryProviderReservationConcurrencyTest extends TestCase
     public function test_concurrent_reserves_cannot_sell_one_provider_unit_twice(): void
     {
         if (DB::connection()->getDriverName() !== 'mysql') self::markTestSkipped('Actual row-lock concurrency requires MySQL.');
-        $w=Warehouse::where('code','US-LA')->firstOrFail();
+        $w=Warehouse::firstOrCreate(['code'=>'US-LA'],['slug'=>'us-la-race','name'=>'Synthetic US-LA','country_code'=>'US','type'=>'overseas','is_domestic'=>false,'is_active'=>true,'priority'=>1]);
         $p=Product::create(['sku'=>'V3-RACE','name'=>'Test']);
         $stock=UsNyStockClock::utc(fn()=>WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>1,'quantity_reserved'=>0,'provider_available_quantity'=>1,'provider_stock_synced_at'=>now()]));
         $ids=[];

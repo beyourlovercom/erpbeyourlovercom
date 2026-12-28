@@ -278,7 +278,7 @@ final class MorePlusInventorySyncTest extends TestCase
         $result = app(MorePlusInventorySyncService::class)->syncProvider($this->warehouse, null);
         self::assertSame(1, $result['updated']);
         self::assertSame(5, WarehouseInventory::query()->where('product_id', $p->id)->value('quantity_on_hand'));
-        self::assertSame(3, WarehouseInventoryLot::query()->where('product_id', $p->id)->sum('quantity'));
+        self::assertSame(3, (int) WarehouseInventoryLot::query()->where('product_id', $p->id)->sum('quantity'));
     }
 
     public function test_erp_skus_not_in_complete_signed_provider_stock_are_zeroed_without_touching_lots(): void
@@ -317,7 +317,7 @@ final class MorePlusInventorySyncTest extends TestCase
         self::assertSame(0, $row->quantity_on_hand);
         self::assertSame(0, $row->provider_available_quantity);
         self::assertSame(2, $row->quantity_reserved);
-        self::assertSame(153, WarehouseInventoryLot::query()->where('product_id', $old->id)->sum('quantity'));
+        self::assertSame(153, (int) WarehouseInventoryLot::query()->where('product_id', $old->id)->sum('quantity'));
     }
 
     public function test_unverified_provider_identity_prevents_absent_erp_zero(): void
@@ -359,7 +359,7 @@ final class MorePlusInventorySyncTest extends TestCase
         $local = WarehouseInventory::query()->where('product_id', $p->id)->firstOrFail();
         self::assertSame(7, $local->quantity_on_hand);
         self::assertSame(6, $local->quantity_available);
-        self::assertSame(100, WarehouseInventoryLot::query()->where('product_id', $p->id)->sum('quantity'));
+        self::assertSame(100, (int) WarehouseInventoryLot::query()->where('product_id', $p->id)->sum('quantity'));
         Http::assertSentCount(3);
         Http::assertSent(fn ($request) => $request->method() === 'GET');
     }
@@ -765,7 +765,7 @@ final class MorePlusInventorySyncTest extends TestCase
         self::assertSame('2026-01-06', $preview['rows'][0]['lot_changes'][0]['date']);
         self::assertSame(3, $preview['rows'][0]['lot_changes'][0]['after']);
         self::assertSame(10, WarehouseInventory::query()->where('product_id', $p->id)->value('quantity_on_hand'));
-        self::assertSame(10, WarehouseInventoryLot::query()->where('product_id', $p->id)->sum('quantity'));
+        self::assertSame(10, (int) WarehouseInventoryLot::query()->where('product_id', $p->id)->sum('quantity'));
     }
 
     public function test_fifo_reconciliation_requires_a_second_separate_apply_switch(): void
@@ -861,7 +861,7 @@ final class MorePlusInventorySyncTest extends TestCase
             self::assertSame('MOREPLUS_FIFO_ACCOUNTING_ONLY', $error->getMessage());
         }
         self::assertSame(10, WarehouseInventory::query()->where('product_id', $p->id)->value('quantity_on_hand'));
-        self::assertSame(10, WarehouseInventoryLot::query()->where('product_id', $p->id)->sum('quantity'));
+        self::assertSame(10, (int) WarehouseInventoryLot::query()->where('product_id', $p->id)->sum('quantity'));
     }
 
     public function test_authorized_warehouse_preview_includes_fifo_plan_without_extra_provider_calls(): void
@@ -955,7 +955,7 @@ final class MorePlusInventorySyncTest extends TestCase
         }
         foreach ([$a, $b] as $product) {
             self::assertSame(10, WarehouseInventory::query()->where('product_id', $product->id)->value('quantity_on_hand'));
-            self::assertSame(10, WarehouseInventoryLot::query()->where('product_id', $product->id)->sum('quantity'));
+            self::assertSame(10, (int) WarehouseInventoryLot::query()->where('product_id', $product->id)->sum('quantity'));
         }
     }
 
