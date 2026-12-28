@@ -3,6 +3,7 @@
 namespace App\Modules\Search\Infrastructure;
 
 use App\Modules\Inventory\Application\WarehouseMasterRegistry;
+use App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Search\Application\Contracts\SearchProvider;
 
@@ -36,7 +37,7 @@ final class InventorySearchProvider implements SearchProvider
                 })->orWhereHas('warehouse', fn ($warehouse) => $warehouse->where('code', 'like', $like)->orWhere('name', 'like', $like));
             })
             ->limit(40)
-            ->get(['id', 'warehouse_id', 'product_id', 'quantity_on_hand', 'quantity_reserved', 'location'])
+            ->get(['id', 'warehouse_id', 'product_id', 'quantity_on_hand', 'quantity_reserved', 'provider_available_quantity', 'provider_stock_synced_at', 'location'])
             ->sortBy(fn (WarehouseInventory $row): array => [$this->rank($row, $needle), strtoupper((string) $row->product?->sku), (int) $row->id])
             ->take($limit)
             ->values();
@@ -44,13 +45,17 @@ final class InventorySearchProvider implements SearchProvider
         return $rows->map(function (WarehouseInventory $row): array {
             $sku = (string) ($row->product?->sku ?: '无 SKU');
             $warehouseName = (string) ($row->warehouse?->name ?: $row->warehouse?->code ?: '仓库');
+            $providerManaged = ExternalWarehouseInventoryPolicy::owns($row->warehouse?->code);
             $available = max((int) $row->quantity_on_hand - (int) $row->quantity_reserved, 0);
+            $subtitle = $providerManaged
+                ? '供应商可用 '.($row->provider_available_quantity === null ? '未核实' : (string) $row->provider_available_quantity).' · ERP 不预留'
+                : '可用 '.$available.' · 当前 '.(int) $row->quantity_on_hand.' · 预留 '.(int) $row->quantity_reserved;
             $slug = $this->warehouses->publicSlugForCode((string) $row->warehouse?->code, (string) $row->warehouse?->slug);
 
             return [
                 'id' => 'inventory:'.$row->id,
                 'label' => $sku.' · '.$warehouseName,
-                'subtitle' => '可用 '.$available.' · 当前 '.(int) $row->quantity_on_hand.' · 预留 '.(int) $row->quantity_reserved,
+                'subtitle' => $subtitle,
                 'href' => '/inventory/products?search='.rawurlencode($sku).'&warehouse='.rawurlencode($slug),
                 'meta' => [
                     'inventory_id' => (int) $row->id,

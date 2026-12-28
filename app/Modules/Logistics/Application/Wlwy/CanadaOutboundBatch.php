@@ -6,7 +6,6 @@ use App\Models\User;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
-use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\FulfillmentPaymentGate;
 use App\Modules\Logistics\Application\FulfillmentOriginalIdentity;
@@ -53,8 +52,7 @@ final class CanadaOutboundBatch
 
     public function __construct(private readonly CanadaReadGateway $gateway,
         private readonly WarehouseOrderReference $refs, private readonly WarehouseFinalSkuResolver $skus,
-        private readonly UsNyAllocationReservation $stock, private readonly FulfillmentPaymentGate $payment,
-        private readonly InventoryReservationRepository $reservations) {}
+        private readonly UsNyAllocationReservation $stock, private readonly FulfillmentPaymentGate $payment) {}
 
     public static function liveAllowed(int $orderId): bool
     {

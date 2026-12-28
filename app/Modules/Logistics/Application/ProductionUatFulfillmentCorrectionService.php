@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Application;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy;
 use App\Modules\Inventory\Infrastructure\Models\InventoryAdjustment;
 use App\Modules\Inventory\Infrastructure\Models\InventoryReservation;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
@@ -76,9 +77,9 @@ final class ProductionUatFulfillmentCorrectionService
         }
 
         $reservation = $reservations->first();
-        if (strtoupper((string) \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()
-            ->whereKey($reservation->warehouse_id)->value('code')) === 'US-LA') {
-            return $this->blocked($erpOrderId, 'moreplus_provider_authoritative_inventory', $order);
+        $warehouseCode = (string) \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()->whereKey($reservation->warehouse_id)->value('code');
+        if (ExternalWarehouseInventoryPolicy::owns($warehouseCode)) {
+            return $this->blocked($erpOrderId, strtoupper($warehouseCode) === 'US-LA' ? 'moreplus_provider_authoritative_inventory' : 'provider_authoritative_inventory', $order);
         }
         if ($reservation->items->isEmpty()) {
             return $this->blocked($erpOrderId, 'reservation_items_missing', $order);

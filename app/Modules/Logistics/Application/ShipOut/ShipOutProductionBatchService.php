@@ -199,7 +199,7 @@ final class ShipOutProductionBatchService
                 'order_id'=>(int)$order->id,'order_no'=>(string)$order->erp_order_id,'ready'=>true,'blockers'=>[],
                 'stock_details'=>\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::advisory($order,'US-LA'),
             ])->all();
-        $stockouts = count(array_filter($items,fn($row)=>$row['stock_details']!==[]));
+        $advisories = count(array_filter($items,fn($row)=>$row['stock_details']!==[]));
         return [
             'ids' => $ids,
             'revisions' => $revisions,
@@ -207,6 +207,7 @@ final class ShipOutProductionBatchService
                 'scope' => $selectedOrderIds === null ? 'all' : 'selected',
                 'scan_count' => $scanned,
                 'stockout_count' => $stockouts,
+                'advisory_count' => $advisories,
                 'items' => $items,
                 'excluded_count' => max(0, $scanned - count($ids)),
                 'count' => count($ids),
