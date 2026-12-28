@@ -64,7 +64,8 @@ final class InventoryController
             return redirect()->route('inventory.products', $query);
         }
 
-        $available = $this->availability->forRows($page->getCollection());
+        $observed = $this->availability->forRowsDetailed($page->getCollection());
+        $available = array_map(fn($qty):int => (int)($qty ?? 0), $observed);
         $morePlus = $page->getCollection()->first(fn ($i) => strtoupper((string) $i->warehouse->code) === 'US-LA')?->warehouse;
         $references = $morePlus ? $this->lastReadStock->forWarehouse($morePlus) : [];
         return Inertia::render('Inventory/Products', [
@@ -72,10 +73,10 @@ final class InventoryController
                 'id' => $i->id, 'warehouse' => ['slug' => $i->warehouse->slug, 'public_slug' => $this->inventory->warehousePublicSlug($i->warehouse), 'name' => $i->warehouse->name],
                 'product' => ['id' => $i->product->id, 'sku' => $i->product->sku, 'name' => $i->product->name, 'material_full_name' => $i->product->material_full_name],
                 'inbound_at' => $i->inbound_at?->format('Y-m-d'), 'stay_days' => $i->stay_days, 'location' => $i->location,
-                'quantity_on_hand' => $i->quantity_on_hand, 'quantity_reserved' => $i->quantity_reserved, 'quantity_available' => $available[$i->id], 'provider_stock_synced_at' => $i->provider_stock_synced_at?->toIso8601String(),
+                'quantity_on_hand' => $i->quantity_on_hand, 'quantity_reserved' => \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns((string)$i->warehouse->code) ? 0 : $i->quantity_reserved, 'quantity_available' => $available[$i->id], 'provider_managed'=>\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns((string)$i->warehouse->code),'provider_raw_available'=>$i->provider_available_quantity, 'provider_current_known'=>($observed[$i->id] ?? null) !== null, 'provider_stock_synced_at' => $i->provider_stock_synced_at?->toIso8601String(),
                 'provider_sync_status' => strtoupper((string) $i->warehouse->code) === 'US-LA'
                     ? ($references[$i->product_id]->last_read_stock_status ?? 'not_read') : null,
-                'stock_status' => InventoryStockStatus::classify($available[$i->id]), 'stock_status_label' => InventoryStockStatus::label(InventoryStockStatus::classify($available[$i->id])),
+                'stock_status' => InventoryStockStatus::classify($available[$i->id]), 'stock_status_label' => \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::owns($i->warehouse->code) && ($observed[$i->id] ?? null) === null ? '供应商库存未核实' : InventoryStockStatus::label(InventoryStockStatus::classify($available[$i->id])),
                 'standard_qoh' => $i->standard_qoh, 'expected_restock_qty' => $i->expected_restock_qty,
                 'replenishment' => $this->inventory->replenishmentMetrics($i, $available[$i->id]),
             ])->toArray(),

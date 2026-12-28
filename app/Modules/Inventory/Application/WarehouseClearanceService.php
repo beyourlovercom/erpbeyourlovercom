@@ -47,7 +47,7 @@ final class WarehouseClearanceService
             $availablePhysical = $stock?->quantity_available;
             $mismatch = $availablePhysical !== null && $availablePhysical > 0
                 && ($giftAvailable === null || $giftAvailable < $availablePhysical);
-            $available = $stock?->quantity_available;
+            $available = ExternalWarehouseInventoryPolicy::owns($warehouse->code) ? $giftAvailable : $stock?->quantity_available;
             return [
                 'id' => (int) $row->id,
                 'product' => [
@@ -57,7 +57,7 @@ final class WarehouseClearanceService
                 ],
                 'priority' => (int) $row->priority,
                 'quantity_on_hand' => $stock ? (int) $stock->quantity_on_hand : null,
-                'quantity_reserved' => $stock ? (int) $stock->quantity_reserved : null,
+                'quantity_reserved' => ExternalWarehouseInventoryPolicy::owns($warehouse->code) ? 0 : ($stock ? (int) $stock->quantity_reserved : null),
                 'quantity_available' => $available === null ? null : (int) $available,
                 'gift_quantity_available' => $giftAvailable === null ? null : (int) $giftAvailable,
                 'gift_stock_gate_reason' => $gate,

@@ -337,7 +337,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         self::assertSame(1, $progress->domesticReady(Order::query())->whereKey($order->id)->count());
     }
 
-    public function test_ca_manual_allocation_reserves_verified_stock_across_mysql_session_zones(): void
+    public function test_ca_manual_allocation_preserves_provider_stock_across_mysql_session_zones(): void
     {
         config()->set('wlwy.ca_inventory_apply_enabled', true);
         [$user, $order] = $this->scenario(1);
@@ -364,8 +364,8 @@ final class FulfillmentAllocationV1Test extends TestCase
             ])->assertSuccessful();
             $this->assertSame('pending_review', $order->fresh()->workflow_status);
             $this->assertSame('CA-ACTUAL', $item->fresh()->final_sku);
-            $this->assertSame(1, $stock->fresh()->quantity_reserved);
-            $this->assertSame(24, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
+            $this->assertSame(0, $stock->fresh()->quantity_reserved);
+            $this->assertSame(25, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
             if ($mysql) {
                 $this->assertSame('+00:00', \DB::scalar('SELECT @@session.time_zone'));
             }
@@ -396,10 +396,10 @@ final class FulfillmentAllocationV1Test extends TestCase
             ->first(fn ($child) => $child->shipment->warehouse->code === 'US-NY');
         self::assertNotNull($nyChild);
         self::assertSame('NY-ACTUAL', $nyChild->items->first()->final_sku);
-        self::assertSame(1, $stock->fresh()->quantity_reserved);
-        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $nyChild->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
+        self::assertSame(0, $stock->fresh()->quantity_reserved);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $nyChild->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
         $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $order->id]);
-        self::assertSame(9, app(InventoryAvailabilityProjection::class)->forRows(collect([$stock->fresh()]))[$stock->id]);
+        self::assertSame(10, app(InventoryAvailabilityProjection::class)->forRows(collect([$stock->fresh()]))[$stock->id]);
     }
 
     public function test_overseas_allocation_waits_for_dede_review_before_sending(): void
@@ -1488,13 +1488,13 @@ final class FulfillmentAllocationV1Test extends TestCase
         app(FxReferenceSettingsService::class)->save(['USD'=>7],['USD'=>false],null);
         $this->actingAs($admin)->patchJson('/logistics/allocation-cost-review/settings',['enabled'=>true,'threshold_usd'=>20,'expected_revision'=>0])->assertOk();
         $warehouse=Warehouse::where('code','US-SM')->firstOrFail();
-        $stock=WarehouseInventory::query()->create(['warehouse_id'=>$warehouse->id,'product_id'=>$order->items[0]->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0]);
+        $stock=WarehouseInventory::query()->create(['warehouse_id'=>$warehouse->id,'product_id'=>$order->items[0]->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0,'provider_available_quantity'=>10,'provider_stock_synced_at'=>now()]);
         $this->actingAs($operator)->postJson('/logistics/orders/'.$order->id.'/fulfillment-allocation/manual',[
             'assignments'=>[['order_item_id'=>$order->items[0]->id,'source_code'=>'US-SM']],
         ])->assertOk()->assertJsonPath('status','cost_review_pending');
         $fingerprint=$order->fresh()->fulfillmentAllocation->plan_snapshot['cost_review']['fingerprint'];
         $url='/logistics/allocation-cost-review/'.$order->id.'/decide';
-        $stock->update(['quantity_on_hand'=>0]);
+        $stock->update(['quantity_on_hand'=>0,'provider_available_quantity'=>0]);
         $this->actingAs($admin)->postJson($url,['decision'=>'approve','fingerprint'=>$fingerprint])->assertConflict();
         $evidence=$this->postJson($url,['decision'=>'revalidate','fingerprint'=>$fingerprint])->assertOk()->assertJsonPath('stock_changed',true)->assertJsonPath('stock_warnings.0.available_quantity',0)->json();
         $this->postJson($url,['decision'=>'approve','fingerprint'=>$fingerprint,'refresh_token'=>$evidence['confirmation_token']])->assertOk();

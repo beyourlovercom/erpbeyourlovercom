@@ -33,6 +33,7 @@ final class UsNyOutboundBatchPreview
             $blockers = [];
             $hash = null;
             $recovery = null;
+            $stockDetails = [];
             if (! $order || $order->shipment?->warehouse?->code !== 'US-NY'
                 || $order->routing_warehouse_code !== 'US-NY') {
                 $blockers[] = 'US_NY_ORDER_WRONG_WAREHOUSE';
@@ -51,9 +52,10 @@ final class UsNyOutboundBatchPreview
                 $check = $this->preview->forOrder($order, true, false, 'US-NY');
                 $blockers = array_values(array_unique([...$blockers, ...$check['blockers']]));
                 $hash = $check['payload_hash'];
+                $stockDetails = $check['stock_details'] ?? [];
             }
             $rows[] = ['order_id' => $id, 'order_no' => (string) ($order?->erp_order_id ?: $id),
-                'ready' => $blockers === [], 'blockers' => $blockers, 'payload_hash' => $hash,
+                'ready' => $blockers === [], 'blockers' => $blockers, 'payload_hash' => $hash, 'stock_details' => $stockDetails,
                 'allocation_revision' => $order ? \App\Modules\Logistics\Application\AllocationDispatchFence::revision($order) : null,
                 ...($recovery !== null ? ['recovery_attempt_id' => $recovery] : [])];
         }

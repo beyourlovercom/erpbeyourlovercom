@@ -6,7 +6,6 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Identity\Infrastructure\Models\User;
-use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection;
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsDispatchAttempt;
@@ -72,67 +71,10 @@ final class UsNyCanaryDispatch
         if ($p['blockers'] !== [] || ! hash_equals($hash, $p['payload_hash'])) {
             throw new RuntimeException('US_NY_PREFLIGHT_BLOCKED_OR_STALE');
         }
-        $required = [];
-        foreach ($order->items as $item) {
-            $id = (int) $item->product_id;
-            $required[$id] = ($required[$id] ?? 0) + (int) $item->quantity;
-        }
-        foreach ($required as $id => $qty) {
-            $inventory = WarehouseInventory::query()
-                ->where('warehouse_id', $order->shipment->warehouse_id)->where('product_id', $id)->first();
-            if ($id < 1 || $qty < 1 || ! $inventory || (int) $inventory->quantity_available < $qty) {
-                throw new RuntimeException('US_NY_LOCAL_STOCK_INSUFFICIENT');
-            }
-        }
         $connection = WarehouseOpenApiConnection::query()->where('warehouse_id', $order->shipment->warehouse_id)
             ->where('provider', 'xlwms')->where('oms_warehouse_code', 'US01')->firstOrFail();
 
         return [$order, $connection, $p['payload']];
-    }
-
-    private function checkStock(WarehouseOpenApiConnection $connection, array $items): void
-    {
-        $need = [];
-        foreach ($items as $i) {
-            $need[$i['sku']] = ($need[$i['sku']] ?? 0) + $i['quantity'];
-        }
-        $seen = [];
-        $total = null;
-        $count = 0;
-        for ($page = 1; $page <= 1000; $page++) {
-            $p = $this->parser->inventoryPage($this->stock->integratedInventoryPage($connection,
-                ['page' => $page, 'pageSize' => 10, 'whCodeList' => 'US01', 'stockType' => 0]), 'US01', $page, 10);
-            $total ??= $p['total'];
-            if ($p['total'] !== $total || count($p['rows']) !== min(10, max(0, $total - ($page - 1) * 10))) {
-                throw new RuntimeException('US_NY_STOCK_INCOMPLETE');
-            }
-            foreach ($p['rows'] as $r) {
-                $sku = trim((string) ($r['sku'] ?? ''));
-                if ($sku === '' || isset($seen[$sku]) || (int) ($r['stockType'] ?? -1) !== 0) {
-                    throw new RuntimeException('US_NY_STOCK_INVALID');
-                }
-                $d = $r['productStockDtl'] ?? [];
-                $q = $this->parser->nonNegativeInt($r['productTotalAmount'] ?? null, 'TOTAL');
-                $a = $this->parser->nonNegativeInt($d['availableAmount'] ?? null, 'AVAILABLE');
-                $l = $this->parser->nonNegativeInt($d['lockAmount'] ?? null, 'LOCKED');
-                if ($q !== $a + $l) {
-                    throw new RuntimeException('US_NY_STOCK_INVALID');
-                }
-                $seen[$sku] = $a;
-                $count++;
-            }
-            if ($page >= max(1, $p['pages'])) {
-                break;
-            }
-        }
-        if ($count !== $total) {
-            throw new RuntimeException('US_NY_STOCK_INCOMPLETE');
-        }
-        foreach ($need as $sku => $qty) {
-            if (($seen[$sku] ?? -1) < $qty) {
-                throw new RuntimeException('US_NY_STOCK_INSUFFICIENT');
-            }
-        }
     }
 
     public function create(int $id, ?int $actorId, string $hash, ?int $recoveryId = null): array
@@ -196,7 +138,7 @@ final class UsNyCanaryDispatch
                 throw new RuntimeException('OMS_DUPLICATE_ORDER');
             }
             $this->oms->assertCatalogReady($connection, 'US01', 'USPS-NJ', array_column($payload['productList'], 'sku'));
-            $this->checkStock($connection, $payload['productList']);
+            // Operator confirmed provider stock advisory; actual OMS create decides shortage.
             [, $connection, $payload] = $this->ready($id, $hash);
             app(\App\Modules\Logistics\Application\FulfillmentPaymentGate::class)->assertDispatchAllowed($order);
             $attempt->forceFill(['state' => 'request_in_flight', 'last_checked_at' => now()])->save();

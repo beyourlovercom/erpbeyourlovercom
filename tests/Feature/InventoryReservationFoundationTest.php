@@ -201,9 +201,10 @@ final class InventoryReservationFoundationTest extends TestCase
         ]);
         $service = app(InventoryReservationService::class);
         $reservation = $service->reserve($order->id, $warehouse->id, 'res-moreplus-ledger', null, $user);
-        $this->assertSame(2, $row->fresh()->quantity_reserved);
+        $this->assertSame('provider_managed',$reservation['status']);
+        $this->assertNull($reservation['id']);
+        $this->assertSame(0, $row->fresh()->quantity_reserved);
         $this->assertSame(6, $row->fresh()->quantity_available);
-        $service->commit($reservation['id'], $user);
         $this->assertSame(7, $row->fresh()->quantity_on_hand);
         $this->assertSame(6, $row->fresh()->quantity_available);
         $this->assertSame(0, $row->fresh()->quantity_reserved);
@@ -220,9 +221,10 @@ final class InventoryReservationFoundationTest extends TestCase
             'warehouse_id' => $warehouse->id, 'product_id' => $product->id,
             'quantity_on_hand' => 70, 'quantity_reserved' => 0,
         ]);
-        $this->expectException(DomainException::class);
-        $this->expectExceptionMessage('authoritative provider inventory sync');
-        app(InventoryReservationService::class)->reserve($order->id, $warehouse->id, 'res-mp-denied', null, $user);
+        $r=app(InventoryReservationService::class)->reserve($order->id, $warehouse->id, 'res-mp-noop', null, $user);
+        $this->assertSame('provider_managed',$r['status']);
+        $this->assertNull($r['id']);
+        $this->assertDatabaseCount('inventory_reservations',0);
     }
 
     public function test_sku_isolation_allows_single_manual_sku_reservation_without_full_warehouse_import(): void
@@ -280,19 +282,11 @@ final class InventoryReservationFoundationTest extends TestCase
         ]);
         $service=app(InventoryReservationService::class);
         $reserved=$service->reserve($order->id,$warehouse->id,'res-sku-isolated-sm',null,$user);
-        self::assertSame('reserved',$reserved['status']);
-        self::assertSame(2,(int)$inventory->fresh()->quantity_reserved);
-        self::assertSame(9, (int) DB::table('xlwms_inventory_unverified_ages')
-            ->where('product_id', $good->id)->value('unknown_age_quantity'));
-        $service->commit($reserved['id'],$user);
-        self::assertSame(9,(int)$inventory->fresh()->quantity_on_hand);
+        self::assertSame('provider_managed',$reserved['status']);
         self::assertSame(0,(int)$inventory->fresh()->quantity_reserved);
-        try {
-            $service->reserve($badOrder->id,$warehouse->id,'res-sku-unknown-sm',null,$user);
-            self::fail('Unverified OMS SKU must not reserve any inventory.');
-        } catch (DomainException $e) {
-            self::assertStringContainsString('OMS inventory SKU not confirmed',$e->getMessage());
-        }
+        self::assertSame(9,(int)DB::table('xlwms_inventory_unverified_ages')->where('product_id',$good->id)->value('unknown_age_quantity'));
+        self::assertSame(9,(int)$inventory->fresh()->quantity_on_hand);
+        self::assertSame('provider_managed',$service->reserve($badOrder->id,$warehouse->id,'res-sku-unknown-sm',null,$user)['status']);
         self::assertSame(30,(int)WarehouseInventory::where('product_id',$unknown->id)->value('quantity_on_hand'));
     }
 
@@ -325,18 +319,11 @@ final class InventoryReservationFoundationTest extends TestCase
         $service = app(InventoryReservationService::class);
         $order = $this->order([[$product, 2]]);
         $reserved = $service->reserve($order->id, $warehouse->id, 'sm-physical-good', null, $user);
-        self::assertSame('reserved', $reserved['status']);
+        self::assertSame('provider_managed', $reserved['status']);
         $tooMany = $this->order([[$product, 2]]);
-        try {
-            $service->reserve($tooMany->id, $warehouse->id, 'sm-physical-insufficient', null, $user);
-            self::fail('OMS-locked and ERP-reserved quantities must not be reoffered');
-        } catch (DomainException $e) {
-            self::assertStringContainsString('Insufficient available inventory', $e->getMessage());
-        }
-        $stock = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
-            ->where('product_id', $product->id)->firstOrFail();
-        self::assertSame(2, $stock->quantity_reserved);
-        $service->commit($reserved['id'], $user);
+        self::assertSame('provider_managed',$service->reserve($tooMany->id,$warehouse->id,'sm-physical-insufficient',null,$user)['status']);
+        $stock = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
+        self::assertSame(0, $stock->quantity_reserved);
         self::assertSame(4, $stock->fresh()->quantity_on_hand);
         self::assertSame(4, (int) DB::table('xlwms_inventory_unverified_ages')
             ->where('product_id', $product->id)->value('unknown_age_quantity'));
@@ -370,32 +357,25 @@ final class InventoryReservationFoundationTest extends TestCase
         $reader = app(\App\Modules\Inventory\Infrastructure\EloquentInventoryAvailabilityReader::class);
         $rows = $reader->forProductIds([$good->id, $bad->id]);
         self::assertSame(8, collect($rows[$good->id])->firstWhere('warehouse_id', $de->id)['quantity_available']);
-        self::assertSame(0, collect($rows[$bad->id])->firstWhere('warehouse_id', $de->id)['quantity_available']);
-        self::assertSame(6, collect($rows[$bad->id])->firstWhere('warehouse_id', $ny->id)['quantity_available']);
+        self::assertNull(collect($rows[$bad->id])->firstWhere('warehouse_id', $de->id)['quantity_available']);
+        self::assertNull(collect($rows[$bad->id])->firstWhere('warehouse_id', $ny->id)['quantity_available']);
         $service = app(InventoryReservationService::class);
         $goodOrder = $this->order([[$good, 2]]);
         $reserved = $service->reserve($goodOrder->id, $de->id, 'res-de-good', null, $user);
-        self::assertSame('reserved', $reserved['status']);
+        self::assertSame('provider_managed', $reserved['status']);
         $mixed = $this->order([[$good, 1], [$bad, 1]]);
-        try {
-            $service->reserve($mixed->id, $de->id, 'res-de-mixed', null, $user);
-            self::fail('Unconfirmed DE SKU must block the entire affected order');
-        } catch (DomainException $e) {
-            self::assertStringContainsString('OMS inventory SKU not confirmed', $e->getMessage());
-        }
+        self::assertSame('provider_managed',$service->reserve($mixed->id,$de->id,'res-de-mixed',null,$user)['status']);
         $stock = WarehouseInventory::query()->where('warehouse_id', $de->id)->where('product_id', $good->id)->firstOrFail();
-        self::assertSame(2, $stock->quantity_reserved);
-        $service->commit($reserved['id'], $user);
-        self::assertSame(8, $stock->fresh()->quantity_on_hand);
-        self::assertSame(0, $stock->fresh()->quantity_reserved);
-        $nyOrder = $this->order([[$bad, 1]]);
-        self::assertSame('reserved', $service->reserve($nyOrder->id, $ny->id, 'res-ny-independent', null, $user)['status']);
+        self::assertSame(8,$stock->fresh()->quantity_on_hand);
+        self::assertSame(0,$stock->fresh()->quantity_reserved);
+        $nyOrder=$this->order([[$bad,1]]);
+        self::assertSame('provider_managed',$service->reserve($nyOrder->id,$ny->id,'res-ny-independent',null,$user)['status']);
     }
 
     /** @return array{0:Order,1:Warehouse,2:Product} */
     private function scenario(int $qoh, array $lineQuantities, bool $authoritative = true): array
     {
-        $warehouse = Warehouse::query()->where('slug', 'us-ny')->firstOrFail();
+        $warehouse = Warehouse::query()->where('code', 'FACTORY')->firstOrFail();
         if ($authoritative) {
             $this->confirmFull($warehouse);
         }
@@ -408,7 +388,7 @@ final class InventoryReservationFoundationTest extends TestCase
 
     private function authoritativeWarehouse(): Warehouse
     {
-        $warehouse = Warehouse::query()->where('slug', 'us-ny')->firstOrFail();
+        $warehouse = Warehouse::query()->where('code', 'FACTORY')->firstOrFail();
         $this->confirmFull($warehouse);
 
         return $warehouse;

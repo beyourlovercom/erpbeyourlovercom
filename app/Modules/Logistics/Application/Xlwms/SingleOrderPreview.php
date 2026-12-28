@@ -3,12 +3,9 @@
 namespace App\Modules\Logistics\Application\Xlwms;
 
 use App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection;
-use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsInventorySnapshot;
-use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Products\Application\VerifiedOmsProductIdentityResolver;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Orders\Infrastructure\Models\Order;
-use Illuminate\Support\Facades\Schema;
 
 final class SingleOrderPreview
 {
@@ -120,17 +117,8 @@ final class SingleOrderPreview
                 $blocking[] = 'invalid_item';
                 continue;
             }
-            // Local ERP inventory preflight only. OMS physical-stock
-            // availability must still be confirmed before real dispatch.
-            $inventory = $shipment?->warehouse_id && $item->product_id
-                ? WarehouseInventory::query()
-                    ->where('warehouse_id', $shipment->warehouse_id)
-                    ->where('product_id', $item->product_id)->first()
-                : null;
-            if (! $webDraft && ! $inventory) $blocking[] = 'inventory_unverified:'.$sku;
-            elseif (! $webDraft && $inventory && (int) $inventory->quantity_available < $qty) {
-                $blocking[] = 'insufficient_warehouse_stock:'.$sku;
-            }
+            // The verified physical SKU and exact positive quantity remain
+            // mandatory; provider stock is a warning, never a local blocker.
             $items[] = ['sku' => $sku, 'quantity' => $qty];
             $skuByItemId[(int) $item->id] = $sku;
         }
@@ -147,16 +135,15 @@ final class SingleOrderPreview
             $identity = $this->identities->resolve($sku);
             $mapped = $this->finalSkus->mapped((int) $item->product_id, (int) $shipment?->warehouse_id);
             $verifiedByMapping = $mapped !== null && strcasecmp($mapped, $sku) === 0;
-            if (! $verifiedByMapping && (($identity['status'] ?? null) !== 'resolved'
+            if ($verifiedByMapping && ($identity['status'] ?? null) === 'resolved' && (int)($identity['product_id'] ?? 0) !== (int)$item->product_id) {
+                // A verified warehouse alias must never silently identify a different canonical product.
+                $blocking[] = 'OMS_PRODUCT_IDENTITY_CONFLICT';
+            } elseif (! $verifiedByMapping && (($identity['status'] ?? null) !== 'resolved'
                 || (int) ($identity['product_id'] ?? 0) !== (int) $item->product_id)) {
                 $blocking[] = (string) ($identity['code'] ?? 'OMS_PRODUCT_IDENTITY_NOT_VERIFIED');
             }
         }
-        if (!$webDraft && $warehouseCode === 'US-NY' && config('xlwms.us_ny_inventory_physical_apply_enabled', false)) {
-            $blocking = array_merge($blocking, app(UsNyAllocationReservation::class)->dispatchBlockers($order));
-        } elseif ($requireFreshSnapshot && ! $webDraft) {
-            $this->addFreshAppliedV2Blockers($shipment?->warehouse_id, $order->items, $blocking);
-        }
+        $stockAdvisories = !$webDraft ? \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::advisory($order,$warehouseCode) : [];
 
         // Deterministic and stable; no random key that could permit duplicate retry.
         $thirdOrderNo = 'BYL-ERP-'.(int) $order->id;
@@ -190,6 +177,7 @@ final class SingleOrderPreview
             'warehouse' => $shipment?->warehouse?->code,
             'remote_bound' => filled($connection?->oms_warehouse_code),
             'blockers' => array_values(array_unique($blocking)),
+            'stock_details' => $stockAdvisories,
             'ready_for_remote_check' => $blocking === [],
             'payload' => $payload,
             'payload_hash' => $fingerprint,
@@ -204,60 +192,4 @@ final class SingleOrderPreview
         private readonly WarehouseFinalSkuResolver $finalSkus,
     ) {}
 
-    /** @param iterable<object> $items @param list<string> $blocking */
-    private function addFreshAppliedV2Blockers(?int $warehouseId, iterable $items, array &$blocking): void
-    {
-        if (! $warehouseId || ! Schema::hasTable('xlwms_inventory_snapshots')) {
-            $blocking[] = 'OMS_SNAPSHOT_NOT_RECONCILED';
-            return;
-        }
-        // A checksum-stable OMS refresh reuses an applied snapshot row, so its ID
-        // can be older than a read-only candidate. Use the actual observation
-        // timestamp, breaking ties by ID; the status/V2 gates below stay strict.
-        $snapshot = XlwmsInventorySnapshot::query()
-            ->where('warehouse_id', $warehouseId)
-            ->orderByDesc('fetched_at')
-            ->orderByDesc('id')
-            ->first();
-        $summary = (array) ($snapshot?->summary ?? []);
-        $fresh = $snapshot?->fetched_at
-            && $snapshot->fetched_at->lte(now())
-            && $snapshot->fetched_at->diffInSeconds(now()) <= 120;
-        $isolated = (bool) config('inventory_sku_gate.enabled', false);
-        // DE Owner's physical OMS stock authority is independent of historical
-        // FIFO/aging. The stock service gives a separate proof after an audited
-        // physical-only write, never a falsely marked V2 lot reconciliation.
-        $isDePhysical = $snapshot?->wh_code === 'Hannover'
-            && ($summary['de_authoritative_physical_v1'] ?? false) === true;
-        $isPhysical = $isDePhysical || ($summary['us_sm_authoritative_physical_v1'] ?? false) === true;
-        $validStatus = $isPhysical || ($isolated
-            ? in_array($snapshot?->status, ['applied', 'partial_applied'], true)
-            : $snapshot?->status === 'applied');
-        if (! $snapshot || ! $validStatus
-            || (! $isPhysical && $snapshot->status === 'partial_applied'
-                && ($summary['sku_isolation_write_proof'] ?? false) !== true)
-            || ($summary['v2'] ?? false) !== true
-            || (! $isPhysical && ($summary['v2_applied'] ?? false) !== true)
-            || (! $isPhysical && ! $isolated && ((int) $snapshot->unmatched_sku_count !== 0
-                || (int) $snapshot->blocked_sku_count !== 0))
-            || $snapshot->rows()->count() !== (int) $snapshot->provider_sku_count
-            || ! $fresh) {
-            $blocking[] = ! $fresh ? 'OMS_SNAPSHOT_NOT_FRESH' : 'OMS_SNAPSHOT_NOT_RECONCILED';
-            return;
-        }
-        $available = $this->coverage->providerAvailableByProductId($warehouseId);
-        if ($available === []) {
-            $blocking[] = 'OMS_SNAPSHOT_STOCK_INVALID';
-            return;
-        }
-        $required = [];
-        foreach ($items as $item) {
-            $productId = (int) ($item->product_id ?? 0);
-            $quantity = (int) ($item->quantity ?? 0);
-            $required[$productId] = ($required[$productId] ?? 0) + $quantity;
-            if ($productId < 1 || $quantity < 1 || ($available[$productId] ?? -1) < $required[$productId]) {
-                $blocking[] = 'OMS_SNAPSHOT_STOCK_INSUFFICIENT';
-            }
-        }
-    }
 }

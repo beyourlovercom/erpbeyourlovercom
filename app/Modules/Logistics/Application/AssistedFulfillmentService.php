@@ -6,6 +6,7 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Application\InventoryReservationService;
+use App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy;
 use App\Modules\Inventory\Application\InventoryStockUnavailable;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
@@ -53,7 +54,7 @@ final class AssistedFulfillmentService
 
             $warehouseId = (int) $recommendation['warehouse']['id'];
             try {
-                $this->reservations->reserve(
+                if (!ExternalWarehouseInventoryPolicy::warehouse($warehouseId)) $this->reservations->reserve(
                     (int) $lockedOrder->getKey(),
                     $warehouseId,
                     'assist-'.$lockedOrder->getKey().'-'.Str::uuid(),
@@ -82,7 +83,10 @@ final class AssistedFulfillmentService
             $active = $this->reservations->activeForOrder((int) $order->getKey());
             $requestedWarehouseId = isset($attributes['warehouse_id']) ? (int) $attributes['warehouse_id'] : null;
 
-            if ($active && $requestedWarehouseId === (int) $active['warehouse_id']) {
+            $sameProviderSelection = $requestedWarehouseId !== null && $requestedWarehouseId === (int)$order->shipment?->warehouse_id
+                && ExternalWarehouseInventoryPolicy::warehouse($requestedWarehouseId)
+                && in_array($order->shipment?->warehouse_selection_source,['automatic','recommended'],true);
+            if (($active && $requestedWarehouseId === (int) $active['warehouse_id']) || $sameProviderSelection) {
                 $currentSource = $order->shipment?->warehouse_selection_source;
                 $attributes['warehouse_selection_source'] = $currentSource === 'automatic' ? 'automatic' : 'recommended';
             } else {
@@ -92,7 +96,7 @@ final class AssistedFulfillmentService
 
                 if ($requestedWarehouseId !== null) {
                     try {
-                        $this->reservations->reserve(
+                        if (!ExternalWarehouseInventoryPolicy::warehouse($requestedWarehouseId)) $this->reservations->reserve(
                             (int) $order->getKey(),
                             $requestedWarehouseId,
                             'manual-'.$order->getKey().'-'.Str::uuid(),
@@ -125,7 +129,9 @@ final class AssistedFulfillmentService
                 abort(409, '发货仓库与已预留库存仓库不一致，请先保存新的人工仓库选择。');
             }
 
-            if ($active && $order->shipment?->warehouse_selection_source === 'automatic') {
+            if ($order->shipment?->warehouse_selection_source === 'automatic'
+                && ($active || (ExternalWarehouseInventoryPolicy::warehouse((int)$order->shipment?->warehouse_id)
+                    && (!isset($attributes['warehouse_id']) || (int)$attributes['warehouse_id']===(int)$order->shipment->warehouse_id)))) {
                 unset($attributes['warehouse_id']);
             }
 

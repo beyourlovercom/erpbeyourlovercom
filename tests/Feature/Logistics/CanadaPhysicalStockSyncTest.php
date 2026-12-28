@@ -136,11 +136,11 @@ final class CanadaPhysicalStockSyncTest extends TestCase
         $gate = app(UsNyAllocationReservation::class);
         \DB::transaction(fn () => $gate->sync($order, $ca->id, null, 'CA'));
         \DB::transaction(fn () => $gate->sync($order, $ca->id, null, 'CA'));
-        $this->assertSame(1, $stock->fresh()->quantity_reserved);
+        $this->assertSame(0, $stock->fresh()->quantity_reserved);
         $svc->run(true);
-        $this->assertSame(1, $stock->fresh()->quantity_reserved);
+        $this->assertSame(0, $stock->fresh()->quantity_reserved);
         $projection = app(InventoryAvailabilityProjection::class);
-        $this->assertSame(12, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
+        $this->assertSame(13, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
         $this->assertSame([], $gate->dispatchBlockers($order, 'CA'));
         \DB::transaction(fn () => $gate->sync($order, 0, null, 'CA'));
         $this->assertSame(0, $stock->fresh()->quantity_reserved);
@@ -166,7 +166,7 @@ final class CanadaPhysicalStockSyncTest extends TestCase
         \DB::transaction(fn () => $gate->sync($order, $ca->id, null, 'CA'));
         $this->assertSame([], $gate->dispatchBlockers($order, 'CA'));
         $this->travel(61)->minutes();
-        $this->assertSame(['CA_OMS_SKU_NOT_FRESH'], $gate->dispatchBlockers($order, 'CA'));
+        $this->assertSame([], $gate->dispatchBlockers($order, 'CA'));
         $this->travelBack();
     }
 

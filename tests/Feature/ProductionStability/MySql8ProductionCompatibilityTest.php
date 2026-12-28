@@ -293,13 +293,13 @@ final class MySql8ProductionCompatibilityTest extends TestCase
                 $order, [['order_item_id' => $item->id, 'source_code' => 'US-NY']], null, $user, true);
             $this->assertSame('+00:00', DB::scalar('SELECT @@session.time_zone'));
             $this->assertSame('pending_review', $order->fresh()->workflow_status);
-            $this->assertSame(1, $stock->fresh()->quantity_reserved);
-            $this->assertSame(24, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
+            $this->assertSame(0, $stock->fresh()->quantity_reserved);
+            $this->assertSame(25, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
             $this->assertSame([], app(UsNyAllocationReservation::class)->dispatchBlockers($order->fresh()));
             DB::statement("SET time_zone = '-08:00'");
             $service->reconcileSnapshot($snapshot->id, true);
-            $this->assertSame(24, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
-            $this->assertSame(1, $stock->fresh()->quantity_reserved);
+            $this->assertSame(25, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
+            $this->assertSame(0, $stock->fresh()->quantity_reserved);
             $clock::utc(fn () => $stock->fresh()->forceFill(['provider_stock_synced_at' => now()->subHours(3)])->save());
             $this->assertSame(0, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
         } finally {

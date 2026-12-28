@@ -107,11 +107,10 @@ final class PendingFulfillmentReallocationService
                     && ($page['records'][0]['cancel_category'] ?? null) !== 'PROVIDER_DUPLICATE_ORDER', 409, '原仓取消证明不明确');
             }
             $ny = Warehouse::query()->where('code', 'US-NY')->where('is_active', true)->firstOrFail();
-            abort_unless(config('xlwms.us_ny_inventory_physical_apply_enabled'), 409, '美东库存预留未启用');
             foreach ($child->items()->get() as $item) {
                 abort_unless($this->finalSkus->mapped((int) $item->product_id, (int) $ny->id) !== null, 409, '美东最终 SKU 未校验');
             }
-            abort_if(app(UsNyAllocationReservation::class)->dispatchBlockers($child) !== [], 409, '美东库存不可用');
+            // Provider stock warning does not overrule manual warehouse choice.
             $m = $child->operationalMarkers()->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER)->first();
             $updated = $this->reallocateInternal($child, (int) $ny->id, $actor, $note, false, true, $approvedReviewFingerprint);
             if ($updated->fulfillmentAllocation?->status === AllocationCostReviewSettings::PENDING) {
@@ -119,15 +118,13 @@ final class PendingFulfillmentReallocationService
                 // its attempt ledger and any takeover fence until administrator approval.
                 return $updated;
             }
-            $reservation = app(InventoryReservationRepository::class)->activeForOrder((int) $child->id);
-            abort_unless($reservation && (int) $reservation['warehouse_id'] === (int) $ny->id, 409, '美东库存预留未成功');
             // Retire ONLY the reconciled provider identities; retain all history.
             DB::table('shipout_dispatch_attempts')->whereIn('id', $attempts->pluck('id'))->update(['active_slot' => null, 'superseded_at' => now()]);
             $child->operationalMarkers()->where('marker', AllocationDispatchFence::MANUAL_TAKEOVER)->delete();
             $this->audit->record(AuditActor::user($actor, AuditSource::InternalSystem), 'fulfillment.cancelled_moreplus_transferred_to_ny', Order::class, $child->id,
                 before: ['parent_id' => $parentId, 'attempt_ids' => $attempts->pluck('id')->all(), 'oms_ids' => $attempts->pluck('provider_order_id')->all(),
                     'takeover_by' => $m?->marked_by, 'takeover_at' => (string) $m?->marked_at],
-                after: ['warehouse_id' => $ny->id, 'reservation_id' => $reservation['id'], 'provider_post' => false, 'operator_note' => $note],
+                after: ['warehouse_id' => $ny->id, 'reservation_id' => null, 'provider_managed'=>true, 'provider_post' => false, 'operator_note' => $note],
                 reason: 'verified_cancelled_moreplus_cross_warehouse_transfer');
 
             return $updated->fresh(['shipment.warehouse', 'shipment.overseaReview', 'items']);

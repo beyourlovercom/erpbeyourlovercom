@@ -3,6 +3,7 @@
 namespace App\Modules\Logistics\Experience\Controllers;
 
 use App\Modules\Audit\Application\OrderOperationOutcome;
+use App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\AllocationCostReviewSettings;
 use App\Modules\Logistics\Application\CarrierServiceCatalog;
@@ -831,6 +832,7 @@ final class OverseaWarehouseController
                     : ($review?->status === 'stockout'
                         && (int) $review->reviewed_warehouse_id === (int) $shipment->warehouse_id ? 'stockout' : 'pending')),
             'shipment_status' => $shipment->shipment_status,
+            'stock_details' => $order && $shipment->warehouse?->code === 'US-SM' ? ExternalWarehouseInventoryPolicy::advisory($order, 'US-SM') : [],
             'retry_released' => $order?->operationalMarkers->contains('marker', WarehouseExceptionResolution::RETRY_RELEASED) ?? false,
             'workflow_status_projection' => $order ? $this->workflowStatusProjection->for($order) : null,
             'routing_warehouse' => $order ? app(OrderWarehouseRouting::class)->project($order) : null,

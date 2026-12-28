@@ -73,7 +73,7 @@ final class AllocationRatePreviewTest extends TestCase
             'per_weight_amount' => $linear, 'per_extra_item_amount' => $type === 'handling' ? 0.8 : null, 'source_cells' => 'A1:D1']);
     }
 
-    public function test_cost_review_automatic_complete_low_cost_preserves_legacy_reservation(): void
+    public function test_cost_review_automatic_complete_low_cost_uses_provider_inventory_without_reservation(): void
     {
         $u=$this->actor(['logistics.view','logistics.operate']);
         $admin=User::factory()->create(['is_active'=>true]);
@@ -91,7 +91,7 @@ final class AllocationRatePreviewTest extends TestCase
             $p=Product::findOrFail($item->product_id);
             $e=ProductWeightEvidence::create(['product_id'=>$p->id,'weight_kind'=>'shipping_reference_weight','observed_weight_kg'=>0.5,'raw_sku'=>$p->sku,'source_type'=>'manual_entry','source_reference'=>'auto-cost-review-test','status'=>'adopted','reviewed_at'=>now()]);
             $p->forceFill(['shipping_weight_kg'=>0.5,'shipping_weight_evidence_id'=>$e->id,'standard_packaging_cost'=>1,'cost_currency'=>'CNY'])->save();
-            \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$item->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0]);
+            \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$item->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0,'provider_available_quantity'=>10,'provider_stock_synced_at'=>now()]);
         }
         $v=$this->version($u,'auto-cost-review-verified','approved');
         $this->rateComponent($v,'DE','DE','DHL','domestic','transport',4,null,true);
@@ -101,7 +101,7 @@ final class AllocationRatePreviewTest extends TestCase
         $result=$service->allocate($o);
         $this->assertSame('ALREADY_RESERVED',$result['state'],json_encode($result,JSON_UNESCAPED_UNICODE));
         $this->assertSame('DE',$o->fresh()->shipment->warehouse->code);
-        $this->assertDatabaseCount('inventory_reservations',1);
+        $this->assertDatabaseCount('inventory_reservations',0);
         $this->assertDatabaseCount('fulfillment_allocations',0);
         $this->assertDatabaseHas('audit_records',['action'=>'order.automatic_allocation_cost_checked','actor_id'=>null]);
         $this->assertFalse($service->allocate($o->fresh())['mutated']);
@@ -121,7 +121,7 @@ final class AllocationRatePreviewTest extends TestCase
             $p=Product::findOrFail($item->product_id);
             $e=ProductWeightEvidence::create(['product_id'=>$p->id,'weight_kind'=>'shipping_reference_weight','observed_weight_kg'=>0.5,'raw_sku'=>$p->sku,'source_type'=>'manual_entry','source_reference'=>'cost-review-test','status'=>'adopted','reviewed_at'=>now()]);
             $p->forceFill(['shipping_weight_kg'=>0.5,'shipping_weight_evidence_id'=>$e->id,'standard_packaging_cost'=>1,'cost_currency'=>'CNY'])->save();
-            \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$item->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0]);
+            \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$item->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0,'provider_available_quantity'=>10,'provider_stock_synced_at'=>now()]);
         }
         $v=$this->version($u,'cost-review-verified','approved');
         $this->rateComponent($v,'FACTORY','DE','SPEEDA','sd_economy_battery','transport',210,null,true);
@@ -171,7 +171,7 @@ final class AllocationRatePreviewTest extends TestCase
             $p=Product::findOrFail($item->product_id);
             $e=ProductWeightEvidence::create(['product_id'=>$p->id,'weight_kind'=>'shipping_reference_weight','observed_weight_kg'=>0.5,'raw_sku'=>$p->sku,'source_type'=>'manual_entry','source_reference'=>'cost-review-test','status'=>'adopted','reviewed_at'=>now()]);
             $p->forceFill(['shipping_weight_kg'=>0.5,'shipping_weight_evidence_id'=>$e->id,'standard_packaging_cost'=>1,'cost_currency'=>'CNY'])->save();
-            \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$item->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0]);
+            \App\Modules\Inventory\Infrastructure\Models\WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$item->product_id,'quantity_on_hand'=>10,'quantity_reserved'=>0,'provider_available_quantity'=>10,'provider_stock_synced_at'=>now()]);
         }
         $v=$this->version($u,'cost-review-verified','approved');
         $this->rateComponent($v,'FACTORY','DE','SPEEDA','sd_economy_battery','transport',210,null,true);

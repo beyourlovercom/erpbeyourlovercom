@@ -65,7 +65,7 @@ final class FactoryDemandThresholdTest extends TestCase
         $de=Warehouse::where('slug','de')->firstOrFail();
         $p=Product::create(['sku'=>'FACT-SEC','name'=>'Test','source_type'=>'manual','product_type'=>'simple']);
         $f=WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>12,'quantity_reserved'=>0]);
-        $o=WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$p->id,'quantity_on_hand'=>2,'quantity_reserved'=>0]);
+        $o=WarehouseInventory::create(['warehouse_id'=>$de->id,'product_id'=>$p->id,'quantity_on_hand'=>2,'quantity_reserved'=>0,'provider_available_quantity'=>2,'provider_stock_synced_at'=>now()]);
         $this->actingAs($this->userWith(['inventory.view']))->patch('/inventory/factory/stock/'.$f->id.'/factory-demand',['manual_two_month_demand'=>80])->assertForbidden();
         $this->actingAs($this->userWith(['inventory.view','inventory.operate']))->patch('/inventory/de/stock/'.$o->id.'/factory-demand',['manual_two_month_demand'=>80])->assertNotFound();
         $this->patch('/inventory/factory/stock/'.$o->id.'/factory-demand',['manual_two_month_demand'=>80])->assertNotFound();

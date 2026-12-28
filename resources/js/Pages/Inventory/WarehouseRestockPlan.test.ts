@@ -60,7 +60,7 @@ describe('Warehouse Restock Plan Snapshot', () => {
   it('shows visible validation before sending an over-reserved manual product', async () => {
     const wrapper = mount(WarehouseShow, {
       props: {
-        warehouse, clearanceProducts: [], clearanceCandidates: [], costCenter: { months: [] },
+        warehouse: { ...warehouse, code: "LOCAL", slug: "local", public_slug: "local" }, clearanceProducts: [], clearanceCandidates: [], costCenter: { months: [] },
         canOperate: true, canManage: false, canEditProducts: true,
       },
     })
@@ -85,7 +85,7 @@ describe('Warehouse Restock Plan Snapshot', () => {
   it('renders source cells with cell-local pencils and computed-cell inspectors', async () => {
     const wrapper = mount(WarehouseShow, {
       props: {
-        warehouse: { ...warehouse, inventories: [{
+        warehouse: { ...warehouse, code: "LOCAL", slug: "local", public_slug: "local", inventories: [{
           id: 99, product: { id: 1456, sku: 'VC549A', name: '磁吸穿戴', updated_at: '2026-10-01T00:00:00Z' },
           quantity_on_hand: 12, quantity_reserved: 2, quantity_available: 10, stock_status: 'in_stock', stock_status_label: '有货',
           inbound_at: '2026-09-01', stay_days: 30, location: 'A-01', standard_qoh: 8, expected_restock_qty: 4,
@@ -110,7 +110,7 @@ describe('Warehouse Restock Plan Snapshot', () => {
     expect(editor.exists()).toBe(true)
     await editor.setValue('13')
     await editor.trigger('keydown.enter')
-    expect(router.patch).toHaveBeenCalledWith('/inventory/us-3sm/stock/99/cell', expect.objectContaining({ field: 'quantity_on_hand', value: 13 }), expect.any(Object))
+    expect(router.patch).toHaveBeenCalledWith('/inventory/local/stock/99/cell', expect.objectContaining({ field: 'quantity_on_hand', value: 13 }), expect.any(Object))
   })
 
   it('shows effective blue-label identity and confirmed snapshot in the restock workspace', async () => {

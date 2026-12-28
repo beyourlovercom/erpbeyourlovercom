@@ -79,7 +79,7 @@ final class WarehouseClearanceGiftPoolV1Test extends TestCase
             ->component('Inventory/WarehouseShow')
             ->where('clearanceProducts.0.product.sku', 'CLR-LIVE')
             ->where('clearanceProducts.0.quantity_on_hand', 10)
-            ->where('clearanceProducts.0.quantity_reserved', 3)
+            ->where('clearanceProducts.0.quantity_reserved', 0)
             ->where('clearanceProducts.0.quantity_available', 7)
             ->where('clearanceProducts.0.status', 'available')
             ->where('clearanceCandidates.0.already_clearance', true)
@@ -103,7 +103,7 @@ final class WarehouseClearanceGiftPoolV1Test extends TestCase
 
         WarehouseInventory::where('warehouse_id', $warehouse->id)
             ->where('product_id', $product->id)
-            ->update(['quantity_on_hand' => 10, 'quantity_reserved' => 2]);
+            ->update(['quantity_on_hand' => 10, 'quantity_reserved' => 0, 'provider_available_quantity' => 8, 'provider_stock_synced_at' => now()]);
 
         $options = $resolver->options('gift', 1);
         $this->assertTrue($options[$key][0]['can_fulfill']);
@@ -168,6 +168,7 @@ final class WarehouseClearanceGiftPoolV1Test extends TestCase
             'product_ids' => [$product->id],
         ])->assertRedirect();
 
+        WarehouseInventory::where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->update(['provider_available_quantity' => null, 'provider_stock_synced_at' => null]);
         $blocked = XlwmsInventorySnapshot::query()->create([
             'warehouse_id' => $warehouse->id, 'wh_code' => 'OMS-US-SM',
             'checksum' => hash('sha256', 'blocked-'.uniqid()), 'status' => 'blocked',
@@ -176,21 +177,21 @@ final class WarehouseClearanceGiftPoolV1Test extends TestCase
         $resolver = app(GiftSkuResolutionService::class);
         $blockedOption = $resolver->options('gift', 1)['US-SM'][0];
         self::assertFalse($blockedOption['can_fulfill']);
-        self::assertSame(0, $blockedOption['quantity_available']);
-        self::assertSame(10, $blockedOption['erp_quantity_available']);
-        self::assertSame('oms_snapshot_blocked', $blockedOption['stock_gate_reason']);
+        self::assertNull($blockedOption['quantity_available']);
+        self::assertNull($blockedOption['erp_quantity_available']);
+        self::assertSame('provider_stock_unknown', $blockedOption['stock_gate_reason']);
 
         $clearance = app(WarehouseClearanceService::class)->listForWarehouse($warehouse);
-        self::assertSame(10, $clearance[0]['quantity_available']);
-        self::assertSame(0, $clearance[0]['gift_quantity_available']);
-        self::assertTrue($clearance[0]['gift_stock_mismatch']);
-        self::assertSame('oms_snapshot_blocked', $clearance[0]['gift_stock_gate_reason']);
+        self::assertNull($clearance[0]['quantity_available']);
+        self::assertNull($clearance[0]['gift_quantity_available']);
+        self::assertFalse($clearance[0]['gift_stock_mismatch']);
+        self::assertSame('provider_stock_unknown', $clearance[0]['gift_stock_gate_reason']);
 
         $this->actingAs($user)->get("/inventory/{$warehouse->slug}")->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Inventory/WarehouseShow')
-                ->where('clearanceProducts.0.gift_stock_gate_reason', 'oms_snapshot_blocked')
-                ->where('clearanceProducts.0.gift_stock_mismatch', true));
+                ->where('clearanceProducts.0.gift_stock_gate_reason', 'provider_stock_unknown')
+                ->where('clearanceProducts.0.gift_stock_mismatch', false));
 
         $applied = XlwmsInventorySnapshot::query()->create([
             'warehouse_id' => $warehouse->id, 'wh_code' => 'OMS-US-SM',
@@ -202,11 +203,12 @@ final class WarehouseClearanceGiftPoolV1Test extends TestCase
             'resolution_status' => 'matched', 'oms_total' => 10,
             'oms_available' => 7, 'oms_locked' => 3, 'oms_in_transit' => 0,
         ]);
+        WarehouseInventory::where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->update(['provider_available_quantity' => 7, 'provider_stock_synced_at' => now()]);
         $ready = $resolver->options('gift', 1)['US-SM'][0];
         self::assertTrue($ready['can_fulfill']);
         self::assertSame(7, $ready['quantity_available']);
         self::assertNull($ready['stock_gate_reason']);
-        self::assertSame(10, $ready['erp_quantity_available']);
+        self::assertSame(7, $ready['erp_quantity_available']);
         self::assertSame($blocked->id + 1, $applied->id);
     }
 
@@ -214,7 +216,7 @@ final class WarehouseClearanceGiftPoolV1Test extends TestCase
     {
         $product = Product::create(['sku' => $sku, 'name' => $sku, 'source_type' => 'manual', 'product_type' => 'simple', 'is_active' => true]);
         $warehouse = Warehouse::where('slug', $warehouseSlug)->firstOrFail();
-        WarehouseInventory::create(['warehouse_id' => $warehouse->id, 'product_id' => $product->id, 'quantity_on_hand' => $onHand, 'quantity_reserved' => $reserved]);
+        WarehouseInventory::create(['warehouse_id' => $warehouse->id, 'product_id' => $product->id, 'quantity_on_hand' => $onHand, 'quantity_reserved' => 0, 'provider_available_quantity' => max(0, $onHand - $reserved), 'provider_stock_synced_at' => now()]);
         return $product;
     }
 

@@ -67,6 +67,7 @@ final class GlobalSearchV1Test extends TestCase
         WarehouseInventory::query()->create([
             'warehouse_id' => $warehouse->id, 'product_id' => $product->id,
             'quantity_on_hand' => 12, 'quantity_reserved' => 2,
+            'provider_available_quantity' => 4, 'provider_stock_synced_at' => now(),
         ]);
 
         $order = Order::query()->create([
@@ -94,7 +95,7 @@ final class GlobalSearchV1Test extends TestCase
         $inventory = $this->actingAs($user)->getJson('/search/global?q=VA617A')->assertOk();
         $inventoryGroup = collect($inventory->json('groups'))->firstWhere('key', 'inventory');
         self::assertStringContainsString('/inventory/products?search=VA617A', $inventoryGroup['items'][0]['href']);
-        self::assertStringContainsString('可用 10', $inventoryGroup['items'][0]['subtitle']);
+        self::assertStringContainsString('供应商可用 4', $inventoryGroup['items'][0]['subtitle']);
 
         $dbid = $this->actingAs($user)->getJson('/search/global?q=dbid:'.$order->id)->assertOk();
         self::assertSame('/orders/'.$order->id, collect($dbid->json('groups'))->firstWhere('key', 'orders')['items'][0]['href']);

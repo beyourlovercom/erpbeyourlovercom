@@ -49,7 +49,7 @@ final class CompletionSemanticsCorrectionTest extends TestCase
             $this->assertHttpStatus(
                 fn () => app(ShipmentService::class)->markCompleted($order, null),
                 409,
-                '承运商和追踪号',
+                '物流商和追踪号',
             );
 
             $this->assertSame('shipped', $shipment->fresh()->shipment_status);

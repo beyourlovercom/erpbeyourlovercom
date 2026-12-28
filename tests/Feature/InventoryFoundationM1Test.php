@@ -111,7 +111,7 @@ final class InventoryFoundationM1Test extends TestCase
             'slug'=>'test-wh','code'=>'TEST-WH','name'=>'测试仓库','country_code'=>'US','type'=>'warehouse','ownership_type'=>'external','is_active'=>true,'priority'=>90,
             'address_line1'=>'100 Test Ave','city'=>'Test City','state_region'=>'CA','postal_code'=>'90001','timezone'=>'America/Los_Angeles',
         ])->assertRedirect();
-        $this->assertDatabaseHas('warehouses',['slug'=>'test-wh','code'=>'test-wh','name'=>'测试仓库','ownership_type'=>'external','address_line1'=>'100 Test Ave']);
+        $this->assertDatabaseHas('warehouses',['slug'=>'test-wh','code'=>'TEST-WH','name'=>'测试仓库','ownership_type'=>'external','address_line1'=>'100 Test Ave']);
         $this->assertDatabaseHas('audit_records',['action'=>'warehouse.created']);
     }
 
@@ -205,7 +205,7 @@ final class InventoryFoundationM1Test extends TestCase
     {
         $product=Product::create(['sku'=>'INV-STAY','name'=>'Stay Product','source_type'=>'manual','product_type'=>'simple']);
         $warehouse=Warehouse::query()->where('slug','de')->firstOrFail();
-        WarehouseInventory::create(['warehouse_id'=>$warehouse->id,'product_id'=>$product->id,'quantity_on_hand'=>20,'quantity_reserved'=>2,'inbound_at'=>now()->subDays(5),'expected_restock_qty'=>3]);
+        WarehouseInventory::create(['warehouse_id'=>$warehouse->id,'product_id'=>$product->id,'quantity_on_hand'=>20,'quantity_reserved'=>9,'provider_available_quantity'=>18,'provider_stock_synced_at'=>now(),'inbound_at'=>now()->subDays(5),'expected_restock_qty'=>3]);
         $user=$this->userWith(['inventory.view']);
         $this->actingAs($user)->get('/inventory/products?search=INV-STAY')->assertOk()->assertInertia(fn($p)=>$p
             ->where('rows.data.0.product.sku','INV-STAY')->where('rows.data.0.quantity_available',18)->where('rows.data.0.stay_days',5));
@@ -217,9 +217,9 @@ final class InventoryFoundationM1Test extends TestCase
         $out=$this->product('STATUS-OUT');
         $low=$this->product('STATUS-LOW');
         $in=$this->product('STATUS-IN');
-        WarehouseInventory::create(['warehouse_id'=>$warehouse->id,'product_id'=>$out->id,'quantity_on_hand'=>1,'quantity_reserved'=>0]);
-        WarehouseInventory::create(['warehouse_id'=>$warehouse->id,'product_id'=>$low->id,'quantity_on_hand'=>11,'quantity_reserved'=>2]);
-        WarehouseInventory::create(['warehouse_id'=>$warehouse->id,'product_id'=>$in->id,'quantity_on_hand'=>10,'quantity_reserved'=>0]);
+        WarehouseInventory::create(['warehouse_id'=>$warehouse->id,'product_id'=>$out->id,'quantity_on_hand'=>1,'quantity_reserved'=>0,'provider_available_quantity'=>1,'provider_stock_synced_at'=>now()]);
+        WarehouseInventory::create(['warehouse_id'=>$warehouse->id,'product_id'=>$low->id,'quantity_on_hand'=>11,'quantity_reserved'=>2,'provider_available_quantity'=>9,'provider_stock_synced_at'=>now()]);
+        WarehouseInventory::create(['warehouse_id'=>$warehouse->id,'product_id'=>$in->id,'quantity_on_hand'=>10,'quantity_reserved'=>0,'provider_available_quantity'=>10,'provider_stock_synced_at'=>now()]);
 
         $user=$this->userWith(['inventory.view']);
         $this->actingAs($user)->get('/inventory')->assertOk()->assertInertia(fn($p)=>$p
@@ -245,7 +245,7 @@ final class InventoryFoundationM1Test extends TestCase
         $product=$this->product('REPLENISH-90D');
         WarehouseInventory::create([
             'warehouse_id'=>$warehouse->id,'product_id'=>$product->id,
-            'quantity_on_hand'=>4,'quantity_reserved'=>1,'expected_restock_qty'=>1,
+            'quantity_on_hand'=>4,'quantity_reserved'=>1,'provider_available_quantity'=>3,'provider_stock_synced_at'=>now(),'expected_restock_qty'=>1,
         ]);
 
         $recent=Order::create([

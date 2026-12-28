@@ -42,12 +42,14 @@ final class WarehouseInboundLifecycleService
                 $batch->received_on = now()->toDateString();
             }
             if ($targetStatus === 'ready') {
-                if (strtoupper((string) $warehouse->code) === 'US-LA') {
-                    // Arrival manifests are historical evidence only. MorePlus itself
-                    // must confirm receipt via its signed inventory GET.
+                if (ExternalWarehouseInventoryPolicy::owns($warehouse->code)) {
+                    // Arrival manifests are historical evidence only. The supplier
+                    // must confirm receipt through its inventory mirror.
                     $this->audit->record(
                         $actor ? AuditActor::user($actor, AuditSource::InternalSystem) : AuditActor::system(AuditSource::InternalSystem),
-                        'warehouse.inbound_moreplus_stock_mirror_pending',
+                        strtoupper((string) $warehouse->code) === 'US-LA'
+                            ? 'warehouse.inbound_moreplus_stock_mirror_pending'
+                            : 'warehouse.inbound_provider_stock_mirror_pending',
                         WarehouseInboundBatch::class, (int) $batch->id,
                         reason: 'provider_authoritative_stock_only'
                     );

@@ -264,7 +264,7 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         self::assertSame(10,$this->usSmAvailable($warehouse->id,$products[0]->id));
     }
 
-    public function test_erp_reserved_stock_and_oms_external_lock_use_conservative_shared_cap(): void
+    public function test_supplier_available_quantity_is_not_reduced_by_legacy_erp_reservation(): void
     {
         [$warehouse, , $products] = $this->fixture(['SKU-A']);
         WarehouseInventory::query()->create(['warehouse_id'=>$warehouse->id, 'product_id'=>$products[0]->id,
@@ -276,7 +276,7 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         $service=$this->service($products,['SKU-A'],null,['SKU-A'],1,['SKU-A'=>10]);
         config()->set('xlwms.inventory_first_apply_approved_checksum',$service->sync(false)['checksum']);
         self::assertSame('applied',$service->sync(true)['status']);
-        self::assertSame(7,$this->usSmAvailable($warehouse->id,$products[0]->id));
+        self::assertSame(9,$this->usSmAvailable($warehouse->id,$products[0]->id));
         self::assertSame(2,(int)WarehouseInventory::query()->where('warehouse_id',$warehouse->id)
             ->where('product_id',$products[0]->id)->value('quantity_reserved'));
     }
@@ -463,7 +463,7 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         WarehouseInventory::query()->create(['warehouse_id' => $warehouse->id, 'product_id' => $products[0]->id, 'quantity_on_hand' => 10, 'quantity_reserved' => 0]);
         WarehouseInventory::query()->create(['warehouse_id' => $warehouse->id, 'product_id' => $products[1]->id, 'quantity_on_hand' => 20, 'quantity_reserved' => 0]);
         $otherWarehouse = Warehouse::query()->where('code', 'US-LA')->firstOrFail();
-        WarehouseInventory::query()->create(['warehouse_id' => $otherWarehouse->id, 'product_id' => $products[1]->id, 'quantity_on_hand' => 7, 'quantity_reserved' => 2]);
+        WarehouseInventory::query()->create(['warehouse_id' => $otherWarehouse->id, 'product_id' => $products[1]->id, 'quantity_on_hand' => 7, 'quantity_reserved' => 2, 'provider_available_quantity'=>5, 'provider_stock_synced_at'=>now()]);
         WarehouseInventoryLot::query()->create(['warehouse_id' => $warehouse->id, 'product_id' => $products[0]->id, 'stock_status' => 'sellable', 'putaway_date' => '2026-10-01', 'quantity' => 10]);
         $service = $this->service($products, ['SKU-A'], null, ['SKU-A'], 0, ['SKU-A' => 10]);
         config()->set('xlwms.lot_reconciliation_v2_enabled', true);
@@ -476,7 +476,8 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         $missing = collect($available[$products[1]->id])->firstWhere('warehouse_id', $warehouse->id);
         self::assertSame(10, $covered['quantity_available']);
         self::assertSame(20, $missing['quantity_on_hand']);
-        self::assertSame(0, $missing['quantity_available']);
+        self::assertNull($missing['quantity_available']);
+        self::assertNotNull($missing['stock_gate_reason']);
         self::assertSame(20, WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
             ->where('product_id', $products[1]->id)->value('quantity_on_hand'));
         $other = collect($available[$products[1]->id])->firstWhere('warehouse_id', $otherWarehouse->id);
@@ -530,7 +531,9 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         $invalid = $this->service($products, ['Pillow-blue'], null, null, 5, ['Pillow-blue' => 4]);
         $this->app->instance(XlwmsInventorySyncService::class, $invalid);
         $this->artisan('xlwms:sync-inventory', ['--apply' => true])->assertFailed();
-        self::assertSame(0, $this->usSmAvailable($warehouse->id, $products[0]->id));
+        $unverified=collect(app(EloquentInventoryAvailabilityReader::class)->forProductIds([$products[0]->id])[$products[0]->id])->firstWhere('warehouse_id',$warehouse->id);
+        self::assertNull($unverified['quantity_available']);
+        self::assertFalse($unverified['can_auto_allocate']);
         self::assertSame(4, WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
             ->where('product_id', $products[0]->id)->value('quantity_on_hand'));
         // Fresh valid re-fetch reauthorizes stock, without a fictitious FIFO write.

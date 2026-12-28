@@ -104,7 +104,7 @@ final class UsNyOutboundBatch
         $count = count(array_filter($items, fn ($r) => $r['ready']));
 
         return ['scope' => $selected === null ? 'all' : 'selected', 'scan_count' => count($ids), 'count' => $count, 'excluded_count' => count($ids) - $count, 'overflow' => $overflow,
-            'dry_run' => ! app()->environment('production'), 'items' => $items, 'fingerprint' => hash('sha256', json_encode([$selected, $items, $overflow], JSON_THROW_ON_ERROR))];
+            'dry_run' => ! app()->environment('production'), 'items' => $items, 'fingerprint' => hash('sha256', json_encode([$selected, array_map(fn($row)=>\Illuminate\Support\Arr::except($row,['stock_details']),$items), $overflow], JSON_THROW_ON_ERROR))];
     }
 
     public function start(int $actor, ?array $ids, string $fingerprint, string $confirmation): array

@@ -55,7 +55,7 @@ final class GiftSkuResolutionService
                 'quantity_available' => $available === null ? null : (int) $available,
                 'erp_quantity_available' => $row['erp_quantity_available'] ?? null,
                 'stock_gate_reason' => $row['stock_gate_reason'] ?? null,
-                'can_fulfill' => $available !== null && (int) $available >= max(1, $quantity),
+                'can_fulfill' => ($row['stock_gate_reason'] ?? null) === null && $available !== null && (int) $available >= max(1, $quantity),
                 'priority' => (int) $mapping->priority,
             ];
         })->groupBy('warehouse_code')->map(fn ($rows) => $rows->values()->all())->all();
@@ -79,6 +79,7 @@ final class GiftSkuResolutionService
         $available = $row['quantity_available'] ?? null;
         $stockReason = $row['stock_gate_reason'] ?? null;
         if (! $allowManualStockException) {
+            abort_if($stockReason === 'provider_stock_unknown', 422, '供应商库存尚未核实；可人工选择有效礼品 SKU');
             if ($stockReason === 'oms_snapshot_blocked') {
                 abort(422, '世迈 OMS 库存快照核验被阻断，暂不能选择该 Gift SKU');
             }

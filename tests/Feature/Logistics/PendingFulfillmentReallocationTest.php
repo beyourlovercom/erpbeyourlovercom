@@ -149,7 +149,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
         $this->assertSame('B', $snapshot['derived_orders'][1]['suffix']);
         $this->assertSame($target->id, $snapshot['derived_orders'][1]['warehouse_id']);
         $this->assertSame('partial_pending_fulfillment_reallocated', $snapshot['execution_status']);
-        $this->assertSame('unknown', $snapshot['stock_exception_reallocations'][0]['warnings'][0]['reason']);
+        $this->assertSame('provider_stock_unknown', $snapshot['stock_exception_reallocations'][0]['warnings'][0]['reason']);
         $this->assertSame($user->id, $snapshot['stock_exception_reallocations'][0]['actor_id']);
         $this->assertStringStartsWith('partial:', $allocation->selected_plan_key);
     }
@@ -629,7 +629,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
             $this->assertDatabaseHas('shipout_dispatch_attempts', ['id' => $attempt->id, 'provider_order_id' => $attempt->provider_order_id,
                 'payload_hash' => $attempt->payload_hash, 'status' => 'acknowledged', 'active_slot' => null]);
         }
-        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $a->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $a->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
         $this->assertFalse($a->operationalMarkers()->where('marker', 'warehouse_manual_takeover')->exists());
         $this->assertDatabaseCount('shipout_retry_preparations', 0);
         Http::assertSentCount(4);
@@ -697,7 +697,7 @@ final class PendingFulfillmentReallocationTest extends TestCase
             $this->assertSame($ny->id, $a->fresh()->shipment->warehouse_id);
             $this->assertSame('pending_review', $a->fresh()->workflow_status);
             $this->assertSame(0, DB::table('shipout_dispatch_attempts')->where('active_slot', 1)->count());
-            $this->assertDatabaseHas('inventory_reservations', ['order_id' => $a->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
+            $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $a->id, 'warehouse_id' => $ny->id, 'status' => 'reserved']);
             $this->assertFalse(AllocationCostReviewHold::blocks($a));
             Http::assertNotSent(fn ($r) => $r->method() === 'POST');
         } finally {

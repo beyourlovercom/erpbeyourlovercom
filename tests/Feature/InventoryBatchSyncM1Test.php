@@ -137,7 +137,7 @@ final class InventoryBatchSyncM1Test extends TestCase
     public function test_strict_warehouse_file_uses_mapping_and_rejects_stale_preview(): void
     {
         config()->set('warehouse_final_sku.require_verified_mapping', true);
-        $warehouse = Warehouse::where('code', 'DE')->firstOrFail();
+        $warehouse = Warehouse::where('code', 'FACTORY')->firstOrFail();
         $product = Product::query()->create(['sku' => 'MF414A', 'name' => 'Synthetic', 'is_active' => true]);
         $mapping = \App\Modules\Products\Infrastructure\Models\ProductWarehouseSku::query()->create([
             'warehouse_id' => $warehouse->id, 'product_id' => $product->id, 'sku' => 'MF414', 'is_active' => true, 'verified_at' => now(),
@@ -157,7 +157,7 @@ final class InventoryBatchSyncM1Test extends TestCase
 
     public function test_preview_marks_unmatched_sku_as_error_and_blocks_confirm(): void
     {
-        $warehouse = Warehouse::where('slug', 'de')->firstOrFail();
+        $warehouse = Warehouse::where('code', 'FACTORY')->firstOrFail();
         $service   = app(InventoryBatchSyncService::class);
         $user      = $this->userWith(['inventory.operate']);
 
@@ -284,7 +284,7 @@ final class InventoryBatchSyncM1Test extends TestCase
 
     public function test_preview_does_not_auto_create_products(): void
     {
-        $warehouse = Warehouse::where('slug', 'de')->firstOrFail();
+        $warehouse = Warehouse::where('code', 'FACTORY')->firstOrFail();
         $service   = app(InventoryBatchSyncService::class);
         $user      = $this->userWith(['inventory.operate']);
 
@@ -675,7 +675,7 @@ final class InventoryBatchSyncM1Test extends TestCase
 
     private function seedWarehouseAndProduct(string $sku, ?Warehouse $existingWarehouse = null): array
     {
-        $warehouse = $existingWarehouse ?? Warehouse::where('slug', 'de')->firstOrFail();
+        $warehouse = $existingWarehouse ?? Warehouse::where('code', 'FACTORY')->firstOrFail();
         $product = Product::firstOrCreate(['sku' => $sku], [
             'name' => $sku . ' Test', 'source_type' => 'manual', 'product_type' => 'simple',
         ]);

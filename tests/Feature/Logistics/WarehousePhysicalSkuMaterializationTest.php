@@ -170,7 +170,7 @@ final class WarehousePhysicalSkuMaterializationTest extends TestCase
     {
         [$user, $order, $item, $product, $warehouse] = $this->ordinaryScenario();
         WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
-            ->where('product_id', $product->id)->update(['quantity_on_hand' => 0]);
+            ->where('product_id', $product->id)->update(['quantity_on_hand' => 0,'provider_available_quantity'=>0,'provider_stock_synced_at'=>now()]);
         $allocation = app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [
             ['order_item_id' => $item->id, 'source_code' => 'US-LA'],
         ], 'operator chose warehouse despite zero stock', $user, false);
@@ -181,6 +181,7 @@ final class WarehousePhysicalSkuMaterializationTest extends TestCase
         $audit = $allocation->plan_snapshot['stock_exception_acknowledgement'];
         self::assertSame($user->id, $audit['actor_id']);
         self::assertSame('insufficient', $audit['warnings'][0]['reason']);
+        self::assertSame(0, $audit['warnings'][0]['available_quantity']);
         self::assertSame(0, WarehouseInventory::query()->where('product_id', $product->id)
             ->where('warehouse_id', $warehouse->id)->value('quantity_on_hand'));
     }
@@ -190,6 +191,7 @@ final class WarehousePhysicalSkuMaterializationTest extends TestCase
         [$user, $order, $item, $product, $warehouse] = $this->ordinaryScenario();
         $target = $this->product('REPLACEMENT-01', 'Replacement product');
         $this->inventory($warehouse, $target, 7);
+        WarehouseInventory::where('warehouse_id',$warehouse->id)->where('product_id',$target->id)->update(['provider_available_quantity'=>7,'provider_stock_synced_at'=>now()]);
         config()->set('shipout.production_read_enabled', false);
         $allocation = app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [
             ['order_item_id' => $item->id, 'source_code' => 'US-LA', 'replacement_product_id' => $target->id],

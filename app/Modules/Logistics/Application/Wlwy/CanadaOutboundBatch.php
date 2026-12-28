@@ -6,7 +6,6 @@ use App\Models\User;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
-use App\Modules\Inventory\Application\Contracts\InventoryReservationRepository;
 use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\FulfillmentPaymentGate;
 use App\Modules\Logistics\Application\FulfillmentOriginalIdentity;
@@ -53,8 +52,7 @@ final class CanadaOutboundBatch
 
     public function __construct(private readonly CanadaReadGateway $gateway,
         private readonly WarehouseOrderReference $refs, private readonly WarehouseFinalSkuResolver $skus,
-        private readonly UsNyAllocationReservation $stock, private readonly FulfillmentPaymentGate $payment,
-        private readonly InventoryReservationRepository $reservations) {}
+        private readonly UsNyAllocationReservation $stock, private readonly FulfillmentPaymentGate $payment) {}
 
     public static function liveAllowed(int $orderId): bool
     {
@@ -190,19 +188,7 @@ final class CanadaOutboundBatch
         }
         $this->assertSplitIdentity($order);
         $this->payment->assertDispatchAllowed($order);
-        $required = $order->items->groupBy('product_id')->map(fn ($rows) => (int) $rows->sum('quantity'))->sortKeys()->all();
-        $hold = $this->reservations->activeForOrder((int) $order->id);
-        if ($hold && ((int) $hold['warehouse_id'] !== (int) $s->warehouse_id
-            || collect($hold['items'])->pluck('quantity', 'product_id')->sortKeys()->all() !== $required)) {
-            throw new RuntimeException('CA_HOLD_MISMATCH');
-        }
-        $stockBlockers = $this->stock->dispatchBlockers($order, 'CA');
-        if ($stockBlockers !== []) {
-            throw new RuntimeException($stockBlockers[0]);
-        }
-        if (! $hold && ! $allowMissingHold) {
-            throw new RuntimeException('CA_HOLD_MISSING');
-        }
+        // External inventory is advisory. No ERP reservation or stock gate.
         $customer = trim((string) config('wlwy.ca_customer_code'));
         if ($customer === '') {
             throw new RuntimeException('CA_CUSTOMER_NOT_CONFIGURED');
@@ -279,11 +265,11 @@ final class CanadaOutboundBatch
                 }
                 $payload = $this->payload($o, true);
                 $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
-                $willRestoreHold = $this->reservations->activeForOrder($id) === null;
+                $warnings = \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::advisory($o,'CA');
                 $claims[] = ['order_id' => $id, 'shipment_id' => $o->shipment->id, 'order_no' => $o->erp_order_id, 'reference' => $payload['ref_no'], 'payload_hash' => $hash,
                     'allocation_revision' => AllocationDispatchFence::revision($o)];
                 $rows[] = ['order_id' => $id, 'order_no' => $o->erp_order_id, 'ready' => true, 'blockers' => [],
-                    'will_restore_hold' => $willRestoreHold];
+                    'stock_details' => $warnings, 'will_restore_hold' => false];
             } catch (\Throwable $error) {
                 $code = $error instanceof RuntimeException && in_array($error->getMessage(), [
                     'CA_ORDER_NOT_AUTHORIZED', 'CA_ORDER_NOT_READY', 'CA_SPLIT_IDENTITY_INVALID', 'CA_SPLIT_PARENT_ALREADY_SUBMITTED', 'CA_STOCK_OR_HOLD_NOT_VERIFIED',
@@ -389,11 +375,6 @@ final class CanadaOutboundBatch
                                 } catch (\DomainException $e) {
                                     throw new RuntimeException('CA_REFERENCE_INVALID', 0, $e);
                                 }
-                            }
-                            if (! $dry && ! $this->reservations->activeForOrder($orderId)) {
-                                $operator = User::findOrFail($actor);
-                                $this->stock->sync($locked, (int) $locked->shipment->warehouse_id, $operator, 'CA', true);
-                                $this->payload($locked);
                             }
                             DB::table('wlwy_ca_batch_items')->insert($row + ['batch_id' => $id, 'status' => 'queued', 'dry_run' => $dry, 'created_at' => now(), 'updated_at' => now()]);
                         });

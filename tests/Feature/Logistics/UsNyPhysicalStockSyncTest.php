@@ -43,23 +43,23 @@ final class UsNyPhysicalStockSyncTest extends TestCase
             'quantity' => 1, 'unit_price' => '1.00', 'line_revenue' => '1.00']);
         $reservation = app(InventoryReservationService::class)->reserveAsSystem($order->id, $ny->id, 'ny-test');
         app(InventoryReservationService::class)->reserveAsSystem($order->id, $ny->id, 'ny-test');
-        self::assertSame(1, $stock->fresh()->quantity_reserved);
-        self::assertSame(7, app(InventoryAvailabilityProjection::class)->forRows(collect([$stock->fresh()]))[$stock->id]);
+        self::assertSame(0, $stock->fresh()->quantity_reserved);
+        self::assertSame(8, app(InventoryAvailabilityProjection::class)->forRows(collect([$stock->fresh()]))[$stock->id]);
         $gate = app(UsNyAllocationReservation::class);
         self::assertSame([], $gate->dispatchBlockers($order));
         $other = Order::create(['internal_order_number' => 'NY-TEST-2', 'source_type' => 'manual',
             'order_kind' => 'customer', 'order_date' => now()->toDateString(), 'order_status' => 'pending_shipment']);
         $other->items()->create(['product_id' => $p->id, 'sku' => 'NY-PHYSICAL', 'product_summary' => 'NY',
             'quantity' => 8, 'unit_price' => '1.00', 'line_revenue' => '8.00']);
-        self::assertSame(['US_NY_STOCK_RESERVED_OR_INSUFFICIENT'], $gate->dispatchBlockers($other));
+        self::assertSame([], $gate->dispatchBlockers($other));
         $svc->reconcileSnapshot($snapshot->id, true);
-        self::assertSame(1, $stock->fresh()->quantity_reserved);
-        self::assertSame(7, app(InventoryAvailabilityProjection::class)->forRows(collect([$stock->fresh()]))[$stock->id]);
-        app(InventoryReservationRepository::class)
-            ->commit($reservation['id'], null);
         self::assertSame(0, $stock->fresh()->quantity_reserved);
-        self::assertSame(7, app(InventoryAvailabilityProjection::class)->forRows(collect([$stock->fresh()]))[$stock->id]);
-        self::assertSame(1, DB::table('inventory_reservations')->count());
+        self::assertSame(8, app(InventoryAvailabilityProjection::class)->forRows(collect([$stock->fresh()]))[$stock->id]);
+        self::assertSame('provider_managed',$reservation['status']);
+        $gate->commit($order,$ny->id,null);
+        self::assertSame(0, $stock->fresh()->quantity_reserved);
+        self::assertSame(8, app(InventoryAvailabilityProjection::class)->forRows(collect([$stock->fresh()]))[$stock->id]);
+        self::assertSame(0, DB::table('inventory_reservations')->count());
     }
 
     public function test_stale_or_disabled_snapshot_cannot_apply(): void

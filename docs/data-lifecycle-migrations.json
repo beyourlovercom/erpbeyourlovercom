@@ -364,5 +364,11 @@
     "growth_bound": "One durable operation per explicitly authorized UUID, at most 100 item receipts per operation. Polling/retries update existing rows, no new per-poll history.",
     "retention": "Retain admission and per-item approval, conflict and uncertain evidence; no automatic purge or replay.",
     "recovery": "Disable new admissions, reconcile exact original batch and actual order states, preserve populated ledger during compatible application rollback. Down refuses populated evidence."
+  },
+  "2026_12_28_081500_retire_external_warehouse_reservations.php": {
+    "classification": "L5",
+    "growth_bound": "One immutable retirement marker per previous active hold and one adjustment per existing nonzero overseas reserved balance; no scheduled growth.",
+    "retention": "Preserve all original reservation rows, item quantities, provider mirror/raw physical inventory and old adjustment history.",
+    "recovery": "No automatic reactivation of stale holds. Down refuses populated retirement evidence; guarded backup recovery only before any new provider dispatch."
   }
 }

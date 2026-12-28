@@ -674,6 +674,7 @@ function giftOptions(item:Item,source:string){ return item.gift_options_by_wareh
 function availableGiftOptions(item:Item,source:string){ return giftOptions(item,source).filter(o=>o.can_fulfill).sort((a,b)=>a.priority-b.priority) }
 function giftBlockReason(option:GiftOption){
   switch(option.stock_gate_reason){
+    case 'provider_stock_unknown': return '供应商库存尚未核实（仅提示）'
     case 'oms_snapshot_blocked': return '世迈 OMS 库存快照核验被阻断'
     case 'oms_snapshot_not_applied': return 'OMS 快照尚未通过应用核验'
     case 'oms_sku_not_confirmed': return 'OMS 未验证此 SKU'

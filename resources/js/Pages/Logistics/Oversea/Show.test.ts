@@ -1556,7 +1556,7 @@ describe('MorePlus Dev-only one-click batch workbench', () => {
       expect(page.text()).toContain('管理员可查看预览与历史结果，但不可提交新订单')
       await page.findAll('button').find(b=>b.text()==='一键推送仓库')!.trigger('click')
       await vi.waitFor(()=>expect(page.text()).toContain('待逐单校验 1 单'))
-      const send=page.findAll('button').find(b=>b.text().includes('确认逐单推送'))
+      const send=page.findAll('button').find(b=>b.text().includes('确认继续推送'))
       expect(send?.attributes('disabled')).toBeDefined()
       await send!.trigger('click')
       expect(mock.mock.calls.map(c=>c[0])).toEqual([
@@ -1857,8 +1857,8 @@ describe('Canada uses the MorePlus batch UI with its own exact route', () => {
 it('Canada partial dispatch leaves good orders queued and lets an excluded order recheck alone', async () => {
   const ca={key:'ca',id:4,code:'CA',label:'加拿大仓',carrier:'Canada Post',url:'/logistics/oversea/ca'}
   const row={...usSmPendingRows.data[0],warehouse_id:4,warehouse_code:'CA',warehouse_name:'加拿大仓',country:'CA',carrier:'Canada Post'}
-  const bad={order_id:100,order_no:'C100-007',ready:false,blockers:['CA_OMS_SKU_NOT_FRESH'],stock_details:[{sku:'TEST-SKU',required:1,available:null,code:'CA_OMS_SKU_NOT_FRESH'}]}
-  const good={order_id:99,order_no:'C99-007',ready:true,blockers:[],will_restore_hold:true}
+  const bad={order_id:100,order_no:'C100-007',ready:false,blockers:['CA_FINAL_SKU_INVALID'],stock_details:[{sku:'TEST-SKU',required:1,available:null,code:'PROVIDER_STOCK_UNKNOWN'}]}
+  const good={order_id:99,order_no:'C99-007',ready:true,blockers:[],stock_details:[{sku:'GOOD-SKU',required:1,available:0,code:'PROVIDER_STOCK_LOW'}],will_restore_hold:false}
   const wrapper=mountPage({warehouseKey:'ca',warehouse:ca,warehouseOptions:[ca],view:'pending',caBatchUi:true,caBatchPaused:false,globalGridEnabled:true,
     rows:{...usSmPendingRows,data:[row,{...row,order_id:100,erp_order_id:'C100-007'}]}})
   document.head.insertAdjacentHTML('beforeend','<meta name="csrf-token" content="CA-ISOLATION-TEST">')
@@ -1877,13 +1877,16 @@ it('Canada partial dispatch leaves good orders queued and lets an excluded order
     await wrapper.findAll('button').find(b=>b.text().startsWith('一键推送仓库'))!.trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('排除 1 单')
-    expect(wrapper.text()).toContain('模拟自动补预留')
+    expect(wrapper.text()).toContain('库存提示（不阻断）')
+    expect(wrapper.text()).toContain('GOOD-SKU 需1件 / 可用0')
+    expect(wrapper.text()).not.toContain('模拟自动补预留')
     const send=wrapper.findAll('button').find(b=>b.text().includes('确认运行 Dev 模拟'))!
     expect(send.attributes('disabled')).toBeUndefined()
     await send.trigger('click')
     await flushPromises()
     const body=JSON.parse(mock.mock.calls[1][1].body)
     expect(body.confirmation).toBe('CONFIRM_CA_BATCH_1')
+    expect(confirm.mock.calls.flat().join(' ')).toContain('库存不足或未核实 1 单，仅提示')
     expect(wrapper.get('[data-testid="ca-batch-excluded-results"]').text()).toContain('C100-007')
     expect(wrapper.get('[data-testid="ca-batch-excluded-results"]').text()).toContain('TEST-SKU 需1件 / 可用未核实')
     expect(wrapper.text()).toContain('Dev 模拟通过')
@@ -1907,7 +1910,7 @@ describe('NY MorePlus batch parity', () => {
       await page.findAll('button').find(b=>b.text()==='一键推送仓库')!.trigger('click')
       await vi.waitFor(()=>expect(page.text()).toContain('美东纽约仓推送预检'))
       expect(mock.mock.calls[0][0]).toBe('/logistics/oversea/us-ny/xlwms/batch/preview?scope=selected&order_ids=99')
-      expect(page.findAll('button').find(b=>b.text().includes('确认逐单推送'))!.attributes('disabled')).toBeDefined()
+      expect(page.findAll('button').find(b=>b.text().includes('确认继续推送'))!.attributes('disabled')).toBeDefined()
       expect(mock).toHaveBeenCalledTimes(1)
       page.unmount()
     } finally {vi.unstubAllGlobals()}

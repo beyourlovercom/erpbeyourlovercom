@@ -266,14 +266,13 @@ final class CanadaOutboundBatchTest extends TestCase
         $ids = implode(',', [$old->id, $bad->id]);
         $this->actingAs($actor)->withSession(['_token' => 'ca-test-token'])->withHeader('X-CSRF-TOKEN', 'ca-test-token');
         $p = $this->getJson('/logistics/oversea/ca/wlwy/batch/preview?scope=selected&order_ids='.$ids)
-            ->assertOk()->assertJsonPath('count', 1)->assertJsonPath('excluded_count', 1)
-            ->assertJsonPath('items.1.blockers.0', 'CA_STOCK_RESERVED_OR_INSUFFICIENT')->json();
+            ->assertOk()->assertJsonPath('count', 2)->assertJsonPath('excluded_count', 0)
+            ->assertJsonPath('items.1.stock_details.0.code', 'PROVIDER_STOCK_LOW')->json();
         $this->postJson('/logistics/oversea/ca/wlwy/batch/start', [
-            'scope' => 'selected', 'order_ids' => $ids, 'fingerprint' => $p['fingerprint'], 'confirmation' => 'CONFIRM_CA_BATCH_1',
-        ])->assertStatus(202)->assertJsonPath('total', 1)->assertJsonPath('excluded_items.0.order_id', $bad->id);
+            'scope' => 'selected', 'order_ids' => $ids, 'fingerprint' => $p['fingerprint'], 'confirmation' => 'CONFIRM_CA_BATCH_2',
+        ])->assertStatus(202)->assertJsonPath('total', 2);
         $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $old->id, 'status' => 'queued']);
-        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $bad->id]);
-        $this->assertDatabaseHas('audit_records', ['action' => 'logistics.ca_batch_exclusions', 'actor_id' => $actor->id]);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $bad->id, 'status'=>'queued']);
         Http::assertNothingSent();
     }
 
@@ -300,13 +299,14 @@ final class CanadaOutboundBatchTest extends TestCase
         Http::fake();
         app(OverseaWarehouseReviewService::class)->restock($good, $actor);
         app(OverseaWarehouseReviewService::class)->restock($bad, $actor);
-        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $good->id, 'status' => 'reserved']);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $good->id, 'status' => 'reserved']);
         $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $bad->id, 'status' => 'reserved']);
         $this->assertSame('approved', $good->fresh()->shipment->overseaReview->status);
         $this->assertSame('approved', $bad->fresh()->shipment->overseaReview->status);
         $p = app(CanadaOutboundBatch::class)->preview([$good->id, $bad->id]);
-        $this->assertSame(1, $p['count']);
-        $this->assertSame('CA_STOCK_RESERVED_OR_INSUFFICIENT', $p['items'][1]['blockers'][0]);
+        $this->assertSame(2, $p['count']);
+        $this->assertSame([], $p['items'][1]['blockers']);
+        $this->assertSame('PROVIDER_STOCK_LOW',$p['items'][1]['stock_details'][0]['code']);
         $this->assertSame(0, $p['items'][1]['stock_details'][0]['available']);
         $this->assertSame(1, $p['items'][1]['stock_details'][0]['required']);
         $this->assertNotEmpty($p['items'][1]['stock_details'][0]['sku']);
@@ -328,17 +328,16 @@ final class CanadaOutboundBatchTest extends TestCase
         $ids = [$first->id, $second->id];
         $preview = app(CanadaOutboundBatch::class)->preview($ids, $actor->id);
         $this->assertSame(2, $preview['count']);
-        $this->assertTrue($preview['items'][0]['will_restore_hold']);
-        $this->assertTrue($preview['items'][1]['will_restore_hold']);
+        $this->assertFalse($preview['items'][0]['will_restore_hold']);
+        $this->assertFalse($preview['items'][1]['will_restore_hold']);
         $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $first->id, 'status' => 'reserved']);
         $result = app(CanadaOutboundBatch::class)->start($actor->id, $preview['fingerprint'], $ids, 'CONFIRM_CA_BATCH_2');
-        $this->assertSame(1, $result['total']);
-        $this->assertSame($second->id, $result['excluded_items'][0]['order_id']);
-        $this->assertSame(['CA_STOCK_RESERVED_OR_INSUFFICIENT'], $result['excluded_items'][0]['blockers']);
-        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $first->id, 'status' => 'reserved']);
+        $this->assertSame(2, $result['total']);
+        $this->assertSame([], $result['excluded_items']);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $first->id, 'status' => 'reserved']);
         $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $second->id, 'status' => 'reserved']);
-        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $pid, 'quantity_reserved' => 1]);
-        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $second->id]);
+        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $pid, 'quantity_reserved' => 0]);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $second->id, 'status'=>'queued']);
         Http::assertNothingSent();
     }
 
@@ -430,27 +429,28 @@ final class CanadaOutboundBatchTest extends TestCase
         }]);
         $ids = array_map(fn ($o) => $o->id, [...$good, $missing, ...$done]);
         $preview = app(CanadaOutboundBatch::class)->preview($ids, $actor->id);
-        $this->assertSame(6, $preview['count']);
-        $this->assertSame(3, $preview['excluded_count']);
+        $this->assertSame(7, $preview['count']);
+        $this->assertSame(2, $preview['excluded_count']);
         $rows = array_column($preview['items'], null, 'order_id');
-        $this->assertSame(['CA_OMS_SKU_NOT_FRESH'], $rows[$missing->id]['blockers']);
+        $this->assertSame([], $rows[$missing->id]['blockers']);
         $this->assertNull($rows[$missing->id]['stock_details'][0]['available']);
-        $result = app(CanadaOutboundBatch::class)->start($actor->id, $preview['fingerprint'], $ids, 'CONFIRM_CA_BATCH_6');
-        $this->assertSame(6, $result['total']);
+        $result = app(CanadaOutboundBatch::class)->start($actor->id, $preview['fingerprint'], $ids, 'CONFIRM_CA_BATCH_7');
+        $this->assertSame(7, $result['total']);
         app(CanadaOutboundBatch::class)->drain(20);
-        $this->assertCount(6, $created);
-        $this->assertCount(6, array_unique($created));
+        $this->assertCount(7, $created);
+        $this->assertCount(7, array_unique($created));
         $this->assertContains('C99987B', $created);
         $this->assertNotContains('C99987', $created);
         foreach ($good as $o) {
-            $this->assertDatabaseHas('inventory_reservations', ['order_id' => $o->id, 'status' => 'reserved']);
+            $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $o->id, 'status' => 'reserved']);
             $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $o->id, 'status' => 'accepted']);
         }
-        foreach ([$missing, ...$done] as $o) $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $o->id]);
+        $this->assertDatabaseHas('wlwy_ca_batch_items',['order_id'=>$missing->id,'status'=>'accepted']);
+        foreach ($done as $o) $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $o->id]);
         $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $missing->id, 'status' => 'reserved']);
-        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $product, 'quantity_reserved' => 6]);
+        $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $product, 'quantity_reserved' => 0]);
         app(CanadaOutboundBatch::class)->drain(20);
-        $this->assertCount(6, $created);
+        $this->assertCount(7, $created);
     }
 
     public function test_invalid_split_and_mismatched_hold_never_overwrite_or_block_healthy_order(): void
@@ -465,18 +465,18 @@ final class CanadaOutboundBatchTest extends TestCase
         Http::fake(); Queue::fake();
         $ids = [$badSplit->id, $badHold->id, $good->id];
         $preview = app(CanadaOutboundBatch::class)->preview($ids, $actor->id);
-        $this->assertSame(1, $preview['count']);
+        $this->assertSame(2, $preview['count']);
         $rows = array_column($preview['items'], null, 'order_id');
         $this->assertSame(['CA_SPLIT_IDENTITY_INVALID'], $rows[$badSplit->id]['blockers']);
-        $this->assertSame(['CA_HOLD_MISMATCH'], $rows[$badHold->id]['blockers']);
+        $this->assertSame([], $rows[$badHold->id]['blockers']);
         $this->assertFalse($rows[$good->id]['will_restore_hold']);
-        $result = app(CanadaOutboundBatch::class)->start($actor->id, $preview['fingerprint'], $ids, 'CONFIRM_CA_BATCH_1');
-        $this->assertSame(1, $result['total']);
+        $result = app(CanadaOutboundBatch::class)->start($actor->id, $preview['fingerprint'], $ids, 'CONFIRM_CA_BATCH_2');
+        $this->assertSame(2, $result['total']);
         $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $good->id, 'status' => 'queued']);
         $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $badSplit->id]);
-        $this->assertDatabaseMissing('wlwy_ca_batch_items', ['order_id' => $badHold->id]);
+        $this->assertDatabaseHas('wlwy_ca_batch_items', ['order_id' => $badHold->id,'status'=>'queued']);
         $hold = app(InventoryReservationRepository::class)->activeForOrder($badHold->id);
-        $this->assertSame(1, (int)$hold['items'][0]['quantity']);
+        $this->assertNull($hold);
         Http::assertNothingSent();
     }
 

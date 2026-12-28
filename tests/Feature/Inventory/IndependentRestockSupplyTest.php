@@ -64,7 +64,7 @@ final class IndependentRestockSupplyTest extends TestCase
         $w=Warehouse::query()->where('code','US-LA')->first()??Warehouse::create(['slug'=>'supply-moreplus','code'=>'US-LA','name'=>'MOREPLUS','country_code'=>'US']);
         $p=Product::create(['sku'=>'RESTOCK-SUPPLY-A','name'=>'Fixture A','is_active'=>true]);
         $other=Product::create(['sku'=>'RESTOCK-SUPPLY-B','name'=>'Fixture B','is_active'=>true]);
-        WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>10,'quantity_reserved'=>0,'expected_restock_qty'=>5]);
+        WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>10,'quantity_reserved'=>0,'provider_available_quantity'=>10,'provider_stock_synced_at'=>now(),'expected_restock_qty'=>5]);
         $o=DB::table('orders')->insertGetId(['internal_order_number'=>'SUPPLY-DEMAND-1','source_type'=>'woocommerce','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'shipped']);
         DB::table('order_items')->insert(['order_id'=>$o,'product_id'=>$p->id,'product_summary'=>'Fixture','sku'=>$p->sku,'quantity'=>400,'unit_price'=>1,'line_revenue'=>400]);
         DB::table('shipments')->insert(['order_id'=>$o,'warehouse_id'=>$w->id,'shipment_status'=>'shipped','carrier'=>'TEST','tracking_number'=>'SUPPLY-DEMAND-1','shipped_at'=>now()]);
