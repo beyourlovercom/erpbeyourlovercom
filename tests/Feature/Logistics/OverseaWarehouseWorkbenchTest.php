@@ -423,14 +423,14 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_review_can_use_own_reservation_but_never_borrows_another_orders_hold(): void
+    public function test_review_never_creates_overseas_holds_and_legacy_reserve_is_noop(): void
     {
         $actor = $this->userWith(['logistics.view', 'logistics.operate']);
         $warehouse = $this->warehouses()['US-NY'];
         $own = $this->orderAt($warehouse, 'OWN-HOLD');
         $other = $this->orderAt($warehouse, 'OTHER-HOLD');
         $product = $own->items()->first()->product_id;
-        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product)->update(['quantity_on_hand' => 2]);
+        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product)->update(['quantity_on_hand' => 2,'provider_available_quantity'=>1,'provider_stock_synced_at'=>now()]);
         app(InventoryReservationRepository::class)->reserve($own->id, $warehouse->id, 'test-own-hold', null, $actor->id);
         $this->actingAs($actor)->post("/logistics/oversea/orders/{$other->id}/approve")->assertRedirect();
         $otherReview = $other->fresh()->shipment->overseaReview;
@@ -439,7 +439,8 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertNull(app(InventoryReservationRepository::class)->activeForOrder($other->id));
         $this->post("/logistics/oversea/orders/{$own->id}/approve")->assertRedirect();
         $this->assertDatabaseHas('oversea_warehouse_reviews', ['order_id' => $own->id, 'status' => 'approved']);
-        $this->assertDatabaseHas('warehouse_inventory', ['warehouse_id' => $warehouse->id, 'product_id' => $product, 'quantity_reserved' => 2]);
+        $this->assertDatabaseHas('warehouse_inventory', ['warehouse_id' => $warehouse->id, 'product_id' => $product, 'quantity_on_hand'=>2,'quantity_reserved' => 0,'provider_available_quantity'=>1]);
+        $this->assertNull(app(InventoryReservationRepository::class)->activeForOrder($own->id));
     }
 
     public function test_german_alias_collision_warns_on_review_without_borrowing_other_product_stock(): void
@@ -467,7 +468,9 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertSame($item->product_id, $item->fresh()->product_id);
         $this->assertDatabaseHas('warehouse_inventory', ['warehouse_id' => $warehouse->id, 'product_id' => $other->id, 'quantity_on_hand' => 2, 'quantity_reserved' => 0]);
         $preview = app(SingleOrderPreview::class)->forOrder($order->fresh(), true, false, 'DE');
-        $this->assertContains('insufficient_warehouse_stock:PHYSICAL-B', $preview['blockers']);
+        $this->assertFalse($preview['ready_for_remote_check']);
+        $this->assertNotEmpty($preview['blockers']);
+        $this->assertNotContains('insufficient_warehouse_stock:PHYSICAL-B', $preview['blockers']);
         Http::assertNothingSent();
     }
 
@@ -479,7 +482,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $order = $this->orderAt($warehouse, 'LOCAL-STOCKOUT');
         $this->actingAs($actor)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
         $product = $order->items()->first()->product_id;
-        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product)->update(['quantity_on_hand' => 0]);
+        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product)->update(['quantity_on_hand' => 0,'provider_available_quantity'=>0,'provider_stock_synced_at'=>now()]);
         DB::table('shipout_production_batch_items')->insert([
             'batch_id' => '00000000-0000-4000-8000-000000000833', 'order_id' => $order->id,
             'order_no' => 'LOCAL-STOCKOUT', 'status' => 'skipped',
