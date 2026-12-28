@@ -129,7 +129,7 @@ class OutboundHtmlTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_outbound_html(html)
 
-    @unittest.skipUnless(shutil.which("php"),"PHP is needed for actual cross-runtime signature canonicalizer")
+    @unittest.skipUnless(shutil.which("php") and (Path(__file__).resolve().parents[3]/"app/Modules/Identity/Application/MailSignatureMarkup.php").is_file(),"PHP and repository canonicalizer are needed for actual cross-runtime signature test")
     def test_actual_php_canonical_signature_accepts_exact_python_transport(self):
         target=Path(__file__).resolve().parents[3]/"app/Modules/Identity/Application/MailSignatureMarkup.php"
         raw='<div style="display:flex;align-items:center;justify-content:space-between;gap:5px;position:fixed"><img src="http://www.beyourlover.com/wp-content/uploads/2025/08/email-icon07.png" width="18" alt="Website" style="margin-right:5px" onerror="bad()">Andy<img src="https://tracker.test/x.png"></div>'
