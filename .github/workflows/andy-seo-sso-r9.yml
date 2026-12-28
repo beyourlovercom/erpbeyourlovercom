@@ -1,0 +1,39 @@
+name: Andy SEO R9 ERP Single Sign-On
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/Marketing/Application/SeoNativeAccess.php'
+      - 'app/Modules/Marketing/Application/SeoSsoSession.php'
+      - 'app/Modules/Marketing/Experience/Controllers/SeoSsoGatewayController.php'
+      - 'app/Modules/Marketing/Experience/Controllers/SeoNativeEntryController.php'
+      - 'app/Modules/Marketing/Experience/Routes/web.php'
+      - 'config/seo-sso.php'
+      - 'tests/Feature/AndySeoSsoSessionTest.php'
+      - 'ops/seo-sso/r9/**'
+      - '.github/workflows/andy-seo-sso-r9.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sso-auth-boundary:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring,bcmath,pdo_sqlite,sqlite3,zip
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Canonical ERP session, existing private policy and native launch regressions
+        run: |
+          php vendor/bin/phpunit tests/Feature/AndySeoSsoSessionTest.php tests/Feature/AndySeoNativeEntryTest.php tests/Feature/AndyAppAccessPolicyTest.php tests/Feature/AndyAnalyticsEntryTest.php
+          vendor/bin/pint --test app/Modules/Marketing/Application/SeoNativeAccess.php app/Modules/Marketing/Application/SeoSsoSession.php app/Modules/Marketing/Experience/Controllers/SeoSsoGatewayController.php app/Modules/Marketing/Experience/Controllers/SeoNativeEntryController.php app/Modules/Marketing/Experience/Routes/web.php config/seo-sso.php tests/Feature/AndySeoSsoSessionTest.php
+      - name: Signed private relay and native binding, replay and read-only route boundaries
+        run: |
+          node ops/seo-sso/r9/test-bridge.mjs
+          python3 ops/seo-sso/r9/run-dispatcher-fixture.py
