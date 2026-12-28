@@ -76,7 +76,7 @@ jobs:
         run: npm ci
       - name: Mail reader regression and type contract
         run: |
-          npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/GretaAliasWorkspace.test.ts resources/js/Pages/Identity/Account/components/MailSignatureSettings.test.ts resources/js/Pages/Identity/Account/components/MailFrequentContacts.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts resources/js/Pages/Identity/Account/components/mailHtmlBody.test.ts resources/js/Pages/Identity/Account/components/MailReplyQuote.test.ts resources/js/Components/Orders/OrderQuickView.test.ts
+          npm test -- resources/js/Pages/Identity/Account/mailReadCache.test.ts resources/js/Pages/Identity/Account/MailWorkspace.test.ts resources/js/Pages/Identity/Account/mailWorkspacePresentation.test.ts resources/js/Pages/Identity/Account/mailOutgoingHtml.test.ts resources/js/Pages/Identity/Account/GretaAliasWorkspace.test.ts resources/js/Pages/Identity/Account/components/MailSignatureSettings.test.ts resources/js/Pages/Identity/Account/components/MailFrequentContacts.test.ts resources/js/Pages/Identity/Account/SupportTriage.test.ts resources/js/Pages/Identity/Account/components/mailHtmlBody.test.ts resources/js/Pages/Identity/Account/components/MailReplyQuote.test.ts resources/js/Components/Orders/OrderQuickView.test.ts
           npm run typecheck
       - name: Install isolated Chromium browser
         run: npx playwright install --with-deps chromium
@@ -84,6 +84,7 @@ jobs:
         run: |
           node tests/e2e/mail-ticket-manual-browser.mjs
           node tests/e2e/mail-conversation-browser.mjs
+          node tests/e2e/mail-signature-html-browser.mjs
           node tests/e2e/mail-customer-communication-browser.mjs
 
   windows-candidate:
@@ -105,12 +106,14 @@ jobs:
           $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           icacls $candidate /inheritance:r /grant:r "*${userSid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item *.py,tests -Recurse -Destination $candidate
+          Copy-Item *.py,signature_icons.json,tests -Recurse -Destination $candidate
           Set-Location $candidate
           $env:TEMP = $env:TMP = $candidate
           python -m unittest discover -s tests -p "test_windows*.py" -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_first_mailbox_worker.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_mail_outbound_html.py" -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_conversation.py" -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

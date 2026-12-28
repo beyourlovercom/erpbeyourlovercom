@@ -12,11 +12,12 @@ describe('MailWorkspace plaintext presentation', () => {
         expect(appendMailQuote('   ', quote)).toBe('   ')
         expect(appendMailQuote('My response', '')).toBe('My response')
     })
-    it('bounds Unicode bytes without dropping the draft', () => {
+    it('preserves full Unicode source and rejects an over-limit draft', () => {
         const quote = makeMailQuote('', '', '😀'.repeat(40_000))
-        expect(quote).toContain('其余引用已省略')
+        expect(quote).toContain('😀'.repeat(40_000))
         expect(quote).not.toContain('\uFFFD')
-        expect(new TextEncoder().encode(quote).length).toBeLessThan(30_100)
+        expect(new TextEncoder().encode(quote).length).toBeGreaterThan(160_000)
+        expect(()=>appendMailQuote('x',makeMailQuote('','','😀'.repeat(70_000)))).toThrow('超过 250 KB')
         expect(() => appendMailQuote('中'.repeat(85_000), '')).toThrow('超过 250 KB')
     })
 })

@@ -133,11 +133,16 @@ def envelope(sender, job, payload):
         msg["In-Reply-To"] = obj["reply"]
         msg["References"] = " ".join(obj["references"])
     msg.set_content(validated["body"])
+    signature_assets = []
     if "body_html" in validated:
-        msg.add_alternative(validated["body_html"], subtype="html")
+        from mail_outbound_html import embed_company_signature_assets
+        html_body, signature_assets = embed_company_signature_assets(validated["body_html"])
+        msg.add_alternative(html_body, subtype="html")
     inline = [item for item in validated["attachments"] if "cid" in item]
-    if inline:
+    if inline or signature_assets:
         html = msg.get_body(preferencelist=("html",))
+        for cid, data in signature_assets:
+            html.add_related(data, maintype="image", subtype="png", cid="<"+cid+">", disposition="inline")
         for item in inline:
             html.add_related(b64_decode(item["data"], MAX_ATTACHMENT), maintype="image",
                              subtype=item["mime"].split("/")[1], cid="<"+item["cid"]+">",

@@ -43,7 +43,7 @@ describe('unified signature settings',()=>{
     expect(transport.post).not.toHaveBeenCalled()
     await button('预览签名').trigger('click');await flushPromises()
     expect(transport.post).toHaveBeenLastCalledWith('/mail/settings/signatures/'+row.key+'/preview',{html:raw,text:''})
-    expect(w.get('iframe').attributes('srcdoc')).toContain(safe)
+    expect(w.get('iframe').attributes('srcdoc')).toContain('<table style="color:#116354"><tbody><tr><td>Andy</td></tr></tbody></table>')
     expect(w.get('iframe').attributes('srcdoc')).not.toContain('evil()')
     await button('保存签名').trigger('click');await flushPromises()
     expect(transport.post).toHaveBeenLastCalledWith('/mail/settings/signatures/'+row.key,{html:safe,text:'Andy',revision:row.revision})
