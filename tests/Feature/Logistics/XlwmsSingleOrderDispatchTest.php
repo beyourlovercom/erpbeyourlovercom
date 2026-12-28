@@ -764,7 +764,11 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         $p=app(SingleOrderDispatch::class)->preview($o->id);
         $this->assertNotContains('insufficient_warehouse_stock:SAME-SKU',$p['blockers']);
         $this->assertTrue($p['ready_for_remote_check']);
-        $this->assertSame('PROVIDER_STOCK_UNKNOWN',$p['stock_details'][0]['code']);
+        $this->assertSame([], $p['stock_details']); // provider signed raw10 wins over local row0
+        XlwmsInventorySnapshot::query()->update(['status'=>'blocked','applied_at'=>null]);
+        $unknown=app(SingleOrderDispatch::class)->preview($o->id);
+        $this->assertTrue($unknown['ready_for_remote_check']);
+        $this->assertSame('PROVIDER_STOCK_UNKNOWN',$unknown['stock_details'][0]['code']);
     }
 
     public function test_missing_oms_binding_blocks_preflight(): void

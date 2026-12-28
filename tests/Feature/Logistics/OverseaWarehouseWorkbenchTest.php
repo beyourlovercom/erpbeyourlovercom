@@ -430,7 +430,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $own = $this->orderAt($warehouse, 'OWN-HOLD');
         $other = $this->orderAt($warehouse, 'OTHER-HOLD');
         $product = $own->items()->first()->product_id;
-        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product)->update(['quantity_on_hand' => 2,'provider_available_quantity'=>1,'provider_stock_synced_at'=>now()]);
+        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product)->update(['quantity_on_hand' => 2, 'provider_available_quantity' => 1, 'provider_stock_synced_at' => now()]);
         app(InventoryReservationRepository::class)->reserve($own->id, $warehouse->id, 'test-own-hold', null, $actor->id);
         $this->actingAs($actor)->post("/logistics/oversea/orders/{$other->id}/approve")->assertRedirect();
         $otherReview = $other->fresh()->shipment->overseaReview;
@@ -439,7 +439,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $this->assertNull(app(InventoryReservationRepository::class)->activeForOrder($other->id));
         $this->post("/logistics/oversea/orders/{$own->id}/approve")->assertRedirect();
         $this->assertDatabaseHas('oversea_warehouse_reviews', ['order_id' => $own->id, 'status' => 'approved']);
-        $this->assertDatabaseHas('warehouse_inventory', ['warehouse_id' => $warehouse->id, 'product_id' => $product, 'quantity_on_hand'=>2,'quantity_reserved' => 0,'provider_available_quantity'=>1]);
+        $this->assertDatabaseHas('warehouse_inventory', ['warehouse_id' => $warehouse->id, 'product_id' => $product, 'quantity_on_hand' => 2, 'quantity_reserved' => 0, 'provider_available_quantity' => 1]);
         $this->assertNull(app(InventoryReservationRepository::class)->activeForOrder($own->id));
     }
 
@@ -482,7 +482,7 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
         $order = $this->orderAt($warehouse, 'LOCAL-STOCKOUT');
         $this->actingAs($actor)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
         $product = $order->items()->first()->product_id;
-        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product)->update(['quantity_on_hand' => 0,'provider_available_quantity'=>0,'provider_stock_synced_at'=>now()]);
+        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product)->update(['quantity_on_hand' => 0, 'provider_available_quantity' => 0, 'provider_stock_synced_at' => now()]);
         DB::table('shipout_production_batch_items')->insert([
             'batch_id' => '00000000-0000-4000-8000-000000000833', 'order_id' => $order->id,
             'order_no' => 'LOCAL-STOCKOUT', 'status' => 'skipped',

@@ -143,7 +143,7 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
         $order->update(['erp_order_id' => '007-1119-c42587']);
         $actualGift->update(['sku' => 'BY489A', 'name' => 'BEYOURLOVER LUBRICANT 35ML']);
 
-        $this->expectGiftError('供应商库存尚未核实；可人工选择有效礼品 SKU', function () use ($giftItem, $mapping): void {
+        $this->expectGiftError('所选实际礼品 SKU 在该仓库存不足或库存未知', function () use ($giftItem, $mapping): void {
             app(\App\Modules\Logistics\Application\GiftSkuResolutionService::class)->resolve($giftItem, 'US-SM', $mapping->id);
         });
         $allocation = app(FulfillmentAllocationSubmissionService::class)->submitManual($order, [

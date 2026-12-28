@@ -38,7 +38,7 @@ final class ExternalWarehouseInventoryPolicy
         if ($coverage !== null && !array_key_exists($productId, $coverage)) return null;
         if (UsNyStockClock::fresh($stock, $code)) return max(0, (int)$stock->provider_available_quantity);
         // Legacy applied signed snapshots carry a provider clock on the snapshot.
-        if ($coverage !== null && $coverageFresh) return max(0, (int)$coverage[$productId]);
+        if ($stock?->provider_available_quantity === null && $coverage !== null && $coverageFresh) return max(0, (int)$coverage[$productId]);
         return null;
     }
 
