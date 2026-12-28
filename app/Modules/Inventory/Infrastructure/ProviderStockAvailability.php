@@ -20,8 +20,8 @@ final class ProviderStockAvailability
         $physicalCap = max(0, $physical - $other - $recentCommit);
         if ($provider === null) return $physicalCap;
         $provider = max(0, min($physical, $provider));
-        $overlap = min($other, max(0, $eligible), $physical - $provider);
-        return min($physicalCap, max(0, $provider - ($other - $overlap) - $recentCommit));
+        $overlap = min($other + $recentCommit, max(0, $eligible), $physical - $provider);
+        return min($physicalCap, max(0, $provider - ($other + $recentCommit - $overlap)));
     }
 
     public function forRow(WarehouseInventory $stock, string $code, int $own = 0, ?int $providerOverride = null, ?int $ownOrderId = null, ?int $recentCommitOverride = null): int
@@ -39,10 +39,11 @@ final class ProviderStockAvailability
         $age = $epoch === null ? null : now()->getTimestamp() - (int)$epoch;
         $fresh = $age !== null && $age >= 0 && $age <= ($code === 'CA' ? 90000 : 7200);
         if (in_array($code, ['CA', 'US-NY'], true) && !$fresh) return 0;
-        $eligible = $stock->getKey() && $fresh && in_array($code, ['CA', 'US-NY'], true) && (int)$stock->quantity_reserved > 0 && (int)$stock->quantity_on_hand > (int)$provider
+        $committed = $recentCommitOverride ?? ($stock->getKey() ? $this->recentCommits($stock, $epoch === null ? null : (int)$epoch) : 0);
+        $eligible = $stock->getKey() && $fresh && in_array($code, ['CA', 'US-NY'], true)
+            && ((int)$stock->quantity_reserved + $committed) > 0 && (int)$stock->quantity_on_hand > (int)$provider
             ? $this->eligible($stock, $code, (int)$epoch, $ownOrderId) : 0;
         if ($own > 0 && $ownOrderId === null) $eligible = max(0,$eligible-$own);
-        $committed = $recentCommitOverride ?? ($stock->getKey() ? $this->recentCommits($stock, $epoch === null ? null : (int)$epoch) : 0);
         return self::calculate((int)$stock->quantity_on_hand, (int)$stock->quantity_reserved, (int)$provider, $eligible, $committed, $own);
     }
 
@@ -106,13 +107,20 @@ final class ProviderStockAvailability
             ->join('orders as o','o.id','=','r.order_id')
             ->join('shipments as s',function($j){$j->on('s.order_id','=','o.id')->on('s.warehouse_id','=','r.warehouse_id');})
             ->where('i.warehouse_inventory_id',$stock->getKey())->where('r.warehouse_id',$stock->warehouse_id)
-            ->where('r.status','reserved')->whereNull('r.expires_at')
-            ->where('o.order_status','pending_shipment')->where('s.shipment_status','pending')->whereNull('s.shipped_at')
-            ->select('r.id','r.order_id','r.created_at','i.quantity','s.id as shipment_id')->get();
+            ->whereNull('r.expires_at')
+            ->where(function($q) use($epoch) {
+                $q->where(fn($active)=>$active->where('r.status','reserved')->where('o.order_status','pending_shipment')
+                    ->where('s.shipment_status','pending')->whereNull('s.shipped_at'))
+                    ->orWhere(function($commit) use($epoch) {
+                        $commit->where('r.status','committed')->whereIn('o.order_status',['pending_shipment','shipped','completed']);
+                        if (DB::connection()->getDriverName() === 'mysql') $commit->whereRaw('UNIX_TIMESTAMP(r.committed_at) >= ?',[$epoch]);
+                        else $commit->where('r.committed_at','>=',Carbon::createFromTimestampUTC($epoch)->format('Y-m-d H:i:s'));
+                    });
+            })->select('r.id','r.order_id','r.created_at','r.status','i.quantity','s.id as shipment_id')->get();
         $eligible = 0;
         $holdCounts = $holds->countBy('id');
         foreach ($holds as $hold) {
-            if ($holdCounts[$hold->id] !== 1 || (int)$hold->order_id === $ownOrderId) continue;
+            if ($holdCounts[$hold->id] !== 1 || ($hold->status === 'reserved' && (int)$hold->order_id === $ownOrderId)) continue;
             $receipt = DB::table($table)->where('order_id',$hold->order_id);
             if ($code === 'CA') {
                 $receipt->where('shipment_id',$hold->shipment_id)->where('dry_run',false)->where('status','tracking_staged')

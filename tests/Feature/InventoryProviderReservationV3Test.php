@@ -43,6 +43,8 @@ final class InventoryProviderReservationV3Test extends TestCase
         self::assertSame(0, Calc::calculate(10,1,0,100));
         self::assertSame(0, Calc::calculate(0,0,5,0));
         self::assertSame(2, Calc::calculate(12,8,4,8,2));
+        self::assertSame(4, Calc::calculate(12,0,4,8,8));
+        self::assertSame(9, Calc::calculate(36,0,27,27,27));
         self::assertSame(3, Calc::calculate(10,8,null,0,0,1));
     }
 
@@ -97,6 +99,20 @@ final class InventoryProviderReservationV3Test extends TestCase
             self::assertNotEmpty($gate->dispatchBlockers($oneMore,$code));
         }
         Http::assertNothingSent();
+    }
+
+    public function test_committing_older_provider_covered_reservation_does_not_reintroduce_false_stockout(): void
+    {
+        foreach([['CA',12,4,8,4],['US-NY',36,27,27,9]] as [$code,$qoh,$free,$held,$usable]) {
+            [$w,$p,$stock,$old,$reservation]=$this->fixture($code,$qoh,$free,$held);
+            DB::transaction(fn()=>app(InventoryReservationRepository::class)->commit($reservation['id'],null));
+            self::assertSame(0,$stock->fresh()->quantity_reserved);
+            self::assertSame($qoh,$stock->fresh()->quantity_on_hand);
+            self::assertSame($free,$stock->fresh()->provider_available_quantity);
+            self::assertSame($usable,app(Calc::class)->forRow($stock->fresh(),$code));
+            $row=collect(app(InventoryAvailabilityReader::class)->forProductIds([$p->id])[$p->id])->firstWhere('warehouse_id',$w->id);
+            self::assertSame($usable,$row['quantity_available']);
+        }
     }
 
     public function test_actual_batch_preview_endpoints_accept_five_recovered_synthetic_orders_without_writes(): void
