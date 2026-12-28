@@ -28,19 +28,30 @@ final class InventoryProviderReservationConcurrencyTest extends TestCase
             $ids[]=$o->id;
         }
         $children=[];
+        $database = DB::connection()->getDatabaseName();
         foreach($ids as $id){
-            $expr='try { app(\\App\\Modules\\Inventory\\Application\\InventoryReservationService::class)->reserveAsSystem('.$id.','.$w->id.',"race-'.$id.'"); echo "RESERVE_OK"; } catch (\\App\\Modules\\Inventory\\Application\\InventoryStockUnavailable $e) { echo "STOCK_BLOCK"; }';
-            $p=proc_open([PHP_BINARY,'artisan','tinker','--execute='.$expr],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,base_path());
+            $expr='require "vendor/autoload.php"; $app=require "bootstrap/app.php"; $app->make(\\Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); '
+                .'if (app()->environment() !== "testing" || config("database.connections.mysql.database") !== '.var_export($database,true).') { echo "UNSAFE_TEST_DB"; exit(3); } '
+                .'try { app(\\App\\Modules\\Inventory\\Application\\InventoryReservationService::class)->reserveAsSystem('.$id.','.$w->id.',"race-'.$id.'"); echo "RESERVE_OK"; } '
+                .'catch (\\App\\Modules\\Inventory\\Application\\InventoryStockUnavailable $e) { echo "STOCK_BLOCK"; } '
+                .'catch (\\Throwable $e) { echo get_class($e).": ".$e->getMessage(); exit(4); }';
+            $config=config('database.connections.mysql');
+            $env=array_merge(getenv(),['APP_ENV'=>'testing','APP_KEY'=>(string)config('app.key'),'DB_CONNECTION'=>'mysql',
+                'DB_HOST'=>(string)$config['host'],'DB_PORT'=>(string)$config['port'],'DB_DATABASE'=>$database,
+                'DB_USERNAME'=>(string)$config['username'],'DB_PASSWORD'=>(string)$config['password'],'DB_URL'=>'',
+                'CACHE_STORE'=>'array','QUEUE_CONNECTION'=>'sync','SESSION_DRIVER'=>'array','MAIL_MAILER'=>'array']);
+            $p=proc_open([PHP_BINARY,'-r',$expr],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,base_path(),$env);
             self::assertIsResource($p);
             fclose($pipes[0]);
             $children[]=[$p,$pipes];
         }
         $results=[];
         foreach($children as [$proc,$pipes]){
-            $results[]=stream_get_contents($pipes[1]);
+            $stdout=stream_get_contents($pipes[1]);
+            $results[]=$stdout;
             $err=stream_get_contents($pipes[2]);
             fclose($pipes[1]);fclose($pipes[2]);
-            self::assertSame(0,proc_close($proc),$err);
+            self::assertSame(0,proc_close($proc),$stdout.' '.$err);
         }
         self::assertSame(1,count(array_filter($results,fn($r)=>str_contains($r,'RESERVE_OK'))));
         self::assertSame(1,count(array_filter($results,fn($r)=>str_contains($r,'STOCK_BLOCK'))));
