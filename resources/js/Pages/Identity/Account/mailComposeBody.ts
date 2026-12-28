@@ -47,3 +47,23 @@ export function inlinePreviewHtml(html:string,items:ComposeAttachment[]){
         return item?.preview&&/^data:image\/(?:png|jpeg|gif);base64,[A-Za-z0-9+/=]+$/.test(item.preview)?'src="'+item.preview+'"':whole
     })
 }
+
+export async function encodeComposeAttachments(items:ComposeAttachment[]){
+    if(items.length>8||items.reduce((n,f)=>n+f.file.size,0)>5242880)throw Error('附件与正文图片合计最多 8 件、5 MB')
+    return Promise.all(items.map(async item=>{
+        const data=await new Promise<string>((resolve,reject)=>{
+            const reader=new FileReader()
+            reader.onload=()=>resolve(String(reader.result).split(',')[1]||'')
+            reader.onerror=()=>reject(Error('附件读取失败'))
+            reader.readAsDataURL(item.file)
+        })
+        return {name:item.file.name,data,...(item.cid?{cid:item.cid,mime:item.file.type}:{})}
+    }))
+}
+
+export type SentAttachmentPart={part:number;name:string;size:number;inline:boolean}
+export function sentAttachmentLinks(items:SentAttachmentPart[]|undefined,prefix:string){
+    if(!Array.isArray(items)||items.length>8)return []
+    return items.filter(x=>x&&Number.isInteger(x.part)&&x.part>=1&&x.part<=8&&typeof x.name==='string')
+        .map(x=>({id:x.part,label:x.name,href:prefix+'/'+x.part}))
+}

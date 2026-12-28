@@ -1,0 +1,9 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:system-ui;margin:0;background:#f4f5f8}*{box-sizing:border-box}button,input,textarea,select{font:inherit}</style>
+<div id="fixture"></div><script type="module">
+import {createApp,h} from 'vue'
+import MailWorkspace from '../../../resources/js/Pages/Identity/Account/MailWorkspace.vue'
+import GretaAliasWorkspace from '../../../resources/js/Pages/Identity/Account/GretaAliasWorkspace.vue'
+const params=new URLSearchParams(location.search),greta=params.get('mode')==='greta',enabled=params.get('enabled')!=='false'
+createApp({render:()=>greta?h(GretaAliasWorkspace,{address:'greta@beyourlover.com',canCompose:true,attachmentsEnabled:enabled}):h(MailWorkspace,{account:{id:'fixture',address:'support@example.test',send:true,manage:false,sync_days:2,enabled:true,support_readonly:true,send_address:'vita@beyourlover.com'},canOrders:true,signatureEnabled:true,inlineImagesEnabled:enabled,specialAttachmentsEnabled:enabled})}).mount('#fixture')
+</script></html>

@@ -14,7 +14,7 @@ import DraftMailSignature from './components/DraftMailSignature.vue'
 import MailFrequentContacts from './components/MailFrequentContacts.vue'
 import { buildOutgoingMail } from './mailOutgoingHtml'
 import MailComposeEditor from './components/MailComposeEditor.vue'
-import { inlinePreviewHtml, type ComposeAttachment } from './mailComposeBody'
+import { encodeComposeAttachments, inlinePreviewHtml, sentAttachmentLinks, type ComposeAttachment, type SentAttachmentPart } from './mailComposeBody'
 import MailTicketManualFlow from './components/MailTicketManualFlow.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
@@ -43,6 +43,10 @@ type Row = {
     reply_target_error?: string | null
     text?: string | null
     body_html?: string | null
+    inline_preview?: string | null
+    attachment_count?: number
+    attachment_parts?: SentAttachmentPart[]
+    inline_preview_limited?: boolean
     format?: "html" | "plain" | null
     folder?: 'inbox' | 'sent'
     unread?: boolean | null
@@ -65,6 +69,7 @@ const props = defineProps<{
     customerCommunicationEnabled?: boolean
     signatureEnabled?: boolean
     inlineImagesEnabled?: boolean
+    specialAttachmentsEnabled?: boolean
     statusIconsEnabled?: boolean
     readOnlySupport?: boolean
     initialFolder?: string
@@ -294,7 +299,7 @@ const viewMessage = computed<ExmailMessage | undefined>(() => {
         return { id: o.id, subject: o.subject || '发送记录', status: states[o.state || ''] || o.state,
             ...mailTime(o.date_header), direction: 'outbox', person:sendMode.value.vita ? '收件人：' + o.to : o.from,address:sendMode.value.vita ? o.from : o.to,
             labels:[...(sendMode.value.vita ? [{text:'发件人：' + o.from}] : []), ...(o.format?[{text:o.format==='html'?'HTML · SMTP 接受不等于送达':'纯文本 · SMTP 接受不等于送达'}]:[])],
-            body:o.state==='accepted'&&o.text?o.text:sendFailureText(o.failure_reason,o.smtp_code,o.state)||'发送记录反映提交状态；SMTP 接受不代表对方已收到。',bodyHtml:o.state==='accepted'?o.body_html||null:null }
+            body:o.state==='accepted'&&o.text?o.text:sendFailureText(o.failure_reason,o.smtp_code,o.state)||'发送记录反映提交状态；SMTP 接受不代表对方已收到。',bodyHtml:o.state==='accepted'?o.inline_preview||o.body_html||null:null,attachments:o.state==='accepted'?sentAttachmentLinks(o.attachment_parts,base+'/outbox/'+encodeURIComponent(o.id)+'/attachments'):[] }
     }
     const m = selected.value
     if (!m) {
@@ -700,7 +705,7 @@ async function loadCustomer(address?:string,append=false){
         customerOrders.value=Array.isArray(data.order_options)?data.order_options:[]
         customerComplete.value=data.complete===true;customerSenderRecent.value=data.sender_recent_only===true
         if(selected.value&&data.member_ids.includes(selected.value.id))conversationBodies.value={...conversationBodies.value,[selected.value.id]:selected.value}
-        if(openedOutbox.value&&next.has('reply:'+openedOutbox.value.id))conversationBodies.value={...conversationBodies.value,['reply:'+openedOutbox.value.id]:{text:openedOutbox.value.text??undefined,body_html:openedOutbox.value.body_html??undefined,from:openedOutbox.value.from,to:openedOutbox.value.to,subject:openedOutbox.value.subject,attachments:[]}}
+        if(openedOutbox.value&&next.has('reply:'+openedOutbox.value.id))conversationBodies.value={...conversationBodies.value,['reply:'+openedOutbox.value.id]:{text:openedOutbox.value.text??undefined,body_html:openedOutbox.value.inline_preview??openedOutbox.value.body_html??undefined,from:openedOutbox.value.from,to:openedOutbox.value.to,subject:openedOutbox.value.subject,attachments:[]}}
     }catch(e){
         if(!current())return
         if(axios.isAxiosError(e)&&e.response?.status===404){closeReader();readCache.clear();notice.value='原邮件已不可用。';return}
@@ -1196,7 +1201,7 @@ async function loadDraftSignature(key:string){
 type SendKind='reply'|'forward'|'compose'
 type SendState='unknown'|'not_claimed'|'pending'|'uncertain'|'failed'|'accepted'|'cancelled'
 type SendPayload={idempotency_key:string;message:{to:string[];cc:string[];bcc:string[];subject:string;body:string;body_html:string;attachments:{name:string;data:string;cid?:string;mime?:string}[]};reply_to?:string;forward_source?:string}
-type DraftSnapshot={draft:typeof draft.value;mode:string;quote:string;quoteHtml:string;quoteAttribution:string;signature:typeof signature.value}
+type DraftSnapshot={draft:typeof draft.value;mode:string;quote:string;quoteHtml:string;quoteAttribution:string;signature:typeof signature.value;files?:ComposeAttachment[]}
 type SendOperation={key:string;kind:SendKind;source:string|null;at:number;state:SendState;job?:string;failureReason?:string|null;smtpCode?:number|null;payload?:SendPayload;snapshot?:DraftSnapshot}
 const RECOVERY_TTL=48*60*60*1000
 const storageKey=authId.value==null?'':'byl-mail-send-identities-v1:'+authId.value+':'+props.account.id
@@ -1285,7 +1290,7 @@ async function backgroundRecovery(signal:AbortSignal){
 function captureOperation(payload:SendPayload):SendOperation{
     const kind:SendKind=panel.value==='回复'?'reply':panel.value==='转发'?'forward':'compose'
     const op:SendOperation={key:payload.idempotency_key,kind,source:kind==='compose'?null:selected.value!.id,at:Date.now(),state:'unknown',payload,
-        snapshot:{draft:{...draft.value},mode:panel.value,quote:quote.value,quoteHtml:quoteHtml.value,quoteAttribution:quoteAttribution.value,signature:signature.value?{...signature.value}:null}}
+        snapshot:{draft:{...draft.value},mode:panel.value,quote:quote.value,quoteHtml:quoteHtml.value,quoteAttribution:quoteAttribution.value,signature:signature.value?{...signature.value}:null,files:[...files.value]}}
     pendingSends.value=[...pendingSends.value,op];persistOperations()
     return op
 }
@@ -1331,7 +1336,7 @@ function restoreFailed(op:SendOperation){
     const saved=op.snapshot
     if(!saved){panel.value='';notice.value='原发送已确认失败，可重新编辑邮件。';return}
     open(saved.mode);draft.value={...saved.draft,key:crypto.randomUUID()}
-    uncertain.value=false;confirmation.value=false;outgoing.value=null;files.value=[];include.value=[]
+    uncertain.value=false;confirmation.value=false;outgoing.value=null;files.value=(saved.files||[]).slice();include.value=[]
     quote.value=saved.quote;quoteHtml.value=saved.quoteHtml;quoteAttribution.value=saved.quoteAttribution
     signature.value=saved.signature;signatureLoading.value=false;signatureError.value=''
     notice.value='已恢复原草稿，修正后请重新确认发送。'
@@ -1383,16 +1388,15 @@ function compose(mode: string) {
     void loadDraftSignature(draft.value.key)
 }
 const attachment = (part: number) => base + '/messages/' + selected.value!.id + '/attachments/' + part
-async function encoded(file: Blob) {
-    return new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result).split(',')[1])
-        reader.onerror = () => reject(new Error('附件读取失败'))
-        reader.readAsDataURL(file)
-    })
+function composeCapabilityError() {
+    if (files.value.length && props.account.send_address && !props.specialAttachmentsEnabled) return '当前发件通道未启用附件，请保留草稿，移除附件或稍后重试。'
+    if (files.value.some(f => f.cid) && !props.inlineImagesEnabled) return '当前发件通道未启用正文图片，请保留草稿，移除正文图片或稍后重试。'
+    return ''
 }
 function confirmCompose() {
     if (!props.account.send || !props.account.enabled || uncertain.value || busy.value || imageReading.value) return
+    const capabilityError = composeCapabilityError()
+    if (capabilityError) { error.value=capabilityError;return }
     if (panel.value === '转发' && sendMode.value.vita && !draft.value.body.trim() && !quote.value && !quoteHtml.value) { error.value='请输入转发说明或保留原邮件正文。';return }
     if (panel.value === '回复' && sendMode.value.vita) {
         const target=replyRecipient(selected.value,activeRow.value?.folder || view.value,true)
@@ -1415,7 +1419,9 @@ async function send() {
         if (target.warning || d.to.trim().toLowerCase()!==target.recipient.toLowerCase()) throw new Error(target.warning || '回复地址已变化，请重新确认。')
     }
     const addresses = (s: string) => s.split(/[,;，；\s]+/).filter(Boolean)
-    const items = props.account.send_address ? [] : [...files.value]
+    const capabilityError = composeCapabilityError()
+    if (capabilityError) { error.value=capabilityError;confirmation.value=false;return }
+    const items = [...files.value]
     const check = () => {
         if (items.length > 8 || items.reduce((n, f) => n + f.file.size, 0) > 5242880)
             throw new Error('附件最多 8 件，合计 5 MB')
@@ -1426,7 +1432,7 @@ async function send() {
         items.push({file:new File([blob], selected.value!.attachments.find((a) => a.part === part)!.name)})
         check()
     }
-    const attachments = await Promise.all(items.map(async (f) => ({ name: f.file.name, data: await encoded(f.file), ...(f.cid?{cid:f.cid,mime:f.file.type}:{}) })))
+    const attachments = await encodeComposeAttachments(items)
     const message = {
         to: addresses(d.to),
         cc: addresses(d.cc),
@@ -1580,6 +1586,7 @@ async function send() {
         </template>
       </template>
       <template #reader-extra>
+        <p v-if="openedOutbox?.inline_preview_limited" class="mail-notice" role="status">部分正文图片超过阅读预览限制，仍可在下方下载原始图片。</p>
         <div v-if="selected && !loadingMessage" class="reader-extra">
           <button v-if="conversationEnabled&&!conversationMode&&!conversationError&&!conversationLoading" type="button" class="exmail-button" :disabled="busy||!!panel" @click="run(refreshConversation)">刷新会话</button>
           <p v-if="conversationError" role="status">{{ conversationError }} <button class="exmail-button" type="button" @click="loadConversation(selected.id)">重新读取会话</button></p>
@@ -1752,7 +1759,7 @@ async function send() {
                             </details>
                             <label class="field"
                                 >主题<input v-model="draft.subject" required maxlength="250" /></label
-                            ><MailComposeEditor :key="draft.key" v-model="draft.body" v-model:rich="draft.rich" v-model:files="files" :allow-attachments="!account.send_address" :allow-inline-images="inlineImagesEnabled && !account.send_address" :forwarded-count="include.length" :disabled="uncertain" @update:reading="imageReading=$event" />
+                            ><MailComposeEditor :key="draft.key" v-model="draft.body" v-model:rich="draft.rich" v-model:files="files" :allow-attachments="!account.send_address || specialAttachmentsEnabled" :allow-inline-images="inlineImagesEnabled && (!account.send_address || specialAttachmentsEnabled)" :forwarded-count="include.length" :disabled="uncertain" @update:reading="imageReading=$event" />
                             <DraftMailSignature :key="draft.key" :signature="signature" :loading="signatureLoading" :error="signatureError" @remove="omitSignature" />
                             <MailReplyQuote v-if="quote || quoteHtml" :html="quoteHtml" :plain="quote"
                                 :attribution="quoteAttribution" @remove="clearQuote" />
