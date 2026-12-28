@@ -39,7 +39,7 @@ final class RestockGapWorkflowTest extends TestCase
         $w=Warehouse::query()->where('code','US-LA')->first()??Warehouse::create(['slug'=>'gap-la','code'=>'US-LA','name'=>'MOREPLUS','country_code'=>'US','is_active'=>true]);
         $w->update(['is_active'=>true,'replenishment_lead_time_days'=>50]);
         $p=Product::create(['sku'=>'RESTOCK-GAP-TEST','name'=>'Synthetic fixture','is_active'=>true]);
-        $stock=WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>60,'quantity_reserved'=>0]);
+        $stock=WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>60,'quantity_reserved'=>0,'provider_available_quantity'=>60,'provider_stock_synced_at'=>now()]);
         $o=DB::table('orders')->insertGetId(['internal_order_number'=>'GAP-DEMAND-1','source_type'=>'woocommerce','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'shipped']);
         DB::table('order_items')->insert(['order_id'=>$o,'product_id'=>$p->id,'product_summary'=>'Fixture','sku'=>$p->sku,'quantity'=>360,'unit_price'=>1,'line_revenue'=>360]);
         DB::table('shipments')->insert(['order_id'=>$o,'warehouse_id'=>$w->id,'shipment_status'=>'shipped','carrier'=>'TEST','tracking_number'=>'GAP-DEMAND-1','shipped_at'=>now()]);
@@ -82,7 +82,7 @@ final class RestockGapWorkflowTest extends TestCase
         $w=Warehouse::query()->where('code','US-LA')->first()??Warehouse::create(['slug'=>'gap-la','code'=>'US-LA','name'=>'MOREPLUS','country_code'=>'US','is_active'=>true]);
         $w->update(['is_active'=>true,'replenishment_lead_time_days'=>50]);
         $p=Product::create(['sku'=>'SCOPE-TEST','name'=>'Synthetic scope fixture','is_active'=>true]);
-        $stock=WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>60,'quantity_reserved'=>0]);
+        $stock=WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>60,'quantity_reserved'=>0,'provider_available_quantity'=>60,'provider_stock_synced_at'=>now()]);
         $o=DB::table('orders')->insertGetId(['internal_order_number'=>'SCOPE-DEMAND-1','source_type'=>'woocommerce','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'shipped']);
         DB::table('order_items')->insert(['order_id'=>$o,'product_id'=>$p->id,'product_summary'=>'Fixture','sku'=>$p->sku,'quantity'=>360,'unit_price'=>1,'line_revenue'=>360]);
         DB::table('shipments')->insert(['order_id'=>$o,'warehouse_id'=>$w->id,'shipment_status'=>'shipped','carrier'=>'TEST','tracking_number'=>'SCOPE-DEMAND-1','shipped_at'=>now()]);
@@ -121,7 +121,7 @@ final class RestockGapWorkflowTest extends TestCase
         $off=[...$default,'warehouse_ids'=>[]];$preview=$this->postJson($url.'/preview',$off)->assertOk()->json();
         $this->postJson($url,[...$off,'revision'=>$preview['revision'],'token'=>$preview['token'],'confirmed'=>true])->assertOk();self::assertSame('paused',$row()->state);
         $p2=Product::create(['sku'=>'SCOPE-NEW','name'=>'New synthetic product','is_active'=>true]);
-        WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p2->id,'quantity_on_hand'=>0,'quantity_reserved'=>0]);
+        WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p2->id,'quantity_on_hand'=>0,'quantity_reserved'=>0,'provider_available_quantity'=>0,'provider_stock_synced_at'=>now()]);
         DB::table('order_items')->insert(['order_id'=>$o,'product_id'=>$p2->id,'product_summary'=>'New fixture','sku'=>$p2->sku,'quantity'=>360,'unit_price'=>1,'line_revenue'=>360]);
         $selected=[...$default,'warehouse_ids'=>[$w->id],'mode'=>'selected','product_ids'=>[$p->id]];
         $preview=$this->postJson($url.'/preview',$selected)->assertOk()->json();
@@ -141,7 +141,7 @@ final class RestockGapWorkflowTest extends TestCase
         $w=Warehouse::where('code','US-LA')->firstOrFail();$w->update(['is_active'=>true]);
         $p=Product::create(['sku'=>'SINGLE-1','name'=>'Fixture','is_active'=>true]);
         $b=Product::create(['sku'=>'SINGLE-1 & SINGLE-2','name'=>'Bundle','is_active'=>true]);
-        foreach([$p,$b] as $product){WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$product->id,'quantity_on_hand'=>0,'expected_restock_qty'=>20]);}
+        foreach([$p,$b] as $product){WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$product->id,'quantity_on_hand'=>0,'provider_available_quantity'=>0,'provider_stock_synced_at'=>now(),'expected_restock_qty'=>20]);}
         $o=DB::table('orders')->insertGetId(['internal_order_number'=>'MULTI-DEMAND-1','source_type'=>'woocommerce','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'shipped']);
         foreach([$p,$b] as $product)DB::table('order_items')->insert(['order_id'=>$o,'product_id'=>$product->id,'product_summary'=>'Fixture','sku'=>$product->sku,'quantity'=>360,'unit_price'=>1,'line_revenue'=>360]);
         DB::table('shipments')->insert(['order_id'=>$o,'warehouse_id'=>$w->id,'shipment_status'=>'shipped','carrier'=>'TEST','tracking_number'=>'MULTI-DEMAND-1','shipped_at'=>now()]);
