@@ -145,7 +145,7 @@ const columns: ColDef<GridListRow>[] = [
     cellRenderer: GlobalGridCell, cellRendererParams: { mode: 'link', hrefFor: (row: GridListRow) => String(row.order_url) } }),
   gridColumn({ colId: 'contact', field: 'contact', headerName: '订单联络人', width: 140 }),
   gridColumn({ colId: 'external_number', field: 'external_number', headerName: '来源单号', width: 188 }),
-  gridColumn({ colId: 'tracking_number', field: 'tracking_number', headerName: '当前物流编号', width: 190 }),
+  gridColumn({ colId: 'tracking_number', field: 'tracking_number', headerName: '当前物流编号', width: 190, hide: true }),
   gridColumn({ colId: 'kind', field: 'kind', headerName: '订单类型', width: 140 }),
   gridColumn({ colId: 'collaboration_partner', field: 'collaboration_partner', headerName: '合作商', width: 160 }),
   gridColumn({ colId: 'status', field: 'status', headerName: '真实订单状态', width: 154,
