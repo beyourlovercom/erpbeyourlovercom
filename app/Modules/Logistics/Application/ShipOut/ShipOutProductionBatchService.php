@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application\ShipOut;
 
+use App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy;
 use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\FulfillmentPaymentGate;
 use App\Modules\Logistics\Application\WarehouseExceptionResolution;
@@ -194,12 +195,13 @@ final class ShipOutProductionBatchService
                         ->whereIn('marker', ['stockout', 'domestic_stockout']))))
             ->count();
 
-        $items = Order::query()->whereIn('id',$ids)->with('items','shipment.warehouse')->orderBy('id')->get()
-            ->map(fn($order)=>[
-                'order_id'=>(int)$order->id,'order_no'=>(string)$order->erp_order_id,'ready'=>true,'blockers'=>[],
-                'stock_details'=>\App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::advisory($order,'US-LA'),
+        $items = Order::query()->whereIn('id', $ids)->with('items', 'shipment.warehouse')->orderBy('id')->get()
+            ->map(fn ($order) => [
+                'order_id' => (int) $order->id, 'order_no' => (string) $order->erp_order_id, 'ready' => true, 'blockers' => [],
+                'stock_details' => ExternalWarehouseInventoryPolicy::advisory($order, 'US-LA'),
             ])->all();
-        $advisories = count(array_filter($items,fn($row)=>$row['stock_details']!==[]));
+        $advisories = count(array_filter($items, fn ($row) => $row['stock_details'] !== []));
+
         return [
             'ids' => $ids,
             'revisions' => $revisions,

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application\ShipOut;
 
+use App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy;
 use App\Modules\Logistics\Application\AllocationDispatchFence;
 use App\Modules\Logistics\Application\WarehouseFinalSkuResolver;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionInventoryAudit;
@@ -166,11 +167,13 @@ final class ShipOutProductionCanaryPreflight
         }
 
         // A verified physical SKU remains mandatory; numeric stock is advisory.
-        $allMapped = $order->items->every(fn($item) => $this->finalSkus->mapped((int)$item->product_id,(int)$order->shipment->warehouse_id) !== null);
+        $allMapped = $order->items->every(fn ($item) => $this->finalSkus->mapped((int) $item->product_id, (int) $order->shipment->warehouse_id) !== null);
         try {
             $snapshot = $this->inventory->snapshot();
         } catch (\Throwable $error) {
-            if (!$allMapped) throw $error;
+            if (! $allMapped) {
+                throw $error;
+            }
             $snapshot = null;
         }
         if ($snapshot !== null && (($snapshot['warehouse_id'] ?? null) !== self::WAREHOUSE
@@ -182,7 +185,7 @@ final class ShipOutProductionCanaryPreflight
         foreach ($snapshot['stock_rows'] ?? [] as $row) {
             if (! is_array($row) || ! ($row['in_product_catalog'] ?? false)
                 || (string) ($row['product_status'] ?? '') !== '1'
-) {
+            ) {
                 continue;
             }
             $providerSku = trim((string) ($row['provider_sku'] ?? ''));
@@ -223,11 +226,13 @@ final class ShipOutProductionCanaryPreflight
                     throw new RuntimeException('SHIPOUT_R10_ERP_SKU_UNVERIFIED');
                 }
                 $exactRows = $eligibleByExactSku[strtoupper($finalSku)] ?? [];
-                if (count($exactRows) > 1) throw new RuntimeException('SHIPOUT_R10_PHYSICAL_SKU_AMBIGUOUS');
+                if (count($exactRows) > 1) {
+                    throw new RuntimeException('SHIPOUT_R10_PHYSICAL_SKU_AMBIGUOUS');
+                }
                 if (count($exactRows) === 0 && ($mapping === null || strcasecmp($mapping, $finalSku) !== 0)) {
                     throw new RuntimeException('SHIPOUT_R10_ERP_SKU_UNVERIFIED');
                 }
-                $choice = $exactRows[0] ?? ['omsSku'=>$mapping,'available'=>null];
+                $choice = $exactRows[0] ?? ['omsSku' => $mapping, 'available' => null];
             } else {
                 $erpSku = trim((string) $item->sku);
                 if (filled($item->resolved_fulfillment_sku) && strcasecmp($erpSku, trim((string) $item->resolved_fulfillment_sku)) !== 0) {
@@ -338,7 +343,7 @@ final class ShipOutProductionCanaryPreflight
                 'warehouse_id' => self::WAREHOUSE,
                 'shipping_mode' => '9',
                 'items' => $items,
-                'stock_details' => \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::advisory($order,'US-LA'),
+                'stock_details' => ExternalWarehouseInventoryPolicy::advisory($order, 'US-LA'),
                 'payload_hash' => $hash,
             ],
         ];
