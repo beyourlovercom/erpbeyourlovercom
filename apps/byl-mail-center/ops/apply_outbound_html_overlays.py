@@ -18,10 +18,11 @@ def protocols(root,core):
     edit(root/"protocols.py",[
         ('("cc", "bcc", "attachments"))','("cc", "bcc", "attachments", "body_html"))'),
         ('    result["body"] = body\n','    result["body"] = body\n    if "body_html" in data:\n        from mail_outbound_html import validate_outbound_html\n        result["body_html"] = validate_outbound_html(data["body_html"])\n'),
-        ('    msg.set_content(validated["body"])\n','    msg.set_content(validated["body"])\n    if "body_html" in validated:\n        msg.add_alternative(validated["body_html"], subtype="html")\n')])
+        ('    msg.set_content(validated["body"])\n','    msg.set_content(validated["body"])\n    if "body_html" in validated:\n        from mail_outbound_html import embed_company_signature_assets\n        html_body, signature_assets = embed_company_signature_assets(validated["body_html"])\n        msg.add_alternative(html_body, subtype="html")\n        if signature_assets:\n            html = msg.get_body(preferencelist=("html",))\n            for cid, data in signature_assets:\n                html.add_related(data, maintype="image", subtype="png", cid="<"+cid+">", disposition="inline")\n')])
     shutil.copyfile(core/"mail_outbound_html.py",root/"mail_outbound_html.py")
-    if not (root/"mail_html.py").exists():
-        shutil.copyfile(core/"mail_html.py",root/"mail_html.py")
+    # The current validator imports the shared fixed-signature asset registry.
+    shutil.copyfile(core/"mail_html.py",root/"mail_html.py")
+    shutil.copyfile(core/"signature_icons.json",root/"signature_icons.json")
 
 def vita(root):
     edit(root/"vita_send.py",[

@@ -86,10 +86,11 @@ final class MailCenterHotCache
                 $out[$field] = $data[$field];
             }
         }
-        // Native projection can include embedded CID image bytes. Preserve safe text fallback.
+        // Keep fixed signature markers (no bytes), but never turn a valid rich
+        // message with actual CID raster bytes into a cached plain-text-only body.
+        // Such messages remain cold details; no raw MIME or attachment bytes are cached.
         if (isset($out['body_html']) && preg_match('~(?:data\s*:|base64,|cid:)~i', $out['body_html'])) {
-            unset($out['body_html']);
-            $out['html_not_rendered'] = true;
+            return null;
         }
         $out['attachments'] = [];
         foreach (array_slice(is_array($data['attachments'] ?? null) ? $data['attachments'] : [], 0, 100) as $part) {
@@ -116,7 +117,7 @@ final class MailCenterHotCache
             if (! $store->get($this->key($actor, $mailbox, 'lease'))) {
                 return null;
             }
-            $cipher = $store->get($this->key($actor, $mailbox, $message));
+            $cipher = $store->get($this->key($actor, $mailbox, 'detail:v3:'.$message));
             if (! is_string($cipher)) {
                 return null;
             }
@@ -140,7 +141,7 @@ final class MailCenterHotCache
         try {
             $store = $this->store();
             if (in_array($gateway['status'] ?? null, [403, 404], true)) {
-                $store->forget($this->key($actor, $mailbox, $message));
+                $store->forget($this->key($actor, $mailbox, 'detail:v3:'.$message));
                 if ($gateway['status'] === 403) {
                     $store->forget($this->key($actor, $mailbox, 'lease'));
                 }
@@ -164,7 +165,7 @@ final class MailCenterHotCache
                 return;
             }
             $row = ['actor' => (int) $actor->id, 'mailbox' => $mailbox, 'message' => $message, 'received_at' => $at, 'expires_at' => $expires, 'data' => $data];
-            $store->put($this->key($actor, $mailbox, $message), Crypt::encryptString(json_encode($row, JSON_THROW_ON_ERROR)), $ttl);
+            $store->put($this->key($actor, $mailbox, 'detail:v3:'.$message), Crypt::encryptString(json_encode($row, JSON_THROW_ON_ERROR)), $ttl);
             // A recent successful signed provider read proves that actor's read scope.
             $store->put($this->key($actor, $mailbox, 'lease'), true, self::LEASE);
         } catch (Throwable) {/* Cold read still works if the cache is unavailable. */

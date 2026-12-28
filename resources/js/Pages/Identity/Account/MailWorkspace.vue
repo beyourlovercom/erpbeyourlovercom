@@ -19,7 +19,7 @@ import MailTicketManualFlow from './components/MailTicketManualFlow.vue'
 import SupportTicketSuggestion from './components/SupportTicketSuggestion.vue'
 import { orderDetailPath } from './components/mailOrderDestination'
 import type { ExmailAction, ExmailMessage, ExmailRow, MailTicketAssociation, MailTicketLink } from './components/exmailWorkspaceTypes'
-import { mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
+import { mailForwardAttribution, mailQuoteAttribution, mailSenderPresentation, mailSnippet, makeMailQuote } from './mailWorkspacePresentation'
 import { replyRecipient, sendFailureText } from './mailReplyRecipient'
 import { createMailReadCache } from './mailReadCache'
 import { syncRequestReadback, validSyncReceipt, trustedMailTime, type SyncReceipt, type SyncRequestState, type MailTimeEvidence } from './mailSyncPresentation'
@@ -1367,7 +1367,7 @@ function compose(mode: string) {
         bcc: '',
         subject: m && (reply || forward) ? (reply ? (/^re:/i.test(m.subject) ? '' : 'Re: ') : 'Fwd: ') + m.subject : '',
         rich:'',
-        body: forward && m && !sendMode.value.vita ? '\n\n---------- 转发邮件 ----------\n' + m.from + '\n' + m.subject + '\n' + m.text : '',
+        body: '',
     }
     if (reply && m) {
         if (target.warning) error.value = target.warning
@@ -1375,10 +1375,10 @@ function compose(mode: string) {
         quoteHtml.value = typeof m.body_html === 'string' ? m.body_html : ''
         quoteAttribution.value = mailQuoteAttribution(m.from, m.date_header)
     }
-    if (forward && m && sendMode.value.vita) {
-        quote.value = makeMailQuote(m.from, m.date_header, m.text)
+    if (forward && m) {
+        quoteAttribution.value = mailForwardAttribution(m.from, m.date_header, m.subject, m.to || '')
+        quote.value = makeMailQuote(m.from, m.date_header, m.text, quoteAttribution.value)
         quoteHtml.value = typeof m.body_html === 'string' ? m.body_html : ''
-        quoteAttribution.value = mailQuoteAttribution(m.from, m.date_header)
     }
     void loadDraftSignature(draft.value.key)
 }
@@ -1393,7 +1393,7 @@ async function encoded(file: Blob) {
 }
 function confirmCompose() {
     if (!props.account.send || !props.account.enabled || uncertain.value || busy.value || imageReading.value) return
-    if (panel.value === '转发' && sendMode.value.vita && !draft.value.body.trim() && !quote.value && !quoteHtml.value) { error.value='请输入转发说明或保留原邮件正文。';return }
+    if (panel.value === '转发' && !draft.value.body.trim() && !quote.value && !quoteHtml.value) { error.value='请输入转发说明或保留原邮件正文。';return }
     if (panel.value === '回复' && sendMode.value.vita) {
         const target=replyRecipient(selected.value,activeRow.value?.folder || view.value,true)
         if (target.warning || draft.value.to.trim().toLowerCase()!==target.recipient.toLowerCase()) {
@@ -1403,7 +1403,7 @@ function confirmCompose() {
     if(signatureLoading.value||signatureError.value){error.value='请等签名读取完成，或选择本封不附签名。';return}
     if(files.value.length+include.value.length>8||files.value.reduce((n,f)=>n+f.file.size,0)>5242880){error.value='附件与正文图片合计最多 8 件、5 MB';return}
     error.value = ''
-    try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'',panel.value==='转发' && sendMode.value.vita,draft.value.rich) }
+    try { outgoing.value = buildOutgoingMail(draft.value.body,quote.value,quoteHtml.value,quoteAttribution.value,signature.value||'',panel.value==='转发',draft.value.rich) }
     catch(e) { error.value=e instanceof Error?e.message:'邮件预览失败';return }
     confirmation.value = true
 }

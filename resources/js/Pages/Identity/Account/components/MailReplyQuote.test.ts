@@ -26,7 +26,7 @@ describe('Reply quote original-format preview', () => {
         expect(w.text()).toContain('发送时保留原格式引用')
         await w.get('.mail-html-toolbar button').trigger('click')
         expect(w.find('iframe').exists()).toBe(false)
-        expect(w.get('.mail-html-plain').text()).toContain('> Original plain line')
+        expect(w.get('.mail-html-plain').text()).toContain('Original plain line')
         expect(w.get('.mail-html-plain').text()).not.toContain(attribution)
         await w.get('.mail-html-toolbar button').trigger('click')
         expect(w.find('iframe').exists()).toBe(true)

@@ -11,7 +11,8 @@ from html.parser import HTMLParser
 from html import escape
 import re
 from urllib.parse import urlsplit
-from mail_html import TAGS, VOID, SIZE, STYLE, PROPS, safe_style
+from mail_html import TAGS, VOID, SIZE, STYLE, PROPS, safe_style, signature_icon_name, signature_icon_data, signature_icon_cid
+import base64
 
 MAX_OUTBOUND_HTML = 250_000
 ALLOWED_TAGS = TAGS
@@ -75,7 +76,7 @@ class ConfirmedHtml(HTMLParser):
         if signature_node:
             self.signature_active = True
             self.signature_seen = True
-        if tag == "img" and not self.signature_active and any(t == "blockquote" for t, _ in self.stack):
+        if tag == "img" and not self.signature_active and any(t == "blockquote" for t, _ in self.stack) and not (str(dict(attrs).get("src","")).startswith("cid:") and signature_icon_name(str(dict(attrs).get("src","")))):
             raise ValueError("image inside outgoing quote")
         seen = set()
         for name, value in attrs:
@@ -86,6 +87,8 @@ class ConfirmedHtml(HTMLParser):
                 continue
             if tag == "img" and name == "src":
                 if self.signature_active and value in SIGNATURE_ICON_URLS:
+                    continue
+                if value.startswith("cid:") and signature_icon_name(value):
                     continue
                 if not self.signature_active and value.startswith("cid:") and value[4:] in self.inline_ids and value[4:] not in self.inline_seen:
                     self.inline_seen.add(value[4:])
@@ -165,3 +168,27 @@ def text_html_block(text):
                 pass
         output.append(safe.replace("\n","<br>"))
     return '<div style="white-space:pre-wrap;overflow-wrap:anywhere">'+"".join(output)+"</div>"
+
+
+def embed_company_signature_assets(html):
+    """Translate only approved brand raster image tags to deterministic MIME CID.
+    The confirmed body remains immutable; MIME transport uses local static pixels.
+    """
+    edits=[]; names=[]
+    offsets=[0]
+    for line in html.splitlines(keepends=True):offsets.append(offsets[-1]+len(line))
+    class Assets(HTMLParser):
+        def handle_starttag(self,tag,attrs):
+            if tag!="img":return
+            source=dict(attrs).get("src","")
+            name=signature_icon_name(source)
+            if not name:return
+            if name not in names:names.append(name)
+            line,col=self.getpos();start=offsets[line-1]+col
+            old=self.get_starttag_text()
+            replacement="<img"+"".join(" "+k+'="'+escape("cid:"+signature_icon_cid(name) if k=="src" else v,quote=True)+'"' for k,v in attrs)+">"
+            edits.append((start,start+len(old),replacement))
+        def handle_startendtag(self,tag,attrs):self.handle_starttag(tag,attrs)
+    parser=Assets();parser.feed(html);parser.close()
+    for start,end,replacement in reversed(edits):html=html[:start]+replacement+html[end:]
+    return html,[(signature_icon_cid(name),base64.b64decode(signature_icon_data(name).split(",",1)[1],validate=True)) for name in names]

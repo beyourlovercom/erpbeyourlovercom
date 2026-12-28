@@ -36,7 +36,7 @@ final class MailCenterHotCacheTest extends TestCase
     private function response(): array
     {
         return ['status' => 200, 'data' => ['subject' => 'Private synthetic subject', 'text' => 'Synthetic body', 'from' => 'example@example.test',
-            'body_html' => '<p>Example</p><img src="data:image/png;base64,abc">', 'attachments' => [['part' => 1, 'name' => 'sample.txt', 'type' => 'text/plain', 'data' => 'PRIVATE BYTES']],
+            'body_html' => '<p>Example</p><img data-byl-signature-icon="email-icon01.png">', 'attachments' => [['part' => 1, 'name' => 'sample.txt', 'type' => 'text/plain', 'data' => 'PRIVATE BYTES']],
             'raw' => 'private raw', 'credential' => 'private credential']];
     }
 
@@ -48,11 +48,11 @@ final class MailCenterHotCacheTest extends TestCase
         $v = $c->get($this->vita, $this->mailbox, $this->id);
         $this->assertSame('Synthetic body', $v['text']);
         $this->assertSame([['part' => 1, 'name' => 'sample.txt', 'type' => 'text/plain']], $v['attachments']);
-        $this->assertArrayNotHasKey('body_html', $v);
-        $this->assertTrue($v['html_not_rendered']);
+        $this->assertStringContainsString('data-byl-signature-icon', $v['body_html']);
+        $this->assertStringNotContainsString('base64,', $v['body_html']);
         $this->assertArrayNotHasKey('raw', $v);
         $this->assertArrayNotHasKey('credential', $v);
-        $key = 'mailhot:v2:'.hash_hmac('sha256', $this->vita->id.'|'.$this->mailbox.'|'.$this->id, (string) config('app.key'));
+        $key = 'mailhot:v2:'.hash_hmac('sha256', $this->vita->id.'|'.$this->mailbox.'|detail:v3:'.$this->id, (string) config('app.key'));
         $cipher = Cache::store('array')->get($key);
         $this->assertIsString($cipher);
         $this->assertStringNotContainsString('Synthetic body', $cipher);
@@ -60,6 +60,15 @@ final class MailCenterHotCacheTest extends TestCase
         $this->assertNull($c->get($other, $this->mailbox, $this->id));
         $this->assertNull($c->get($this->vita, str_repeat('c', 32), $this->id));
         $this->assertDatabaseCount('mail_center_read_marks', 0);
+    }
+
+    public function test_actual_cid_detail_remains_cold_not_plain_only(): void
+    {
+        $c = app(MailCenterHotCache::class);
+        $response = $this->response();
+        $response['data']['body_html'] = '<p>Original</p><img src="data:image/png;base64,abc">';
+        $c->remember($this->vita,$this->mailbox,$this->id,$response);
+        $this->assertNull($c->get($this->vita,$this->mailbox,$this->id));
     }
 
     public function test_revocation_and_lease_fail_closed(): void
@@ -192,7 +201,7 @@ final class MailCenterHotCacheTest extends TestCase
         }
         sort($times);
         fwrite(STDOUT,'Volatile Redis synthetic cache p50='.round($times[49],2).'ms p95='.round($times[94],2)."ms\n");
-        $key = 'mailhot:v2:'.hash_hmac('sha256',$this->vita->id.'|'.$this->mailbox.'|'.$this->id,(string) config('app.key'));
+        $key = 'mailhot:v2:'.hash_hmac('sha256',$this->vita->id.'|'.$this->mailbox.'|detail:v3:'.$this->id,(string) config('app.key'));
         $this->assertStringNotContainsString('Synthetic body',Cache::store('mail_hot')->get($key));
         $this->assertSame('mail_hot',config('cache.stores.mail_hot.connection'));
     }

@@ -43,7 +43,9 @@ describe('delegated mailbox original-format parity',()=>{
             await flushPromises()
             const [url,payload]=transport.post.mock.calls[0]
             expect(url).toBe('/exmail/greta/send')
-            expect(preview).toContain(payload.body_html)
+            expect(preview).toContain("Greta approved fixture signature")
+            expect(preview).toContain("data:image/png;base64,")
+            expect(preview).not.toContain("https://www.beyourlover.com/wp-content/uploads")
             expect(payload.body_html.split('Greta approved fixture signature')).toHaveLength(2)
             expect(payload.body_html).toContain('data-byl-signature="v1"')
             expect(payload.body_html).toContain('<img src="https://www.beyourlover.com/wp-content/uploads/2025/08/email-icon07.png"')

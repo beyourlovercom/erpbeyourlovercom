@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import MailHtmlBody from './MailHtmlBody.vue'
+import { plainQuoteBody } from '../mailWorkspacePresentation'
 
 const props = withDefaults(defineProps<{ html?: string; plain?: string; attribution: string; confirm?: boolean }>(), {
     html: '', plain: '', confirm: false,
@@ -9,8 +10,7 @@ const emit = defineEmits<{ remove: [] }>()
 const expanded = ref(false)
 const hasQuote = computed(() => props.confirm ? Boolean(props.plain) : Boolean(props.html || props.plain))
 watch(hasQuote, value => { if (!value) expanded.value = false })
-const plainBody = computed(() => props.plain.startsWith(props.attribution + '\n')
-    ? props.plain.slice(props.attribution.length + 1) : props.plain)
+const plainBody = computed(() => props.confirm ? props.plain : plainQuoteBody(props.plain,props.attribution))
 function updateExpanded(event: Event) { expanded.value = (event.currentTarget as HTMLDetailsElement).open }
 </script>
 <template>
@@ -21,9 +21,9 @@ function updateExpanded(event: Event) { expanded.value = (event.currentTarget as
                 <p class="reply-attribution">{{ attribution }}</p>
                 <!-- body_html is the same inert, bounded projection used in the reader,
                      not the original untrusted sender HTML. Never v-html this string. -->
-                <MailHtmlBody v-if="html && !confirm" :html="html" :plain="plainBody || null" />
+                <MailHtmlBody v-if="html && !confirm" :html="html" :plain="plainBody || null" disable-remote />
                 <pre v-else>{{ plainBody }}</pre>
-                <small v-if="html && !confirm" class="reply-quote-note">发送时保留原格式引用；原邮件图片与附件不会自动附带。</small>
+                <small v-if="html && !confirm" class="reply-quote-note">发送时保留原格式引用；公司固定签名图标将内嵌；其他原邮件图片与附件不会自动附带。</small>
             </div>
         </details>
         <button v-if="!confirm" type="button" @click="emit('remove')">移除引用</button>

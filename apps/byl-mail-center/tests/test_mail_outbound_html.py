@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from protocols import prepare,envelope
 from mail_outbound_html import validate_outbound_html,text_html_block,SIGNATURE_ICON_BASE,SIGNATURE_ICON_URLS
-from mail_html import safe_message_html
+from mail_html import safe_message_html, signature_icon_cid, signature_icon_data, safe_remote_image
 
 class OutboundHtmlTests(unittest.TestCase):
     def test_exact_confirmed_html_and_plain_mime_with_explicit_attachment(self):
@@ -75,12 +75,39 @@ class OutboundHtmlTests(unittest.TestCase):
         self.assertEqual(validate_outbound_html(html),html)
         _,raw=envelope("sender@example.test","job",prepare({"to":["recipient@example.test"],"subject":"Fixture","body":"Reply\nAndy","body_html":html}))
         msg=BytesParser(policy=policy.default).parsebytes(raw)
-        self.assertEqual(msg.get_body(("html",)).get_content().rstrip("\r\n"),html)
-        self.assertEqual(list(msg.iter_attachments()),[])
-        # Incoming / quote readers still do not fetch these external URLs.
+        transport=msg.get_body(("html",)).get_content().rstrip("\r\n")
+        self.assertNotIn(SIGNATURE_ICON_BASE,transport)
+        related=[p for p in msg.walk() if p.get_content_type()=="image/png"]
+        self.assertEqual(len(related),7)
+        for part in related:
+            cid=str(part["Content-ID"]).strip("<>")
+            name=cid.removeprefix("byl-signature-").removesuffix("@signature.local")
+            self.assertIn("cid:"+signature_icon_cid(name),transport)
+            self.assertEqual(part.get_payload(decode=True),base64.b64decode(signature_icon_data(name).split(",",1)[1]))
+        # Incoming / quote readers never fetch these URLs; display cached/attached exact pixels.
         projected=safe_message_html(msg)
         self.assertNotIn(SIGNATURE_ICON_BASE,projected)
         self.assertNotIn("display:flex",projected)
+        self.assertEqual(projected.count("data-byl-signature-icon="),7)
+
+
+    def test_cached_company_signature_and_explicit_remote_metadata(self):
+        msg=EmailMessage()
+        msg.set_content("plain")
+        msg.add_alternative('<p>Original <b>formatted</b></p><img src="http://www.beyourlover.com/wp-content/uploads/2025/08/email-icon01.png"><img alt="External" src="https://cdn.example.com/picture.png?x=1"><img src="https://127.0.0.1/private"><img src="https://host.local/secret"><img src="https://user:pass@cdn.example.com/x">',subtype="html")
+        html=safe_message_html(msg)
+        self.assertIn('data-byl-signature-icon="email-icon01.png"',html)
+        self.assertIn('data-byl-remote-image="https://cdn.example.com/picture.png?x=1"',html)
+        self.assertNotIn('src="https:',html)
+        for bad in ("127.0.0.1","host.local","user:pass"):
+            self.assertNotIn(bad,html)
+        self.assertIsNone(safe_remote_image("https://cdn.example.com:444/x"))
+        quote='<blockquote>Original<img src="cid:'+signature_icon_cid("email-icon01.png")+'"></blockquote>'
+        self.assertEqual(validate_outbound_html(quote),quote)
+        _,raw=envelope("sender@example.test","job",prepare({"to":["recipient@example.test"],"subject":"Fixture","body":"Original","body_html":quote}))
+        parsed=BytesParser(policy=policy.default).parsebytes(raw)
+        self.assertEqual(len([p for p in parsed.walk() if p.get_content_type()=="image/png"]),1)
+        self.assertIn('data-byl-signature-icon="email-icon01.png"',safe_message_html(parsed))
 
     def test_images_and_extra_layout_restricted_to_single_top_level_signature(self):
         valid=SIGNATURE_ICON_BASE+"email-icon07.png"

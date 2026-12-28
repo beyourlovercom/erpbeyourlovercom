@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="fixture"></div><script type="module">
+import {createApp,h,ref} from 'vue'
+import MailHtmlBody from '../../../resources/js/Pages/Identity/Account/components/MailHtmlBody.vue'
+import MailReplyQuote from '../../../resources/js/Pages/Identity/Account/components/MailReplyQuote.vue'
+import {buildOutgoingMail} from '../../../resources/js/Pages/Identity/Account/mailOutgoingHtml.ts'
+import {makeMailQuote,mailForwardAttribution} from '../../../resources/js/Pages/Identity/Account/mailWorkspacePresentation.ts'
+const attr=mailForwardAttribution('Synthetic sender','2026-12-26','Synthetic subject','Synthetic receiver')
+const source='<div><b>Original rich format</b></div><img data-byl-signature-icon="email-icon01.png" width="18"><span data-byl-remote-image="https://cdn.example.com/picture.png">External raster</span>'
+const q=makeMailQuote('','','First line\n> literal marker',attr)
+const generated=buildOutgoingMail('',q,source,attr,'',true)
+createApp({setup(){const changed=ref(false);return()=>h('main',{style:'max-width:100%;min-width:0'},[
+h('button',{onClick:()=>changed.value=true},'Next message'),
+h(MailHtmlBody,{html:changed.value?'<p>Next synthetic</p>':source,plain:'Plain original'}),
+h(MailReplyQuote,{attribution:attr,plain:q,html:source}),
+h(MailHtmlBody,{html:generated.html,plain:generated.plain,outgoing:true})
+])}}).mount('#fixture')
+</script></html>
