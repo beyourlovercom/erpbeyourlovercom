@@ -757,13 +757,14 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         $this->assertSame('pending',$o->shipment()->first()->shipment_status);
     }
 
-    public function test_insufficient_local_warehouse_inventory_blocks_dispatch(): void
+    public function test_insufficient_local_warehouse_inventory_is_advisory_for_dispatch(): void
     {
         $o=$this->orderFixture();
         WarehouseInventory::query()->update(['quantity_on_hand'=>0]);
         $p=app(SingleOrderDispatch::class)->preview($o->id);
-        $this->assertContains('insufficient_warehouse_stock:SAME-SKU',$p['blockers']);
-        $this->assertFalse($p['ready_for_remote_check']);
+        $this->assertNotContains('insufficient_warehouse_stock:SAME-SKU',$p['blockers']);
+        $this->assertTrue($p['ready_for_remote_check']);
+        $this->assertSame('PROVIDER_STOCK_UNKNOWN',$p['stock_details'][0]['code']);
     }
 
     public function test_missing_oms_binding_blocks_preflight(): void
@@ -1249,23 +1250,52 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         Http::assertNotSent(fn($request)=>str_contains($request->url(),'outboundOrder/create'));
     }
 
-    public function test_batch_with_creation_flags_on_still_blocks_without_fresh_applied_v2_stock(): void
+    public function test_batch_with_creation_flags_on_allows_explicit_canary_despite_stale_stock(): void
     {
-        $o = $this->orderFixture();
-        // This fixture normally creates a fresh applied snapshot; make it stale
-        // to prove a create is forbidden even when both dispatch flags are ON.
+        $o=$this->orderFixture();
         XlwmsInventorySnapshot::query()->where('warehouse_id', $o->shipment->warehouse_id)
             ->update(['fetched_at' => now()->subMinutes(10)]);
-        config()->set('xlwms.warehouse_batch_dispatch_enabled', true);
-        config()->set('xlwms.live_dispatch_enabled', true);
-        config()->set('xlwms.live_order_id', $o->id);
+        WarehouseInventory::query()->where('warehouse_id',$o->shipment->warehouse_id)->update(['provider_stock_synced_at'=>null]);
+        config()->set('xlwms.warehouse_batch_dispatch_enabled',true);
+        config()->set('xlwms.live_dispatch_enabled',true);
+        config()->set('xlwms.live_order_id',$o->id);
         Http::preventStrayRequests();
-        Http::fake(fn ($request) => str_contains($request->url(), 'outboundOrder/detail')
-            ? Http::response(['code' => 200, 'data' => []])
-            : Http::response(['code' => 200, 'data' => ['records' => [], 'total' => 0]]));
-        $result = app(WarehouseBatchDispatch::class)->run(7);
-        $this->assertSame('preflight_blocked', $result['results'][0]['code']);
-        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'outboundOrder/create'));
+        $created=false;
+        Http::fake(function ($request) use ($o,&$created) {
+            $url=$request->url();
+            if(str_contains($url,'outboundOrder/detail')) return Http::response(['code'=>200,'data'=>[]]);
+            if(str_contains($url,'outboundOrder/pageList')) return Http::response([
+                'code'=>200,'data'=>$created
+                    ? ['records'=>[['outboundOrderNo'=>'OMS-AUTO-LOW-01','whCode'=>'OMS-US-SM',
+                        'thirdOrderNo'=>'BYL-ERP-'.$o->id,'platformOrderNo'=>$o->external_order_number,
+                        'status'=>2]],'total'=>1]
+                    : ['records'=>[],'total'=>0],
+            ]);
+            if(str_contains($url,'logistics/channel/list')) return Http::response(['code'=>200,'data'=>[['channelCode'=>'No_Shipping_Service','whCodes'=>[]]]]);
+            if(str_contains($url,'product/pagelist')) return Http::response(['code'=>200,'data'=>['records'=>[['sku'=>'SAME-SKU','approveStatus'=>2]]]]);
+            if(str_contains($url,'outboundOrder/create')) {
+                $created=true;
+                return Http::response(['code'=>200,'data'=>[['thirdOrderNo'=>'BYL-ERP-'.$o->id,
+                    'success'=>true,'orderNo'=>'OMS-AUTO-LOW-01']]]);
+            }
+            return Http::response(['code'=>500]);
+        });
+        $r=app(WarehouseBatchDispatch::class)->run(7);
+        $this->assertSame('draft_unverified', $r['results'][0]['code']);
+        $attempt=XlwmsDispatchAttempt::query()->where('order_id',$o->id)->firstOrFail();
+        $this->assertSame('batch_draft_unverified',$attempt->state);
+        $this->assertSame('OMS_NOT_IN_DRAFT',$attempt->failure_code);
+        $this->assertSame('2',$attempt->oms_status_code);
+        $projection=\App\Modules\Logistics\Application\WarehouseDispatchStatus::from('pending',$attempt);
+        $this->assertSame('exception',$projection['status']);
+        $this->assertSame('OMS-AUTO-LOW-01',$projection['oms_order_no']);
+        Http::assertSent(fn($req)=>str_contains($req->url(),'outboundOrder/create')
+            && (is_object($req['data'][0]) ? $req['data'][0]->logisticsChannel : $req['data'][0]['logisticsChannel']) === 'No_Shipping_Service');
+        $this->assertSame('pending', $o->fresh()->shipment->shipment_status);
+        $this->assertSame('USPS', $o->fresh()->shipment->carrier);
+        $this->assertNull($o->fresh()->shipment->tracking_number);
+        $this->assertSame(1,count(Http::recorded(fn($r)=>str_contains($r->url(),"outboundOrder/create"))));
+        Http::assertSentCount(7);
     }
 
     public function test_global_sku_isolation_allows_verified_order_with_unrelated_zero_stock_unknown_sku(): void
@@ -1292,8 +1322,7 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         self::assertNotContains('OMS_SNAPSHOT_STOCK_INVALID',$healthy['blockers']);
         self::assertNotContains('OMS_SNAPSHOT_STOCK_INSUFFICIENT',$healthy['blockers']);
 
-        // A second order with a *different* unapproved product must still
-        // fail even though its warehouse has verified SKU(s).
+        // A canonical ERP SKU without provider stock evidence is advisory, not a numeric gate.
         $unknown=Product::query()->firstOrCreate(['sku'=>'UNRECEIVED-UNVERIFIED'],[
             'name'=>'Unknown','is_active'=>true,
         ]);
@@ -1303,15 +1332,17 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         ]);
         $real->forceFill(['product_id'=>$unknown->id,'sku'=>'UNRECEIVED-UNVERIFIED'])->save();
         $blocked=$svc->forOrder($order->fresh(),true);
-        self::assertContains('OMS_SNAPSHOT_STOCK_INSUFFICIENT',$blocked['blockers']);
+        self::assertSame([], $blocked['blockers']);
+        self::assertSame('PROVIDER_STOCK_UNKNOWN',$blocked['stock_details'][0]['code']);
 
-        // Live OMS freshness is not a per-SKU exception.
+        // Stale provider observation must not become a numeric gate.
         $snapshot->forceFill(['fetched_at'=>now()->subMinutes(10)])->save();
         $stale=$svc->forOrder($order->fresh(),true);
-        self::assertContains('OMS_SNAPSHOT_NOT_FRESH',$stale['blockers']);
+        self::assertSame([], $stale['blockers']);
+        self::assertSame('PROVIDER_STOCK_UNKNOWN',$stale['stock_details'][0]['code']);
     }
 
-    public function test_preflight_uses_latest_observation_time_not_highest_snapshot_id(): void
+    public function test_preflight_stock_observation_changes_do_not_change_exact_dispatch_identity(): void
     {
         $o = $this->orderFixture();
         $warehouseId = $o->shipment->warehouse_id;
@@ -1330,15 +1361,15 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
             ->forOrder($o->fresh(), true);
         $this->assertNotContains('OMS_SNAPSHOT_NOT_FRESH', $preview['blockers']);
         $this->assertNotContains('OMS_SNAPSHOT_NOT_RECONCILED', $preview['blockers']);
-        // This fixture has no provider inventory lots, so the remaining stock
-        // coverage gate must still refuse an actual outbound CREATE.
-        $this->assertContains('OMS_SNAPSHOT_STOCK_INVALID', $preview['blockers']);
+        $this->assertSame([], $preview['blockers']);
+        $this->assertSame('PROVIDER_STOCK_UNKNOWN',$preview['stock_details'][0]['code']);
 
-        // A newer un-applied observation must still fail closed.
+        // A newer un-applied observation must not change authorized payload identity.
         $laterCandidate->update(['fetched_at' => now()]);
         $blocked = app(\App\Modules\Logistics\Application\Xlwms\SingleOrderPreview::class)
             ->forOrder($o->fresh(), true);
-        $this->assertContains('OMS_SNAPSHOT_NOT_RECONCILED', $blocked['blockers']);
+        $this->assertSame([], $blocked['blockers']);
+        $this->assertSame($preview['payload_hash'],$blocked['payload_hash']);
     }
 
     public function test_batch_existing_order_wrong_sku_quantity_blocks_tracking_write(): void
@@ -2132,12 +2163,13 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         $service=app(\App\Modules\Logistics\Application\Xlwms\ReshipmentPreview::class);
         $ready=$service->forOrder($o->id,$uuid,true);
         $this->assertSame([],$ready['blockers']);
-        $this->assertSame('scoped_fresh_oms_inventory',$ready['stock_evidence_mode']);
+        $this->assertSame('provider_advisory',$ready['stock_evidence_mode']);
         $this->assertTrue($ready['ready_for_review']);
         // The same blocked source does not authorize other orders or callers.
         config()->set('xlwms.reissue_request_id','wrong-uuid');
         $notAuthorized=$service->forOrder($o->id,$uuid,true);
-        $this->assertContains('OMS_SNAPSHOT_NOT_RECONCILED',$notAuthorized['blockers']);
+        $this->assertFalse($notAuthorized['existing_reissue']['can_create_oms']);
+        $this->assertTrue($notAuthorized['ready_for_review']);
     }
 
 
@@ -2165,12 +2197,12 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         $preview = app(\App\Modules\Logistics\Application\Xlwms\ReshipmentPreview::class)
             ->forOrder($order->id, $requestId, true);
         $this->assertSame('USSM-FINAL-SKU', $preview['items'][0]['sku']);
-        $this->assertSame('scoped_fresh_oms_inventory', $preview['stock_evidence_mode']);
+        $this->assertSame('provider_advisory', $preview['stock_evidence_mode']);
         $this->assertTrue($preview['ready_for_review']);
         Http::assertNotSent(fn ($request) => str_contains($request->url(), 'outboundOrder/create'));
     }
 
-    public function test_target_stock_gate_fails_on_stale_or_insufficient_or_mismatched_oms_sku(): void
+    public function test_target_stock_advisory_does_not_block_on_stale_or_insufficient_or_unreconciled_snapshot(): void
     {
         [$o,$uuid]=$this->reissueFixture();
         $snapshot=XlwmsInventorySnapshot::where('warehouse_id',$o->shipment->warehouse_id)->sole();
@@ -2181,12 +2213,12 @@ final class XlwmsSingleOrderDispatchTest extends TestCase
         $service=app(\App\Modules\Logistics\Application\Xlwms\ReshipmentPreview::class);
         $row=$snapshot->rows()->where('provider_sku','SAME-SKU')->sole();
         $row->forceFill(['oms_available'=>0,'oms_total'=>0,'oms_locked'=>0])->save();
-        $this->assertContains('OMS_SNAPSHOT_NOT_RECONCILED',$service->forOrder($o->id,$uuid,true)['blockers']);
+        $this->assertSame([],$service->forOrder($o->id,$uuid,true)['blockers']);
         $row->forceFill(['oms_available'=>10,'oms_total'=>10,'oms_locked'=>0,'resolution_status'=>'blocked'])->save();
-        $this->assertContains('OMS_SNAPSHOT_NOT_RECONCILED',$service->forOrder($o->id,$uuid,true)['blockers']);
+        $this->assertSame([],$service->forOrder($o->id,$uuid,true)['blockers']);
         $row->forceFill(['resolution_status'=>'matched'])->save();
         $snapshot->forceFill(['updated_at'=>now()->subMinutes(5)])->save();
-        $this->assertContains('OMS_SNAPSHOT_NOT_RECONCILED',$service->forOrder($o->id,$uuid,true)['blockers']);
+        $this->assertSame([],$service->forOrder($o->id,$uuid,true)['blockers']);
         $this->assertSame('shipped',$o->fresh()->shipment->shipment_status);
         Http::assertNotSent(fn($r)=>str_contains($r->url(),'outboundOrder/create'));
     }

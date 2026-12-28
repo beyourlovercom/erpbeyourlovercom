@@ -470,7 +470,7 @@ final class DeTianyunOutboundBatchTest extends TestCase
         ];
     }
 
-    public function test_de_preflight_rejects_only_unproven_or_insufficient_order_items_and_stale_source(): void
+    public function test_de_preflight_only_warns_for_unknown_low_or_stale_provider_stock(): void
     {
         config()->set('inventory_sku_gate.enabled', true);
         config()->set('xlwms.de_authoritative_auto_apply_enabled', true);
@@ -502,10 +502,16 @@ final class DeTianyunOutboundBatchTest extends TestCase
         $preview = app(\App\Modules\Logistics\Application\Xlwms\SingleOrderPreview::class);
         self::assertSame([], $preview->forOrder($good, true, false, 'DE')['blockers']);
         foreach ([$bad, $mixed, $tooMany] as $order) {
-            self::assertContains('OMS_SNAPSHOT_STOCK_INSUFFICIENT', $preview->forOrder($order, true, false, 'DE')['blockers']);
+            $result = $preview->forOrder($order, true, false, 'DE');
+            self::assertSame([], $result['blockers']);
+            self::assertNotEmpty($result['stock_details']);
         }
-        $snapshot->forceFill(['fetched_at' => now()->subMinutes(3)])->save();
-        self::assertContains('OMS_SNAPSHOT_NOT_FRESH', $preview->forOrder($good, true, false, 'DE')['blockers']);
+        $result = $preview->forOrder($tooMany, true, false, 'DE');
+        self::assertContains(['code'=>'PROVIDER_STOCK_LOW','sku'=>'DE-EXISTING','required'=>10,'available'=>8], $result['stock_details']);
+        WarehouseInventory::where('warehouse_id', $warehouseId)->update(['provider_stock_synced_at'=>null]);
+        $result = $preview->forOrder($good, true, false, 'DE');
+        self::assertSame([], $result['blockers']);
+        self::assertSame('PROVIDER_STOCK_UNKNOWN', $result['stock_details'][0]['code']);
         Http::assertNothingSent();
     }
 
