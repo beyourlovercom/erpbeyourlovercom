@@ -425,7 +425,7 @@ final class ShipOutSandboxDispatchServiceTest extends TestCase
         $verified=app(ShipOutProviderSkuStockVerifier::class)->verify($o,$payload,'TEST-W');
         $this->assertSame([['omsSku'=>'MOREPLUS-UAT-PHYSICAL','qty'=>1]],
             $verified[0]['shipmentForms'][0]['productList']);
-        Http::assertSentCount(2);
+        Http::assertSentCount(1);
     }
 
     public function test_stock_preflight_preserves_verified_final_sku_even_when_source_is_also_in_provider_catalog(): void
@@ -461,7 +461,7 @@ final class ShipOutSandboxDispatchServiceTest extends TestCase
         $verified = app(ShipOutProviderSkuStockVerifier::class)->verify($order, $payload, 'TEST-W');
         $this->assertSame([['omsSku' => $final, 'qty' => 1]],
             $verified[0]['shipmentForms'][0]['productList']);
-        Http::assertSentCount(2);
+        Http::assertSentCount(1);
     }
 
     public function test_stock_preflight_cannot_substitute_source_when_verified_final_sku_is_missing_at_provider(): void
@@ -494,12 +494,12 @@ final class ShipOutSandboxDispatchServiceTest extends TestCase
         try {
             app(ShipOutProviderSkuStockVerifier::class)->verify($order, $payload, 'TEST-W');
         } finally {
-            Http::assertSentCount(2);
+            Http::assertSentCount(1);
             $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
         }
     }
 
-    public function test_stock_preflight_no_available_qty_fails_closed_without_dispatch(): void
+    public function test_stock_preflight_zero_available_qty_keeps_verified_identity(): void
     {
         $this->enable();
         config()->set('shipout.sandbox_inventory_preflight_enabled',true);
@@ -517,15 +517,12 @@ final class ShipOutSandboxDispatchServiceTest extends TestCase
                 ]],
             ]],200));
         Http::preventStrayRequests();
-        $this->expectExceptionMessage('SHIPOUT_PROVIDER_SKU_OUT_OF_STOCK');
-        try {
-            app(ShipOutSandboxDispatchService::class)->dispatchApprovedOrder(
-                $o->id,'2026-10-30'
-            );
-        } finally {
-            Http::assertSentCount(2);
-            $this->assertDatabaseCount('shipout_dispatch_attempts',0);
-        }
+        $payload=app(ShipOutOutboundPayloadFactory::class)->fromApprovedOrder($o,'TEST-W','2026-10-30','9');
+        $verified=app(ShipOutProviderSkuStockVerifier::class)->verify($o,$payload,'TEST-W');
+        $this->assertSame([['omsSku'=>'SHIPOUT-LOCAL-TEST','qty'=>1]],$verified[0]['shipmentForms'][0]['productList']);
+        Http::assertSentCount(1);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+        $this->assertDatabaseCount('shipout_dispatch_attempts',0);
     }
 
     public function test_stock_preflight_missing_client_org_fails_before_provider_request(): void
@@ -582,7 +579,7 @@ final class ShipOutSandboxDispatchServiceTest extends TestCase
         }
     }
 
-    public function test_stock_preflight_two_line_order_blocks_if_one_sku_has_insufficient_stock(): void
+    public function test_stock_preflight_two_line_order_keeps_exact_quantities_despite_low_stock(): void
     {
         $this->enable();
         config()->set('shipout.sandbox_inventory_preflight_enabled',true);
@@ -611,13 +608,12 @@ final class ShipOutSandboxDispatchServiceTest extends TestCase
                 ],
             ]],200));
         Http::preventStrayRequests();
-        $this->expectExceptionMessage('SHIPOUT_PROVIDER_SKU_OUT_OF_STOCK');
-        try {
-            app(ShipOutSandboxDispatchService::class)->dispatchApprovedOrder($o->id,'2026-10-30');
-        } finally {
-            Http::assertSentCount(2);
-            $this->assertDatabaseCount('shipout_dispatch_attempts',0);
-        }
+        $payload=app(ShipOutOutboundPayloadFactory::class)->fromApprovedOrder($o,'TEST-W','2026-10-30','9');
+        $verified=app(ShipOutProviderSkuStockVerifier::class)->verify($o,$payload,'TEST-W');
+        $this->assertSame([['omsSku'=>'SHIPOUT-LOCAL-TEST','qty'=>1],['omsSku'=>'SHIPOUT-SECOND-TEST','qty'=>2]],$verified[0]['shipmentForms'][0]['productList']);
+        Http::assertSentCount(1);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+        $this->assertDatabaseCount('shipout_dispatch_attempts',0);
     }
 
     public function test_dede_unapproved_order_blocks_before_any_api_call(): void

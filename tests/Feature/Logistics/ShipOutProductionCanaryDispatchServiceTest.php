@@ -361,16 +361,11 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
     }
 
-    public function test_r10_missing_available_stock_blocks_without_post(): void
+    public function test_r10_zero_provider_stock_allows_identity_preflight_without_post(): void
     {
         $order = $this->order();
         $this->fakeProvider(0);
-        try {
-            $this->preflight($order);
-            $this->fail('No physical stock must block');
-        } catch (RuntimeException $e) {
-            $this->assertSame('SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE', $e->getMessage());
-        }
+        $this->assertNotEmpty($this->preflight($order));
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
         $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
     }
@@ -383,7 +378,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
             $this->preflight($order);
             $this->fail('Unverified physical SKU must block');
         } catch (RuntimeException $e) {
-            $this->assertSame('SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE', $e->getMessage());
+            $this->assertSame('SHIPOUT_R10_ERP_SKU_UNVERIFIED', $e->getMessage());
         }
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
         $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
@@ -409,7 +404,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
             $this->preflight($order);
             $this->fail('Pink color must never be fulfilled from generic stock');
         } catch (RuntimeException $e) {
-            $this->assertSame('SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE', $e->getMessage());
+            $this->assertSame('SHIPOUT_R10_ERP_SKU_UNVERIFIED', $e->getMessage());
         }
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
         $this->assertDatabaseCount('shipout_dispatch_attempts', 0);
@@ -462,7 +457,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
             $this->preflight($order);
             $this->fail('Without explicit pair approval alias substitution must block');
         } catch (RuntimeException $e) {
-            $this->assertSame('SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE', $e->getMessage());
+            $this->assertSame('SHIPOUT_R10_ERP_SKU_UNVERIFIED', $e->getMessage());
         }
 
         config()->set('shipout.production_verified_alias_pairs', 'BY489A-Lubes=>BY489A');
@@ -557,7 +552,7 @@ final class ShipOutProductionCanaryDispatchServiceTest extends TestCase
             $this->preflight($order);
             $this->fail('Stale canonical SKU approval must never dispatch');
         } catch (RuntimeException $e) {
-            $this->assertSame('SHIPOUT_R10_PHYSICAL_SKU_NOT_AVAILABLE', $e->getMessage());
+            $this->assertSame('SHIPOUT_R10_ERP_SKU_UNVERIFIED', $e->getMessage());
         }
         Http::assertNotSent(fn ($r) => $r->method() === 'POST');
     }
