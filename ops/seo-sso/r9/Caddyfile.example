@@ -1,0 +1,45 @@
+{
+    admin off
+    auto_https off
+    persist_config off
+}
+http://:4351 {
+    bind 127.0.0.1
+    route {
+        @wrong not header Host seo.beyourlover.com
+        respond @wrong 403
+        @proof not header X-Andy-R9-Proof {$ANDY_SEO_R9_UPSTREAM_PROOF}
+        respond @proof 403
+        header {
+            Cache-Control "private, no-store"
+            X-Robots-Tag "noindex, nofollow"
+            X-Content-Type-Options "nosniff"
+            -Server
+        }
+        @blocked path_regexp restricted (?i)^/(config|install|includes|controllers|libs|data|tmp|tests|api|mcp|\.git)(/|$)|/\.|\.(sql|ini|cnf|log|md|xml|lock|ya?ml|bak|txt)$|^/plugins/.*\.php$|^/__andy_dispatch\.php$
+        respond @blocked 403
+        @php path_regexp main ^/([A-Za-z0-9_-]+\.php)?$
+        handle @php {
+            rewrite * /__andy_dispatch.php
+            reverse_proxy 127.0.0.1:4352 {
+                transport fastcgi {
+                    root {$ANDY_SEO_R9_NATIVE_ROOT}
+                    env ANDY_ORIGINAL_URI {http.request.orig_uri}
+                    env ANDY_R9_UPSTREAM_PROOF {$ANDY_SEO_R9_UPSTREAM_PROOF}
+                    env HTTP_PROXY ""
+                    env HTTPS on
+                    env HTTP_X_FORWARDED_PROTO https
+                    env HTTP_HOST seo.beyourlover.com
+                    dial_timeout 2s
+                    read_timeout 25s
+                    write_timeout 10s
+                }
+            }
+        }
+        @assets path_regexp static ^/manifest\.json$|^/(css|js|images|fonts|themes|jquery-ui)/[A-Za-z0-9_./-]+\.(css|js|png|jpg|jpeg|gif|svg|woff2?|ttf|eot|ico|webp|avif)$
+        file_server @assets {
+            root {$ANDY_SEO_R9_NATIVE_ROOT}
+        }
+        respond 404
+    }
+}

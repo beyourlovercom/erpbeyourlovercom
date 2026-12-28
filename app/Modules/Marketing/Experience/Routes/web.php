@@ -4,6 +4,9 @@ use App\Modules\Kol\Experience\Controllers\KolEmailCenterController;
 use App\Modules\Kol\Experience\Controllers\WooEmailManagementController;
 use App\Modules\Marketing\Experience\Controllers\BlogPublicationController;
 use App\Modules\Marketing\Experience\Controllers\MarketingController;
+use App\Modules\Marketing\Experience\Controllers\SeoNativeEntryController;
+use App\Modules\Marketing\Experience\Controllers\SeoSsoGatewayController;
+use App\Modules\Products\Experience\Controllers\ProductReviewCenterController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['web', 'auth'])->group(function (): void {
@@ -12,18 +15,18 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
 Route::middleware(['web', 'auth', 'can:marketing.view'])->group(function (): void {
     Route::get('/marketing', [MarketingController::class, 'overview'])->name('shell.marketing');
-    Route::get('/seo', \App\Modules\Marketing\Experience\Controllers\SeoNativeEntryController::class)->name('seo.native.entry');
+    Route::get('/seo', SeoNativeEntryController::class)->name('seo.native.entry');
     Route::middleware('can:marketing.operate')->prefix('marketing/reviews')->group(function (): void {
-        Route::get('/', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'index'])->name('marketing.reviews');
-        Route::post('/pull', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'pull'])->middleware('can:sync.operate')->name('marketing.reviews.pull');
-        Route::post('/draft', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'draft'])->name('marketing.reviews.draft');
-        Route::post('/plan', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'plan'])->name('marketing.reviews.plan');
-        Route::get('/template', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'template'])->name('marketing.reviews.template');
-        Route::post('/import-drafts', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'importDrafts'])->name('marketing.reviews.import-drafts');
-        Route::post('/{record}/review', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'review'])->whereNumber('record')->name('marketing.reviews.review');
-        Route::post('/{record}/trash', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'destroy'])->whereNumber('record')->name('marketing.reviews.trash');
-        Route::post('/{record}/restore', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'restore'])->whereNumber('record')->middleware('can:sync.operate')->name('marketing.reviews.restore');
-        Route::post('/{record}/sync-evidence', [\App\Modules\Products\Experience\Controllers\ProductReviewCenterController::class,'syncEvidence'])->whereNumber('record')->middleware('can:sync.operate')->name('marketing.reviews.sync-evidence');
+        Route::get('/', [ProductReviewCenterController::class, 'index'])->name('marketing.reviews');
+        Route::post('/pull', [ProductReviewCenterController::class, 'pull'])->middleware('can:sync.operate')->name('marketing.reviews.pull');
+        Route::post('/draft', [ProductReviewCenterController::class, 'draft'])->name('marketing.reviews.draft');
+        Route::post('/plan', [ProductReviewCenterController::class, 'plan'])->name('marketing.reviews.plan');
+        Route::get('/template', [ProductReviewCenterController::class, 'template'])->name('marketing.reviews.template');
+        Route::post('/import-drafts', [ProductReviewCenterController::class, 'importDrafts'])->name('marketing.reviews.import-drafts');
+        Route::post('/{record}/review', [ProductReviewCenterController::class, 'review'])->whereNumber('record')->name('marketing.reviews.review');
+        Route::post('/{record}/trash', [ProductReviewCenterController::class, 'destroy'])->whereNumber('record')->name('marketing.reviews.trash');
+        Route::post('/{record}/restore', [ProductReviewCenterController::class, 'restore'])->whereNumber('record')->middleware('can:sync.operate')->name('marketing.reviews.restore');
+        Route::post('/{record}/sync-evidence', [ProductReviewCenterController::class, 'syncEvidence'])->whereNumber('record')->middleware('can:sync.operate')->name('marketing.reviews.sync-evidence');
     });
     Route::get('/marketing/blog-publishing', [BlogPublicationController::class, 'index'])->name('marketing.blog-publishing');
     Route::middleware('can:marketing.operate')->group(function (): void {
@@ -58,3 +61,7 @@ Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->group(funct
         Route::post('/marketing/emails/affiliate/tasks/{task}/cancel', [KolEmailCenterController::class, 'cancel'])->name('marketing.emails.affiliate.cancel');
     });
 });
+
+// Dedicated origin FastCGI entry; never mounted on the ERP public host.
+Route::domain('seo.beyourlover.com')->match(['GET', 'HEAD', 'POST'], '/internal/seo-sso/gateway', [SeoSsoGatewayController::class, 'gateway'])
+    ->name('seo.sso.gateway');

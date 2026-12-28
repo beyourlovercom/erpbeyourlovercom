@@ -1,0 +1,41 @@
+# Include inside the ERP origin http block ONLY after approved deployment.
+# Apply to a separate loopback port, not the existing ERP virtual host.
+server {
+    listen 127.0.0.1:18084 default_server;
+    server_name _;
+    return 404;
+}
+server {
+    listen 127.0.0.1:18084;
+    server_name seo.beyourlover.com;
+    root /Users/a/AI/production/erp.beyourlover.com/current/public;
+    client_max_body_size 1m;
+    access_log off;
+    location / {
+        fastcgi_pass_request_headers off;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param REQUEST_URI /internal/seo-sso/gateway$is_args$args;
+        fastcgi_param ANDY_SEO_ORIGINAL_URI $request_uri;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_NAME seo.beyourlover.com;
+        fastcgi_param SERVER_PORT 443;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST seo.beyourlover.com;
+        fastcgi_param HTTP_ORIGIN $http_origin;
+        fastcgi_param HTTP_COOKIE $http_cookie;
+        fastcgi_param HTTP_ACCEPT $http_accept;
+        fastcgi_param HTTP_X_REQUESTED_WITH $http_x_requested_with;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_read_timeout 30s;
+        fastcgi_pass unix:/Users/a/AI/production/erp.beyourlover.com/runtime/php-fpm.sock;
+    }
+}

@@ -1,0 +1,3 @@
+<?php ob_start();http_response_code(200);
+$_SERVER['ANDY_ORIGINAL_URI']=getenv('URI');$_SERVER['HTTP_HOST']=getenv('HOST_NAME');$_SERVER['HTTP_X_ANDY_R9_ACTOR']=getenv('ACTOR');$_SERVER['HTTP_X_ANDY_R9_BINDING']=getenv('BINDING');$_SERVER['HTTP_X_ANDY_R9_PROOF']=getenv('PROOF');$_SERVER['DOCUMENT_ROOT']=__DIR__;$_SERVER['REQUEST_METHOD']=getenv('METHOD');$_SERVER['HTTP_ORIGIN']=getenv('ORIGIN');$_POST=json_decode(getenv('POST_DATA'),true)??[];
+register_shutdown_function(function(){echo '|HTTP='.http_response_code().'|UID='.($_SESSION['userInfo']['userId']??0).'|BOUND='.((isset($_SESSION['andy_r9_binding'])&&$_SESSION['andy_r9_binding']===getenv('BINDING'))?1:0);});require __DIR__.'/__andy_dispatch.php';
