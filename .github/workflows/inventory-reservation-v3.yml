@@ -1,0 +1,57 @@
+name: Inventory Reservation V3
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/Inventory/Infrastructure/**'
+      - 'app/Modules/Logistics/Application/Xlwms/**'
+      - 'tests/Feature/InventoryProviderReservation*Test.php'
+      - '.github/workflows/inventory-reservation-v3.yml'
+permissions:
+  contents: read
+jobs:
+  sqlite-provider-stock:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_sqlite, sqlite3
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: vendor/bin/phpunit tests/Feature/InventoryProviderReservationV3Test.php tests/Feature/InventoryReservationFoundationTest.php tests/Feature/Logistics/CanadaOutboundBatchTest.php tests/Feature/Logistics/CanadaPhysicalStockSyncTest.php tests/Feature/Logistics/UsNyPhysicalStockSyncTest.php tests/Feature/Inventory/MorePlusInventorySyncTest.php tests/Feature/Inventory/GlobalSkuStockIsolationTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php
+  mysql8-provider-stock:
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: erp_inventory_v3_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_mysql
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: vendor/bin/phpunit tests/Feature/InventoryProviderReservationV3Test.php tests/Feature/InventoryReservationFoundationTest.php tests/Feature/Logistics/CanadaOutboundBatchTest.php tests/Feature/Logistics/CanadaPhysicalStockSyncTest.php tests/Feature/Logistics/UsNyPhysicalStockSyncTest.php tests/Feature/Inventory/MorePlusInventorySyncTest.php tests/Feature/Inventory/GlobalSkuStockIsolationTest.php tests/Feature/InventoryProviderReservationConcurrencyTest.php
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: erp_inventory_v3_test
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'

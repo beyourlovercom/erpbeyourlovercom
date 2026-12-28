@@ -10,6 +10,7 @@ use App\Modules\Inventory\Application\InventoryStockUnavailable;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Inventory\Infrastructure\UsNyStockClock;
+use App\Modules\Inventory\Infrastructure\ProviderStockAvailability;
 use DomainException;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
@@ -103,8 +104,7 @@ final class UsNyAllocationReservation
 
                 continue;
             }
-            $other = max(0, (int) $stock->quantity_reserved - (int) $own->get($pid, 0));
-            $available = max(0, min((int) $stock->quantity_on_hand, (int) $stock->provider_available_quantity) - $other);
+            $available = app(ProviderStockAvailability::class)->forRow($stock, $warehouseCode, (int) $own->get($pid, 0), ownOrderId: (int)$order->id);
             if ($qty < 1 || $available < $qty) {
                 $blockers[] = ['code' => $warehouseCode === 'CA' ? 'CA_STOCK_RESERVED_OR_INSUFFICIENT' : 'US_NY_STOCK_RESERVED_OR_INSUFFICIENT',
                     'sku' => $sku, 'required' => $qty, 'available' => $available];

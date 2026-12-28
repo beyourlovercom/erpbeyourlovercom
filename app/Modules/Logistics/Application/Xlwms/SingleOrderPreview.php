@@ -128,7 +128,13 @@ final class SingleOrderPreview
                     ->where('product_id', $item->product_id)->first()
                 : null;
             if (! $webDraft && ! $inventory) $blocking[] = 'inventory_unverified:'.$sku;
-            elseif (! $webDraft && $inventory && (int) $inventory->quantity_available < $qty) {
+            elseif (! $webDraft && $inventory && app(\App\Modules\Inventory\Infrastructure\ProviderStockAvailability::class)->forRow(
+                $inventory, $warehouseCode,
+                (int)\Illuminate\Support\Facades\DB::table('inventory_reservation_items as i')
+                    ->join('inventory_reservations as r','r.id','=','i.inventory_reservation_id')
+                    ->where('r.order_id',$order->id)->where('r.warehouse_id',$shipment->warehouse_id)->where('r.status','reserved')
+                    ->where('i.warehouse_inventory_id',$inventory->id)->sum('i.quantity'),
+                ownOrderId: (int)$order->id) < (int)$order->items->where('product_id',$item->product_id)->sum('quantity')) {
                 $blocking[] = 'insufficient_warehouse_stock:'.$sku;
             }
             $items[] = ['sku' => $sku, 'quantity' => $qty];

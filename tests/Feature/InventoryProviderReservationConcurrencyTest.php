@@ -1,0 +1,51 @@
+<?php
+namespace Tests\Feature;
+
+use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
+use App\Modules\Inventory\Infrastructure\UsNyStockClock;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Infrastructure\Models\Product;
+use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+/** Separate real DB connections, no transaction-wrapped fixtures. */
+final class InventoryProviderReservationConcurrencyTest extends TestCase
+{
+    use DatabaseMigrations;
+
+    public function test_concurrent_reserves_cannot_sell_one_provider_unit_twice(): void
+    {
+        if (DB::connection()->getDriverName() !== 'mysql') self::markTestSkipped('Actual row-lock concurrency requires MySQL.');
+        $w=Warehouse::where('code','US-LA')->firstOrFail();
+        $p=Product::create(['sku'=>'V3-RACE','name'=>'Test']);
+        $stock=UsNyStockClock::utc(fn()=>WarehouseInventory::create(['warehouse_id'=>$w->id,'product_id'=>$p->id,'quantity_on_hand'=>1,'quantity_reserved'=>0,'provider_available_quantity'=>1,'provider_stock_synced_at'=>now()]));
+        $ids=[];
+        for($i=0;$i<2;$i++){
+            $o=Order::create(['internal_order_number'=>'V3-RACE-'.$i,'source_type'=>'manual','order_kind'=>'customer','order_date'=>now()->toDateString(),'order_status'=>'pending_shipment']);
+            $o->items()->create(['product_id'=>$p->id,'sku'=>$p->sku,'product_summary'=>'Race','quantity'=>1,'unit_price'=>1,'line_revenue'=>1]);
+            $ids[]=$o->id;
+        }
+        $children=[];
+        foreach($ids as $id){
+            $expr='try { app(\\App\\Modules\\Inventory\\Application\\InventoryReservationService::class)->reserveAsSystem('.$id.','.$w->id.',"race-'.$id.'"); echo "RESERVE_OK"; } catch (\\App\\Modules\\Inventory\\Application\\InventoryStockUnavailable $e) { echo "STOCK_BLOCK"; }';
+            $p=proc_open([PHP_BINARY,'artisan','tinker','--execute='.$expr],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,base_path());
+            self::assertIsResource($p);
+            fclose($pipes[0]);
+            $children[]=[$p,$pipes];
+        }
+        $results=[];
+        foreach($children as [$proc,$pipes]){
+            $results[]=stream_get_contents($pipes[1]);
+            $err=stream_get_contents($pipes[2]);
+            fclose($pipes[1]);fclose($pipes[2]);
+            self::assertSame(0,proc_close($proc),$err);
+        }
+        self::assertSame(1,count(array_filter($results,fn($r)=>str_contains($r,'RESERVE_OK'))));
+        self::assertSame(1,count(array_filter($results,fn($r)=>str_contains($r,'STOCK_BLOCK'))));
+        self::assertSame(1,$stock->fresh()->quantity_reserved);
+        self::assertSame(1,$stock->fresh()->provider_available_quantity);
+        self::assertSame(1,DB::table('inventory_reservations')->where('status','reserved')->count());
+    }
+}

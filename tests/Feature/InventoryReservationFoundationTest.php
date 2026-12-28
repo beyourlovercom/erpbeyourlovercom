@@ -202,10 +202,12 @@ final class InventoryReservationFoundationTest extends TestCase
         $service = app(InventoryReservationService::class);
         $reservation = $service->reserve($order->id, $warehouse->id, 'res-moreplus-ledger', null, $user);
         $this->assertSame(2, $row->fresh()->quantity_reserved);
-        $this->assertSame(6, $row->fresh()->quantity_available);
+        $this->assertSame(6, $row->fresh()->provider_available_quantity);
+        $this->assertSame(4, $row->fresh()->quantity_available);
         $service->commit($reservation['id'], $user);
         $this->assertSame(7, $row->fresh()->quantity_on_hand);
-        $this->assertSame(6, $row->fresh()->quantity_available);
+        $this->assertSame(6, $row->fresh()->provider_available_quantity);
+        $this->assertSame(4, $row->fresh()->quantity_available);
         $this->assertSame(0, $row->fresh()->quantity_reserved);
     }
 

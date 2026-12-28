@@ -6,7 +6,6 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Identity\Infrastructure\Models\User;
-use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection;
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsDispatchAttempt;
@@ -72,17 +71,8 @@ final class UsNyCanaryDispatch
         if ($p['blockers'] !== [] || ! hash_equals($hash, $p['payload_hash'])) {
             throw new RuntimeException('US_NY_PREFLIGHT_BLOCKED_OR_STALE');
         }
-        $required = [];
-        foreach ($order->items as $item) {
-            $id = (int) $item->product_id;
-            $required[$id] = ($required[$id] ?? 0) + (int) $item->quantity;
-        }
-        foreach ($required as $id => $qty) {
-            $inventory = WarehouseInventory::query()
-                ->where('warehouse_id', $order->shipment->warehouse_id)->where('product_id', $id)->first();
-            if ($id < 1 || $qty < 1 || ! $inventory || (int) $inventory->quantity_available < $qty) {
-                throw new RuntimeException('US_NY_LOCAL_STOCK_INSUFFICIENT');
-            }
+        if (app(UsNyAllocationReservation::class)->dispatchBlockers($order, 'US-NY') !== []) {
+            throw new RuntimeException('US_NY_LOCAL_STOCK_INSUFFICIENT');
         }
         $connection = WarehouseOpenApiConnection::query()->where('warehouse_id', $order->shipment->warehouse_id)
             ->where('provider', 'xlwms')->where('oms_warehouse_code', 'US01')->firstOrFail();

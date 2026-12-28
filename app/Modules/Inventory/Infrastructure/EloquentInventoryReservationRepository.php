@@ -15,6 +15,8 @@ use App\Modules\Orders\Infrastructure\Models\Order;
 use DateTimeInterface;
 use DomainException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 final class EloquentInventoryReservationRepository implements InventoryReservationRepository
 {
@@ -130,13 +132,12 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
             if (! $inventory) {
                 throw new InventoryStockUnavailable("Inventory row is missing for product {$productId}.", 'inventory_row_missing', (int) $productId);
             }
-            $effectiveAvailable = (int) $inventory->quantity_available;
+            $effectiveAvailable = $inventory->factory_native_status === 'held' ? 0 : ProviderStockAvailability::calculate((int) $inventory->quantity_on_hand, (int) $inventory->quantity_reserved, null);
             if ($nyAuthoritative || $caAuthoritative) {
                 if (! UsNyStockClock::fresh($inventory, $warehouse->code)) {
                     throw new InventoryStockUnavailable($caAuthoritative ? '加拿大仓该商品库存尚未完成有效 API 校对，请同步后重试。' : '美东仓该商品库存尚未完成有效 API 校对，请同步后重试。', 'oms_sku_not_confirmed', (int) $productId);
                 }
-                $effectiveAvailable = min(max(0, (int) $inventory->quantity_on_hand - (int) $inventory->quantity_reserved),
-                    max(0, (int) $inventory->provider_available_quantity - (int) $inventory->quantity_reserved));
+                $effectiveAvailable = app(ProviderStockAvailability::class)->forRow($inventory, $warehouse->code);
             }
             if ($providerAuthoritative) {
                 if ($inventory->provider_stock_synced_at === null || $inventory->provider_available_quantity === null) {
@@ -144,13 +145,12 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
                 }
                 // ERP reservations are an internal order ledger; they must never
                 // rewrite the provider's reported physical or available quantities.
-                $effectiveAvailable = max(0, $effectiveAvailable - (int) $inventory->quantity_reserved);
+                $effectiveAvailable = app(ProviderStockAvailability::class)->forRow($inventory, $warehouse->code);
             }
             if ($xlwmsProviderAvailable !== null) {
                 // Lock shown by OMS may belong to an OMS-only outgoing order.
                 // Do not invent an ERP reservation, and never re-offer it here.
-                $effectiveAvailable = min($effectiveAvailable, max(0,
-                    (int) $xlwmsProviderAvailable[(int) $productId] - (int) $inventory->quantity_reserved));
+                $effectiveAvailable = app(ProviderStockAvailability::class)->forRow($inventory, $warehouse->code, 0, (int) $xlwmsProviderAvailable[(int) $productId]);
             }
             // Lot age is a financial reconciliation concern, not a reservation gate.
             if ($effectiveAvailable < $quantity) {
@@ -195,6 +195,7 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
             throw new DomainException('Only active reservations can be released.');
         }
 
+        $this->assertProviderReleaseSafe($reservation);
         $this->releaseInventory($reservation, $actorUserId, 'reservation_released');
         $reservation->forceFill(['status' => 'released', 'released_at' => now(), 'release_reason' => $reason])->save();
 
@@ -219,7 +220,7 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
             ->whereKey($reservation->warehouse_id)->value('code'));
         $nyAuthoritative = $code === 'US-NY' && config('xlwms.us_ny_inventory_physical_apply_enabled', false);
         $caAuthoritative = $code === 'CA' && config('wlwy.ca_inventory_apply_enabled');
-        $providerAuthoritative = $code === 'US-LA'
+        $providerAuthoritative = $nyAuthoritative || $caAuthoritative || $code === 'US-LA'
             || (config('inventory_sku_gate.enabled', false) && $code === 'US-SM')
             || ($code === 'DE' && config('xlwms.de_authoritative_auto_apply_enabled', false));
         foreach ($reservation->items as $item) {
@@ -228,16 +229,13 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
             $quantity = (int) $item->quantity;
             $qoh = (int) $inventory->quantity_on_hand;
             $reserved = (int) $inventory->quantity_reserved;
-            if ($reserved < $quantity || (!$nyAuthoritative && !$caAuthoritative && $qoh < $quantity)) {
+            if ($reserved < $quantity || (!$providerAuthoritative && $qoh < $quantity)) {
                 throw new DomainException('Inventory drift blocks reservation commit.');
             }
             $afterQoh = $providerAuthoritative ? $qoh : max(0, $qoh - $quantity);
             // Shipping evidence is not a warehouse physical-count update.
             // For provider-authoritative warehouses, only release the ERP reservation ledger.
             $values = ['quantity_on_hand' => $afterQoh, 'quantity_reserved' => $reserved - $quantity];
-            if (($nyAuthoritative || $caAuthoritative) && $inventory->provider_available_quantity !== null) {
-                $values['provider_available_quantity'] = max(0, (int) $inventory->provider_available_quantity - $quantity);
-            }
             $inventory->forceFill($values)->save();
             $this->adjustment($inventory, $actorUserId, $qoh, $afterQoh, $reserved, $reserved - $quantity, 'reservation_committed');
         }
@@ -260,10 +258,32 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
             throw new DomainException('Reservation is not due for expiry.');
         }
 
+        $this->assertProviderReleaseSafe($reservation);
         $this->releaseInventory($reservation, $actorUserId, 'reservation_expired');
         $reservation->forceFill(['status' => 'expired', 'expired_at' => now(), 'release_reason' => 'expired'])->save();
 
         return $this->snapshot($reservation->fresh('items'), false);
+    }
+
+    /** Never release a live or ambiguous external dispatch merely because a local hold expires. */
+    private function assertProviderReleaseSafe(InventoryReservation $reservation): void
+    {
+        $code = strtoupper((string) Warehouse::query()->whereKey($reservation->warehouse_id)->value('code'));
+        $blocked = false;
+        if ($code === 'CA' && Schema::hasTable('wlwy_ca_batch_items')) {
+            $blocked = DB::table('wlwy_ca_batch_items')->where('order_id',$reservation->order_id)->where('dry_run',false)
+                ->where(function($q) {
+                    $q->whereIn('status',['in_flight','uncertain','accepted','confirmed','existing','tracking_staged'])
+                        ->orWhere(fn($q) => $q->where('status','exception')->whereNotNull('provider_order_id'));
+                })->exists();
+        }
+        if (in_array($code,['US-NY','DE','US-SM'],true) && Schema::hasTable('xlwms_dispatch_attempts')) {
+            $blocked = DB::table('xlwms_dispatch_attempts')->where('order_id',$reservation->order_id)->where('warehouse_id',$reservation->warehouse_id)
+                ->whereIn('state',['request_in_flight','oms_create_acknowledged','uncertain_manual_reconcile','oms_create_confirmed'])
+                ->where(fn($q) => $q->whereNull('oms_status_code')->orWhere('oms_status_code','!=','4')
+                    ->orWhereNull('oms_status_checked_at')->orWhereNotNull('oms_status_failure_code'))->exists();
+        }
+        if ($blocked) throw new DomainException('Warehouse dispatch has been submitted or is uncertain; verify provider cancellation before releasing this reservation.');
     }
 
     private function locked(int $reservationId): InventoryReservation

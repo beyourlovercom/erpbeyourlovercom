@@ -1,0 +1,18 @@
+# Inventory Reservation V3.0 — signed provider observations and outstanding commitments
+
+## Scope and invariants
+- Warehouse physical and available quantities returned by a verified provider stock sync are facts, not an ERP reservation balance. Existing import/sync authority and provider availability/age gates remain in place; the local reservation transaction does not overwrite provider fields. A committed transaction releases only the ERP ledger in provider-authoritative warehouses. A post-snapshot commitment is conservatively charged until a newer snapshot.
+- Local (007, FACTORY, manual / non-provider) stock still uses physical less reservations and locally decrements on commit. Factory material holds remain unavailable.
+- For CA02 and US01 (US-NY), a candidate may have overlapping provider locks: the prior non-dry-run CA tracking-staged signed receipt or US-NY confirmed OMS status and exact scope are required; the warehouse connection, single shipment, one receipt, non-duplicated provider identity, complete unchanged product/quantity vector, verified physical SKU mapping, and receipt-before-fresh-snapshot ordering all have to match. Expiring, canceled, changed, unknown, stale and unmatched cases receive no overlap credit. An aggregate lock is not per-order attribution: overlap is bounded by both eligible quantity and current provider physical less free stock. The physical-minus-all-other-holds cap is always retained.
+- DE, US-SM, MorePlus (US-LA) keep their conservative existing availability authority deduction because current stored responses do not establish equivalent line-bound overlap evidence. Same arithmetic, zero overlap credit. No inference from mere submission or stock count alone.
+- Computation: other local outstanding = active ledger minus the current order's exact own hold. Capacity is the smaller of physical minus other minus post-snapshot commit, and provider free minus (other minus bounded overlap) minus post-snapshot commit, clamped at zero. No double count of the order's own verified hold. Missing/expired CA/NY stock is fail closed. This is a capacity bound, not a claim that a provider locked any specified exact order.
+- Unknown / submitted CA or XLWMS dispatches are not released solely by expiry/manual local release; confirmed remote cancellation is necessary. Existing order/refund/duplicate gates remain. Manual allocation can still defer a reservation with a warning; actual shipment still requires the existing provider checks.
+- No migration, stock reset, bulk ledger release, supplier requests or order submissions are part of this change. Rollback is previous code revision, not a stock-table restore.
+
+## Acceptance
+- CA example physical 12, local 8, provider 4, prior eligible 8 -> available 4.
+- US-NY example physical 36, local 27, provider 27, eligible 27 but maximum overlap 9 -> available 9 (not 27).
+- Gift physical 27, local1, provider27 -> 26. Zero actual provider availability remains zero.
+- CA second example 93/3/92 with one eligible -> 90; NY 21/1/20 with one eligible -> 20.
+- SQLite and MySQL CI exercise the same entrypoint reader, reservation and dispatch guard, actual provider-signed snapshot fixtures, changed/canceled/unknown evidence, own-hold protection, commit replay and real MySQL two-process competing reservation. Provider HTTP is blocked/faked.
+- Production candidate verification must be read only, with no real shipment. At formal release obtain separately authorized deployment and use fresh live source before the employee retries selected orders. Prior remote confirmations remain excluded from resend.

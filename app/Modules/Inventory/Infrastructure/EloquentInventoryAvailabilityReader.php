@@ -76,12 +76,14 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
         }
 
         $warehouses = collect($this->activeWarehouses());
-        $rows = UsNyStockClock::withEpoch(WarehouseInventory::query(), ['product_id', 'warehouse_id', 'quantity_on_hand', 'quantity_reserved', 'expected_restock_qty',
+        $rows = UsNyStockClock::withEpoch(WarehouseInventory::query(), ['id', 'product_id', 'warehouse_id', 'quantity_on_hand', 'quantity_reserved', 'expected_restock_qty',
                 'provider_stock_synced_at', 'provider_available_quantity', 'factory_native_status'])
             ->whereIn('product_id', $ids->all())
             ->whereIn('warehouse_id', $warehouses->pluck('id')->all())
             ->get()
             ->keyBy(fn (WarehouseInventory $row): string => $row->product_id.':'.$row->warehouse_id);
+        $calc = app(ProviderStockAvailability::class);
+        $recentCommits = $calc->recentCommitMap($rows->pluck('id')->all());
         $usSm = $warehouses->firstWhere('code', 'US-SM');
         $providerAvailable = $usSm !== null
             ? app(XlwmsInventoryCoverage::class)->providerAvailableByProductId((int) $usSm['id']) : null;
@@ -98,10 +100,11 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
             && ! (($latestUsSmSnapshot->summary['us_sm_authoritative_physical_v1'] ?? false) === true)
             && ! in_array($latestUsSmSnapshot->status, ['applied', 'partial_applied'], true);
         $ownWarehouse = (int) ($ownReservation['warehouse_id'] ?? 0);
+        $ownOrderId = isset($ownReservation['order_id']) ? (int) $ownReservation['order_id'] : null;
         $ownItems = collect($ownReservation['items'] ?? [])->pluck('quantity', 'product_id');
         $result = [];
         foreach ($ids as $productId) {
-            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $usSm, $providerAvailable, $omsSnapshotUnapplied, $latestUsSmSnapshot, $de, $deProviderAvailable, $ownWarehouse, $ownItems): array {
+            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $usSm, $providerAvailable, $omsSnapshotUnapplied, $latestUsSmSnapshot, $de, $deProviderAvailable, $ownWarehouse, $ownItems, $ownOrderId, $calc, $recentCommits): array {
                 /** @var WarehouseInventory|null $row */
                 $row = $rows->get($productId.':'.$warehouse['id']);
                 $state = (string) $warehouse['inventory_state'];
@@ -113,7 +116,7 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                 if ($reserved !== null && $ownWarehouse === (int) $warehouse['id']) {
                     $reserved = max(0, $reserved - (int) $ownItems->get($productId, 0));
                 }
-                $available = $knownForProduct ? max($onHand - $reserved, 0) : null;
+                $available = $knownForProduct ? ProviderStockAvailability::calculate($onHand, $reserved, null) : null;
                 $erpAvailable = $available;
                 $stockGateReason = null;
                 $isMorePlus = strtoupper((string) $warehouse['code']) === 'US-LA';
@@ -125,12 +128,12 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                     $available = 0;
                 } elseif (config('inventory_sku_gate.enabled', false)
                     && $isMorePlus && $available !== null) {
-                    $available = min($available, max(0, (int) $row->provider_available_quantity - (int) $reserved));
+                    $available = $calc->forRow($row, 'US-LA', $ownWarehouse === (int) $warehouse['id'] ? (int) $ownItems->get($productId, 0) : 0, ownOrderId: $ownOrderId, recentCommitOverride: $recentCommits[$row->id] ?? 0);
                 }
                 if ((strtoupper((string) $warehouse['code']) === 'US-NY' && config('xlwms.us_ny_inventory_physical_apply_enabled', false))
                     || (strtoupper((string) $warehouse['code']) === 'CA' && config('wlwy.ca_inventory_apply_enabled'))) {
                     $confirmed = UsNyStockClock::fresh($row, (string) $warehouse['code']);
-                    $available = $confirmed ? min(max(0, $onHand - $reserved), max(0, (int) $row->provider_available_quantity - $reserved)) : 0;
+                    $available = $confirmed ? $calc->forRow($row, (string) $warehouse['code'], $ownWarehouse === (int) $warehouse['id'] ? (int) $ownItems->get($productId, 0) : 0, ownOrderId: $ownOrderId, recentCommitOverride: $recentCommits[$row->id] ?? 0) : 0;
                     if (!$confirmed) $stockGateReason = 'oms_sku_not_confirmed';
                 }
                 $isUsSm = $usSm !== null && (int) $warehouse['id'] === (int) $usSm['id'];
@@ -151,15 +154,14 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                     // Count OMS locked physical stock in QOH, NOT in automatic
                     // fulfillment availability. Conservatively subtract ERP
                     // reservations too: they may cover unrelated reservations.
-                    $available = min($available, max(0,
-                        (int) ($providerAvailable[(int) $productId] ?? 0) - $reserved));
+                    $available = $row ? $calc->forRow($row, 'US-SM', $ownWarehouse === (int) $warehouse['id'] ? (int) $ownItems->get($productId, 0) : 0, (int) ($providerAvailable[(int) $productId] ?? 0), recentCommitOverride: $recentCommits[$row->id] ?? 0) : 0;
                 }
                 // Financial lot age is not a fulfillment availability gate.
 
                 if ($deProviderAvailable !== null && (int) $warehouse['id'] === (int) $de['id']) {
                     $confirmed = array_key_exists((int) $productId, $deProviderAvailable);
                     $available = $confirmed && $available !== null
-                        ? min($available, max(0, (int) $deProviderAvailable[(int) $productId] - (int) $reserved))
+                        ? ($row ? $calc->forRow($row, 'DE', $ownWarehouse === (int) $warehouse['id'] ? (int) $ownItems->get($productId, 0) : 0, (int) $deProviderAvailable[(int) $productId], recentCommitOverride: $recentCommits[$row->id] ?? 0) : 0)
                         : 0;
                     if (! $confirmed) $stockGateReason = 'oms_sku_not_confirmed';
                 }
