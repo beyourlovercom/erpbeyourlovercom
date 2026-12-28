@@ -283,11 +283,23 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
                 ->where(fn($q) => $q->whereNull('oms_status_code')->orWhere('oms_status_code','!=','4')
                     ->orWhereNull('oms_status_checked_at')->orWhereNotNull('oms_status_failure_code'))->exists();
         }
+        if ($code === 'US-LA' && Schema::hasTable('shipout_dispatch_attempts')) {
+            $attempt = \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::active((int)$reservation->order_id)->first();
+            if ($attempt && in_array($attempt->status,['in_flight','sent_once','uncertain','acknowledged'],true)) {
+                $readback = \App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger::latestReadback((int)$reservation->order_id);
+                $blocked = !$readback || $readback->state !== 'cancelled' || $readback->reason_code !== null
+                    || blank($attempt->provider_order_id) || $readback->provider_order_id !== $attempt->provider_order_id;
+            }
+        }
         if ($blocked) throw new DomainException('Warehouse dispatch has been submitted or is uncertain; verify provider cancellation before releasing this reservation.');
     }
 
     private function locked(int $reservationId): InventoryReservation
     {
+        // Match the reserve and dispatch-fence lock order; provider submission
+        // must not race with manual release or expiry of the same order.
+        $orderId = InventoryReservation::query()->whereKey($reservationId)->value('order_id');
+        if ($orderId !== null) Order::query()->whereKey($orderId)->lockForUpdate()->first();
         $reservation = InventoryReservation::query()->whereKey($reservationId)->lockForUpdate()->first();
         if (! $reservation) {
             throw new DomainException('Inventory reservation does not exist.');

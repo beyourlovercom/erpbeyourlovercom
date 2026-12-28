@@ -54,7 +54,12 @@ final class ProviderStockAvailability
             ->where('status','reserved')->get(['id','warehouse_id','expires_at']);
         if ($holds->count() !== 1 || (int)$holds->first()->warehouse_id !== $warehouseId) return [];
         $hold = $holds->first();
-        if ($hold->expires_at !== null && Carbon::parse($hold->expires_at)->lte(now())) return [];
+        if ($hold->expires_at !== null) {
+            $expiry = DB::connection()->getDriverName() === 'mysql'
+                ? DB::table('inventory_reservations')->where('id',$hold->id)->selectRaw('UNIX_TIMESTAMP(expires_at) AS epoch')->value('epoch')
+                : Carbon::parse($hold->expires_at)->getTimestamp();
+            if (!$expiry || (int)$expiry <= now()->getTimestamp()) return [];
+        }
         $current = DB::table('order_items')->where('order_id',$orderId)->get(['product_id','quantity']);
         if ($current->isEmpty() || $current->contains(fn($item)=>!$item->product_id || (int)$item->quantity<1)) return [];
         $required = $current->groupBy('product_id')->map(fn($rows)=>(int)$rows->sum('quantity'))->sortKeys()->all();
@@ -116,7 +121,8 @@ final class ProviderStockAvailability
                 $date = 'tracking_checked_at';
             } else {
                 $receipt->where('warehouse_id',$stock->warehouse_id)->where('state','oms_create_confirmed')
-                    ->whereNotNull('oms_order_no')->where('oms_order_no','!=','')->whereIn('oms_status_code',['2','3'])
+                    ->where('third_order_no','BYL-ERP-'.$hold->order_id)
+                    ->whereNotNull('oms_order_no')->where('oms_order_no','!=','')->where('oms_status_code','2')
                     ->whereNull('oms_status_failure_code')->whereNotNull('oms_status_checked_at');
                 $date='oms_status_checked_at';
             }
