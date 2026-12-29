@@ -38,6 +38,8 @@ const mailboxView = defineModel<'new' | 'all' | 'history' | 'starred' | 'sent' |
 
 const props = defineProps<{
   accounts: AccountSummary[]
+  accountsPending?: boolean
+  accountsError?: boolean
   selectedAccount: AccountSummary | null
   totalUnread: number
   starredCount: number
@@ -59,6 +61,7 @@ const emit = defineEmits<{
   openSettings: []
   openAccountDiagnostics: [accountId: string]
   addAccount: []
+  retryAccounts: []
   closeNavigation: []
   selectView: []
   openAiReview: []
@@ -489,25 +492,18 @@ async function logout() {
           </button>
         </AppTooltip>
 
+        <div v-if="props.accounts.length && props.accountsError" class="px-2 text-xs text-amber-700" role="alert">邮箱刷新失败 <button type="button" class="underline" @click="emit('retryAccounts')">重试</button></div>
         <div
           v-if="!props.accounts.length"
           class="rounded-xl border border-dashed border-border/70 px-3 py-4 text-center text-xs text-muted-foreground"
           :class="props.collapsed ? 'lg:hidden' : ''"
         >
-          暂无邮箱账号
+          <span v-if="props.accountsPending" role="status">正在加载 ERP 邮箱…</span>
+          <span v-else-if="props.accountsError" role="alert">邮箱暂不可用 <button type="button" class="underline" @click="emit('retryAccounts')">重试</button></span>
+          <span v-else>当前账号暂无已授权邮箱</span>
         </div>
 
-        <AppTooltip content="添加邮箱" side="right" :disabled="!props.collapsed">
-          <button
-            type="button"
-            class="mt-1 flex h-[34px] w-full items-center gap-2 rounded-[9px] border border-dashed border-border/75 px-2.5 text-left text-[12px] text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-black/[0.035] hover:text-foreground dark:hover:bg-white/[0.05]"
-            :class="props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : ''"
-            @click="emit('addAccount'); emit('closeNavigation')"
-          >
-            <Plus class="size-3.5 shrink-0" />
-            <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">添加邮箱</span>
-          </button>
-        </AppTooltip>
+        <a href="https://erp.beyourlover.com/account/mailboxes" class="mt-1 flex h-[34px] w-full items-center gap-2 rounded-[9px] px-2.5 text-left text-[12px] text-muted-foreground hover:text-foreground" :class="props.collapsed ? 'lg:hidden' : ''">ERP 邮箱配置</a>
         </div>
       </div>
 

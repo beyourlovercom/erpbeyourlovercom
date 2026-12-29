@@ -264,6 +264,8 @@ watch(
 
 const {
   accounts,
+  accountsPending,
+  accountsError,
   selectedAccount,
   selectedAccountId,
   showAccountForm,
@@ -1243,16 +1245,9 @@ function goBackToMailbox() {
                 <div class="flex flex-wrap items-center justify-between gap-3">
                   <div class="min-w-0">
                     <h2 class="text-[18px] font-semibold tracking-tight">邮箱账号</h2>
-                    <p class="mt-0.5 text-xs text-muted-foreground">点击任意邮箱查看连接参数、同步状态与诊断信息</p>
+                    <p class="mt-0.5 text-xs text-muted-foreground">ERP 管理邮箱授权与连接，Koi 使用现有邮箱服务</p>
                   </div>
-                  <button
-                    type="button"
-                    class="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-                    @click="openAddAccount"
-                  >
-                    <Plus class="size-3.5" />
-                    添加邮箱
-                  </button>
+                  <a href="https://erp.beyourlover.com/account/mailboxes" class="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90">ERP 邮箱配置</a>
                 </div>
 
                 <div v-if="accounts.length" class="koi-inset-group overflow-hidden rounded-[13px]">
@@ -1296,7 +1291,7 @@ function goBackToMailbox() {
                           class="size-1.5 rounded-full"
                           :class="hasAccountIssue(account) ? 'bg-amber-500' : account.syncEnabled === false ? 'bg-zinc-400' : 'bg-emerald-500'"
                         />
-                        {{ hasAccountIssue(account) ? '需检查' : account.idleEnabled ? '实时推送' : account.syncEnabled === false ? '已暂停' : '定时同步' }}
+                        {{ hasAccountIssue(account) ? '需检查' : account.idleEnabled ? '实时推送' : account.provider === 'byl' ? 'ERP 已连接' : account.syncEnabled === false ? '已暂停' : '定时同步' }}
                       </span>
                       <ChevronRight class="size-4 text-muted-foreground/50" />
                     </div>
@@ -1304,21 +1299,15 @@ function goBackToMailbox() {
                 </div>
 
                 <div v-else class="koi-inset-group rounded-[13px] px-6 py-10 text-center">
-                  <div class="text-sm font-medium text-foreground">还没有连接任何邮箱</div>
-                  <p class="mt-1 text-xs text-muted-foreground">支持 Gmail / Outlook OAuth 或自定义 IMAP/SMTP 接入</p>
-                  <button
-                    type="button"
-                    class="mt-4 inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-4 text-xs font-medium text-primary-foreground"
-                    @click="openAddAccount"
-                  >
-                    <Plus class="size-3.5" />
-                    连接第一个邮箱
-                  </button>
+                  <div v-if="accountsPending" role="status" class="text-sm font-medium text-foreground">正在加载 ERP 邮箱…</div>
+                  <template v-else-if="accountsError">
+                    <div role="alert" class="text-sm font-medium text-foreground">暂时无法读取邮箱配置</div>
+                    <button type="button" class="mt-3 text-xs underline" @click="refreshAccounts().catch(() => undefined)">重试</button>
+                  </template>
+                  <div v-else class="text-sm font-medium text-foreground">当前账号暂无已授权邮箱</div>
                 </div>
-
-                <p class="px-1 text-xs text-muted-foreground">
-                  支持 QQ、网易 163/126、Gmail、Outlook、腾讯/阿里/网易企业邮及任意标准 IMAP / SMTP 邮箱服务。
-                </p>
+                <p v-if="accounts.length && accountsError" role="alert" class="text-xs text-amber-700">刷新失败，<button type="button" class="underline" @click="refreshAccounts().catch(() => undefined)">重试</button>。</p>
+                <p class="px-1 text-xs text-muted-foreground">现有邮箱由 ERP 统一维护，无需在 Koi 重复连接。</p>
               </template>
 
               <!-- 2. Add / Connect New Account Drill-in -->

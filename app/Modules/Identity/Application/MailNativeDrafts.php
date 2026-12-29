@@ -17,7 +17,7 @@ final class MailNativeDrafts
 
     private function authorized(User $actor, string $mailbox): void
     {
-        $this->reader->account($actor, $mailbox);
+        $this->reader->account($actor, $mailbox, false);
         abort_unless($this->sender->allowed($actor, $mailbox), 403);
     }
 
