@@ -84,7 +84,7 @@ final class MailNativeBusiness
                 $orders = ['state' => 'unavailable', 'canLink' => false];
             }
             try {
-                $recommend = ['state' => 'ready', 'items' => $this->orders->run($actor, $mailbox, $message, ['op' => 'recommend'], true, $mail)];
+                $recommend = ['state' => 'ready', 'items' => $this->orders->run($actor, $mailbox, $message, ['op' => 'recommend'], true, $mail, true)];
             } catch (\Throwable) {
                 $recommend = ['state' => 'unavailable'];
             }
@@ -108,7 +108,7 @@ final class MailNativeBusiness
         if ($object === 'orders') {
             abort_unless($actor->can('orders.view'), 403);
             if ($op === 'recommend') {
-                return response()->json(['orders' => $this->orders->run($actor, $m, $message, ['op' => 'recommend'], true, $mail)]);
+                return response()->json(['orders' => $this->orders->run($actor, $m, $message, ['op' => 'recommend'], true, $mail, true)]);
             }
             if (in_array($op, ['add', 'remove'], true)) {
                 abort_unless($actor->hasPermission('customers.operate'), 403);

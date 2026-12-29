@@ -35,7 +35,7 @@ final class MailOrderRecommendationUnionTest extends TestCase
         $child = $make('child', '43875-CHILD', 'buyer@example.invalid', ['fulfillment_parent_id' => $exact]);
         $mailbox = str_repeat('a', 32);
         $message = str_repeat('b', 32);
-        $run = fn ($mail) => app(MailOrderLinks::class)->run($actor->fresh(), $mailbox, $message, ['op' => 'recommend'], true, $mail);
+        $run = fn ($mail) => app(MailOrderLinks::class)->run($actor->fresh(), $mailbox, $message, ['op' => 'recommend'], true, $mail, true);
         $self = $run(['from' => 'Support <support@beyourlover.com>', 'subject' => '[BeYourLover] New order #43875-TW05C', 'text' => 'Unrelated body #44000']);
         $this->assertSame([$exact, $prefix], array_column($self, 'id'));
         $this->assertSame(['exact_order_number', 'exact_order_number'], array_column($self, 'match'));
@@ -52,7 +52,7 @@ final class MailOrderRecommendationUnionTest extends TestCase
         DB::table('mail_business_links')->insert(['mailbox' => $mailbox, 'message' => $message, 'object_type' => 'order', 'object_id' => $exact, 'actor_id' => $actor->id, 'linked_at' => now()]);
         $this->assertSame([$prefix, $sameEmail], array_column($run(['from' => 'buyer@example.invalid', 'subject' => 'Order #43875-TW05C']), 'id'));
         try {
-            app(MailOrderLinks::class)->run($outsider, $mailbox, $message, ['op' => 'recommend'], true, ['from' => 'buyer@example.invalid', 'subject' => 'Order #43875']);
+            app(MailOrderLinks::class)->run($outsider, $mailbox, $message, ['op' => 'recommend'], true, ['from' => 'buyer@example.invalid', 'subject' => 'Order #43875'], true);
             $this->fail('missing order view');
         } catch (HttpExceptionInterface $e) {
             $this->assertSame(403, $e->getStatusCode());

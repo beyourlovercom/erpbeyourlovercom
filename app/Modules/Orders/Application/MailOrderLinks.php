@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\DB;
 
 final class MailOrderLinks
 {
-    public function run(User $user, string $mailbox, string $message, array $input, bool $customerOnly = false, ?array $verifiedMail = null): array
+    public function run(User $user, string $mailbox, string $message, array $input, bool $customerOnly = false, ?array $verifiedMail = null, bool $nativeRankedUnion = false): array
     {
         abort_unless($user->can('orders.view'), 403);
         $orders = Order::query()->whereNull('archived_at')->whereNull('fulfillment_parent_id')
@@ -19,7 +19,37 @@ final class MailOrderLinks
         $links = DB::table('mail_business_links')->where($scope)->whereNull('removed_at');
         $op = $input['op'];
         if ($op === 'recommend') {
-            return $this->recommend($orders, $links, $user, $verifiedMail ?? []);
+            if ($nativeRankedUnion) {
+                return $this->recommend($orders, $links, $user, $verifiedMail ?? []);
+            }
+            // Frozen legacy endpoint deliberately keeps its original AND semantics.
+            // Trusted source is the same mailbox-authorized read already required by this route.
+            // Recommendations never mutate links, and both criteria are exact and bounded.
+            $from = trim((string) ($verifiedMail['from'] ?? ''));
+            if (preg_match('/^[^<>]*<([^<>]+)>$/D', $from, $matched)) {
+                $from = trim($matched[1]);
+            }
+            if (! filter_var($from, FILTER_VALIDATE_EMAIL)) {
+                return [];
+            }
+            $email = mb_strtolower($from);
+            $text = mb_substr((string) ($verifiedMail['subject'] ?? '')."\n".(string) ($verifiedMail['text'] ?? ''), 0, 64000);
+            preg_match_all('/(?<![\pL\pN])(?:#)?([0-9]{4,12})(?![\pL\pN])/u', $text, $numbers);
+            $tokens = array_slice(array_values(array_unique($numbers[1] ?? [])), 0, 20);
+            if (! $tokens) {
+                return [];
+            }
+            $orders->where(fn ($q) => $q
+                ->whereHas('customer', fn ($c) => $c->whereRaw('LOWER(email) = ?', [$email]))
+                ->orWhereHas('address', fn ($a) => $a->whereRaw('LOWER(email) = ?', [$email])))
+                ->where(function ($q) use ($tokens) {
+                    foreach ($tokens as $token) {
+                        $q->orWhere('external_order_number', $token)
+                            ->orWhereRaw('external_order_number LIKE ?', ['%-'.$token])
+                            ->orWhereRaw('external_order_number LIKE ?', [$token.'-%'])
+                            ->orWhereRaw('external_order_number LIKE ?', ['%-'.$token.'-%']);
+                    }
+                })->whereNotIn('id', (clone $links)->select('object_id'))->limit(20);
         } elseif ($op === 'search') {
             // Keep the existing linkable parent-order scope. Match literal fragments
             // across the public number, both email sources and actual shipment history.
@@ -64,7 +94,7 @@ final class MailOrderLinks
             $orders->whereIn('id', $links->select('object_id'));
         }
 
-        return $orders->latest('order_date')->orderByDesc('id')->get()->map(fn (Order $order) => $this->project($order, $user))->all();
+        return $orders->latest('order_date')->orderByDesc('id')->get()->map(fn (Order $order) => $this->project($order, $user, $op === 'recommend' ? 'exact_order_and_sender' : null))->all();
     }
 
     private function project(Order $order, User $user, ?string $match = null): array
