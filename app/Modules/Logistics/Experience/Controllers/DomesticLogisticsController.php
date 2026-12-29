@@ -367,7 +367,7 @@ final class DomesticLogisticsController
 
         return response($bytes, 200, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'Content-Disposition' => 'attachment; filename="007-domestic-today-'.now()->format('Ymd').'.xlsx"',
+            'Content-Disposition' => 'attachment; filename="007-domestic-today-'.now('Asia/Shanghai')->format('Ymd').'.xlsx"',
             'Cache-Control' => 'no-store, private',
             'X-BYL-Exported-Orders' => (string) $orders->count(),
             'X-BYL-Exported-Lines' => (string) $orders->sum(fn (Order $order): int => max(1, $order->items->count())),
