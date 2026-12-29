@@ -444,9 +444,10 @@ final class OrderController
         KolOrderAccessScope::authorize($request->user(), $target);
 
         if ($request->expectsJson() && $request->query('preview') === '1') {
-            abort_unless($order->archived_at === null && in_array($order->order_kind, [OrderKind::Customer, OrderKind::KolFulfillment], true), 404);
+            abort_unless($order->archived_at === null && $target->archived_at === null
+                && in_array($target->order_kind, [OrderKind::Customer, OrderKind::KolFulfillment], true), 404);
             return response()->json(app(\App\Modules\Orders\Application\OrderQuickViewProjection::class)
-                ->for($request->user(), $order, $this->statusLabel($order->order_status->value), $this->sourceLabel($order->source_type)))
+                ->for($request->user(), $order, $this->statusLabel($order->order_status->value), $this->sourceLabel($order->source_type), $target))
                 ->header('Cache-Control', 'private, no-store');
         }
 

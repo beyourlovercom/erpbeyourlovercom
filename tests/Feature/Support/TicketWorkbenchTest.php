@@ -157,6 +157,27 @@ final class TicketWorkbenchTest extends TestCase
         $this->assertDatabaseCount('support_ticket_order_links',1);
     }
 
+    public function test_derived_quick_preview_keeps_child_identity_and_root_permissions(): void
+    {
+        $operator=$this->user(['customers.view','orders.view','analysis.view']);
+        $reader=$this->user(['orders.view']);
+        $kolReader=$this->user(['orders.view','kol.view']);
+        $customer=Customer::query()->create(['name'=>'Synthetic child customer']);
+        $root=$this->order($customer,['external_order_number'=>'ROOT-WEB']);
+        $child=$this->order($customer,['external_order_number'=>'ROOT-WEB','erp_order_id'=>'CHILD-A','order_kind'=>'fulfillment_derived','fulfillment_parent_id'=>$root->id,'fulfillment_role'=>'replacement','fulfillment_reason'=>'lost']);
+        $root->items()->create(['product_summary'=>'Root item','sku'=>'ROOT-SKU','quantity'=>1,'unit_price'=>'1.00','line_revenue'=>'1.00']);
+        $child->items()->create(['product_summary'=>'Child item','sku'=>'CHILD-SKU','quantity'=>1,'unit_price'=>'1.00','line_revenue'=>'1.00']);
+        $child->address()->create(['recipient_name'=>'Child recipient','country'=>'US','phone'=>'555-0199','email'=>'child@example.invalid']);
+        $path='/orders/'.$child->id.'?preview=1';
+        $this->actingAs($operator)->getJson($path)->assertOk()->assertJsonPath('number','CHILD-A')->assertJsonPath('items.0.sku','CHILD-SKU')
+            ->assertJsonPath('contact.phone','555-0199')->assertJsonPath('amounts',null)->assertDontSee('ROOT-SKU');
+        $this->actingAs($reader)->getJson($path)->assertOk()->assertJsonPath('contact',null)->assertJsonPath('amounts',null)->assertDontSee('555-0199');
+        $this->actingAs($kolReader)->getJson($path)->assertForbidden();
+        $this->actingAs($this->user(['customers.view']))->getJson($path)->assertForbidden();
+        $root->forceFill(['archived_at'=>now()])->save();
+        $this->actingAs($operator)->getJson($path)->assertNotFound();
+    }
+
     public function test_create_update_order_link_notes_and_diagnosis(): void
     {
         $operator = $this->user(['customers.view', 'customers.operate', 'orders.view']);
