@@ -40,7 +40,7 @@ final class MailNativeReadProjection
         return array_values($items);
     }
 
-    private function account(User $actor, string $id): array
+    public function account(User $actor, string $id): array
     {
         foreach ($this->accounts($actor) as $account) {
             if ($account['id'] === $id) {
@@ -50,7 +50,7 @@ final class MailNativeReadProjection
         abort(403);
     }
 
-    private function request(User $actor, string $mailbox, array $params = []): Request
+    public function request(User $actor, string $mailbox, array $params = []): Request
     {
         $req = Request::create('/native-mail-read', 'POST', $params);
         $req->setUserResolver(fn () => $actor);
@@ -61,7 +61,7 @@ final class MailNativeReadProjection
         return $req;
     }
 
-    private function json(Response $res): array
+    public function json(Response $res): array
     {
         abort_unless($res->getStatusCode() === 200, in_array($res->getStatusCode(), [403, 404, 422], true) ? $res->getStatusCode() : 503);
         $decoded = json_decode($res->getContent(), true);
@@ -70,7 +70,7 @@ final class MailNativeReadProjection
         return $decoded;
     }
 
-    private function isGreta(User $actor, string $mailbox): bool
+    public function isGreta(User $actor, string $mailbox): bool
     {
         return GretaAndyReadController::allows($actor) && $mailbox === (string) config('byl_mail_center.workspace_mailbox');
     }
@@ -143,7 +143,7 @@ final class MailNativeReadProjection
         return ['emails' => array_slice($rows, 0, $limit), 'hasMore' => count($accounts) === 1 && count($rows) === $limit, 'nextOffset' => $offset + $limit];
     }
 
-    private function exact(User $actor, string $nativeId): array
+    public function exact(User $actor, string $nativeId): array
     {
         abort_unless(preg_match('/\A([a-f0-9]{32})~([a-f0-9]{32})~(inbox|sent)\z/D', $nativeId, $parts), 404);
         $account = $this->account($actor, $parts[1]);
@@ -166,6 +166,32 @@ final class MailNativeReadProjection
         $email['bodyHtml'] = null;
         $email['remoteImages'] = [];
         $email['relatedEmails'] = [];
+        // Only the canonical parser may choose a reply address. Missing or conflicting
+        // header evidence is not a license to use From as a fallback.
+        $target = $data['reply_target'] ?? null;
+        $email['bylReplyTarget'] = is_string($target) && filter_var($target, FILTER_VALIDATE_EMAIL)
+            && array_key_exists('reply_target_error', $data) && $data['reply_target_error'] === null ? $target : null;
+        $email['bylReplyError'] = $email['bylReplyTarget'] === null ? 'reply_target_unverified' : null;
+        $self = mb_strtolower($account['email']);
+        $sender = $account['id'] === SupportTriageAccess::mailbox() ? mb_strtolower(VitaSupportOutbox::ADDRESS) : $self;
+        $addresses = $data['reply_all_addresses'] ?? null;
+        $email['bylReplyAll'] = [];
+        if ($email['bylReplyTarget'] !== null && is_array($addresses) && array_is_list($addresses) && count($addresses) <= 20) {
+            foreach (array_merge([$email['bylReplyTarget']], $addresses) as $address) {
+                if (! is_string($address) || ! filter_var($address, FILTER_VALIDATE_EMAIL)) {
+                    $email['bylReplyAll'] = [];
+                    break;
+                }
+                $key = mb_strtolower($address);
+                if ($key !== $self && $key !== $sender) {
+                    $email['bylReplyAll'][$key] = $address;
+                }
+            }
+            $email['bylReplyAll'] = array_values($email['bylReplyAll']);
+        }
+        $email['bylConversationAvailable'] = config('byl_mail_center.conversation_enabled') === true && ! $this->isGreta($actor, $m);
+
+        $email['bylCanManageBusiness'] = MailNativeBusiness::allowed($actor, $m) && $folder === 'inbox' && $actor->can('orders.view') && $actor->hasPermission('customers.operate');
         $email['bylOrders'] = [];
         // Same canonical order scope already enforced by MailOrderLinks. Re-check each bound root,
         // and reuse the order detail's existing cached-only TrackingProgress projection.
@@ -204,6 +230,26 @@ final class MailNativeReadProjection
         $email['attachments'] = array_values(array_map(fn ($a) => ['id' => $nativeId.'~'.(string) ($a['part'] ?? ''), 'filename' => (string) ($a['name'] ?? 'attachment'), 'contentType' => 'application/octet-stream', 'size' => null, 'downloadable' => true], array_filter((array) ($data['attachments'] ?? []), fn ($a) => is_array($a) && preg_match('/\A[1-9][0-9]{0,5}\z/D', (string) ($a['part'] ?? '')))));
 
         return ['email' => $email];
+    }
+
+    /** Exact RFC members, authorised by the existing original-message route.
+     * Business-related and customer-history rows never become RFC members.
+     */
+    public function conversation(User $actor, string $nativeId, int $page): array
+    {
+        [$account,$message,$folder] = $this->exact($actor, $nativeId);
+        $m = $account['id'];
+        abort_unless(! $this->isGreta($actor, $m) && $page >= 0 && $page <= 50, 403);
+        $this->detail($actor, $nativeId);
+        $data = $this->json($this->workspace->conversation($this->request($actor, $m, ['page' => $page]), $m, $message));
+        $items = [];
+        foreach ($data['items'] as $row) {
+            $items[] = $this->map($row, $account, $row['folder']);
+        }
+        usort($items, fn ($a, $b) => strcmp($a['date'], $b['date']) ?: strcmp($a['id'], $b['id']));
+
+        return ['items' => $items, 'total' => $data['total'], 'next' => $data['next'], 'complete' => $data['complete'],
+            'outgoing' => array_map(fn ($x) => ['jobId' => $x['job_id'], 'sourceMessageId' => $x['source_id'], 'date' => gmdate('c', $x['accepted_at']), 'state' => 'accepted'], $data['outgoing'])];
     }
 
     public function ticketDetail(User $actor, string $nativeId, int $ticket): array

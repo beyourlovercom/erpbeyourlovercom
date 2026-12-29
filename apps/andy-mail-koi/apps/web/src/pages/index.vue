@@ -81,6 +81,7 @@ const {
   loadMoreEmails,
   markAllRead,
   refreshMailboxState,
+  refreshDetail,
   detailPending,
   isRefreshingBootCache,
   accounts,
@@ -421,13 +422,15 @@ async function handleQuickReply(bodyText: string): Promise<boolean> {
     showToast('未找到可用的发件邮箱')
     return false
   }
+  const target = 'bylReplyTarget' in email ? email.bylReplyTarget : null
+  if (!target) { showToast('原件回复地址无法核实，请人工核对。'); return false }
   const subject = /^re:/i.test(email.subject || '') ? email.subject : `Re: ${email.subject || '(无主题)'}`
   try {
     await $fetch('/api/send', {
       method: 'POST',
       body: {
         accountId,
-        to: email.fromAddress,
+        to: target,
         subject,
         bodyText: bodyText.trim(),
         inReplyTo: email.messageId || undefined,
@@ -653,6 +656,7 @@ onBeforeUnmount(() => {
           @load-remote-images="loadRemoteImagesForSelectedEmail"
           @always-load-remote-images="alwaysLoadRemoteImagesForSelectedEmail"
           @select-related-email="selectEmail"
+          @refresh-business="refreshDetail()"
           @update-ticket="updateSelectedTicket"
           @back-to-list="backToList"
           @step-prev="stepEmail(-1)"

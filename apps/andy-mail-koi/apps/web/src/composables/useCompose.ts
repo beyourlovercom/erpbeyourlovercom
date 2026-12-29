@@ -260,7 +260,7 @@ export function useCompose() {
       selectedAccountId.value = email.accountId
       compose.value = {
         draftId: '',
-        to: email.fromAddress,
+        to: email.bylReplyTarget || '',
         cc: '',
         bcc: '',
         subject,

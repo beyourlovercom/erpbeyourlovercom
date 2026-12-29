@@ -29,8 +29,8 @@ jobs:
       - run: composer install --no-interaction --prefer-dist --no-progress
       - name: Canonical session, role, source identity and read-only gateway
         run: |
-          php vendor/bin/phpunit tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/GretaAndyReadTest.php tests/Feature/Identity/SupportMailTriageTest.php
-          vendor/bin/pint --test app/Modules/Identity/Application/MailNativeSession.php app/Modules/Identity/Application/MailNativeReadProjection.php app/Modules/Identity/Experience/Controllers/MailNativeGatewayController.php config/mail-native.php tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php
+          php vendor/bin/phpunit tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php tests/Feature/MailNativeBusinessTest.php tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/GretaAndyReadTest.php tests/Feature/Identity/SupportMailTriageTest.php
+          vendor/bin/pint --test app/Modules/Identity/Application/MailNativeBusiness.php tests/Feature/MailNativeBusinessTest.php app/Modules/Identity/Application/MailNativeSession.php app/Modules/Identity/Application/MailNativeReadProjection.php app/Modules/Identity/Experience/Controllers/MailNativeGatewayController.php config/mail-native.php tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php
   native-koi-frontend:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

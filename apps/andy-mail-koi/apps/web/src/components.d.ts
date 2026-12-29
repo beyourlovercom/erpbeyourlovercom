@@ -28,6 +28,8 @@ declare module 'vue' {
     AuthorizationsPanel: typeof import('./components/settings/AuthorizationsPanel.vue')['default']
     Badge: typeof import('./components/ui/badge/Badge.vue')['default']
     Button: typeof import('./components/ui/button/Button.vue')['default']
+    BylBusinessActions: typeof import('./components/mail/BylBusinessActions.vue')['default']
+    BylConversation: typeof import('./components/mail/BylConversation.vue')['default']
     ComposeForm: typeof import('./components/compose/ComposeForm.vue')['default']
     ConfirmDialog: typeof import('./components/ui/ConfirmDialog.vue')['default']
     ConnectSettingsPanel: typeof import('./components/settings/ConnectSettingsPanel.vue')['default']

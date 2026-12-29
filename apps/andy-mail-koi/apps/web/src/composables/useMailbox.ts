@@ -1332,6 +1332,7 @@ export function useMailbox() {
     loadMoreEmails,
     markAllRead,
     refreshMailboxState,
+    refreshDetail,
     detailPending,
     isRefreshingBootCache,
     accounts,

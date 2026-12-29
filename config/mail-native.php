@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'business_enabled' => env('ANDY_MAIL_NATIVE_BUSINESS_ENABLED', false),
     'enabled' => env('ANDY_MAIL_NATIVE_ENABLED', false),
     'transport_verified' => env('ANDY_MAIL_NATIVE_TRANSPORT_VERIFIED', false),
     'public_origin' => env('ANDY_MAIL_NATIVE_ORIGIN', 'https://mail.beyourlover.com'),

@@ -2,10 +2,12 @@
 
 namespace App\Modules\Identity\Experience\Controllers;
 
+use App\Modules\Identity\Application\MailNativeBusiness;
 use App\Modules\Identity\Application\MailNativeReadProjection;
 use App\Modules\Identity\Application\MailNativeSession;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -28,7 +30,7 @@ final class MailNativeGatewayController
     private function deny(int $code): Response
     {
         return $this->json(['error' => ['message' => match ($code) {
-            401 => '登录已失效，请重新登录。',403 => '只读试点或操作未授权。',404 => '记录不存在。',default => '邮件服务暂时不可用。'
+            401 => '登录已失效，请重新登录。',403 => '只读试点或操作未授权。',404 => '记录不存在。',409 => '记录已改变或存在冲突，请刷新后核对。',422 => '请求内容无效，请核对所选项目。',default => '邮件服务暂时不可用。'
         }]], $code);
     }
 
@@ -126,6 +128,15 @@ final class MailNativeGatewayController
 
                 return $this->json(['ok' => true])->withCookie($this->cookie('', -3600));
             }
+            if ($method === 'POST' && preg_match('#\\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)/byl-(orders|tickets)\\z#D', $path, $m)) {
+                if ($request->header('Origin') !== $origin || strlen($request->getContent()) > 16000) {
+                    return $this->deny(403);
+                }
+                $response = app(MailNativeBusiness::class)->perform($actor, $m[1], $m[2], $request->all());
+                $response->headers->add($this->headers());
+
+                return $response;
+            }
             if ($method !== 'GET') {
                 return $this->deny(403);
             }
@@ -142,6 +153,13 @@ final class MailNativeGatewayController
             }
             if (preg_match('#\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~(?:inbox|sent))\z#D', $path, $m)) {
                 return $this->json($this->reader->detail($actor, $m[1]));
+            }
+            if (preg_match('#\\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~(?:inbox|sent))/byl-conversation\\z#D', $path, $m)) {
+                parse_str(parse_url($uri, PHP_URL_QUERY) ?? '', $query);
+                $page = $query['page'] ?? '0';
+                abort_unless(is_string($page) && preg_match('/\\A(?:0|[1-9][0-9]?)\\z/D', $page), 422);
+
+                return $this->json($this->reader->conversation($actor, $m[1], (int) $page));
             }
             if (preg_match('#\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)/byl-ticket/([1-9][0-9]{0,17})\z#D', $path, $m)) {
                 return $this->json($this->reader->ticketDetail($actor, $m[1], (int) $m[2]));
@@ -174,6 +192,8 @@ final class MailNativeGatewayController
             }
 
             return $this->deny(403);
+        } catch (ValidationException) {
+            return $this->deny(422);
         } catch (HttpExceptionInterface $e) {
             return $this->deny($e->getStatusCode());
         } catch (Throwable) {

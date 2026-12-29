@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import BylConversation from './BylConversation.vue'
+import BylBusinessActions from './BylBusinessActions.vue'
 import { notifyTaskChange } from '~/lib/mail-tasks'
 import { onClickOutside } from '@vueuse/core'
 import {
@@ -74,6 +76,7 @@ const emit = defineEmits<{
   loadRemoteImages: []
   alwaysLoadRemoteImages: [scope: 'sender' | 'account']
   selectRelatedEmail: [email: EmailListItem]
+  refreshBusiness: []
   updateTicket: [payload: {
     status: 'open' | 'in_progress' | 'waiting' | 'closed'
     assignee?: string | null
@@ -1969,6 +1972,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <MailBody :html="bilingualBodyHtml" />
         </div>
 
+        <BylConversation v-if="detailMeta?.bylConversationAvailable" :source="detailMeta" @open="emit('selectRelatedEmail',$event)" />
         <section v-if="detailMeta?.bylOrders?.length || detailMeta?.bylTicket?.tickets?.length || detailMeta?.bylBusinessUnavailable" class="mt-7 rounded-[11px] border border-border/70 bg-[var(--koi-sheet-subtle)] p-4">
           <div class="mb-3 text-xs font-medium text-muted-foreground">ERP 关联业务 · 只读试点</div>
           <p v-if="detailMeta?.bylBusinessUnavailable" class="text-xs text-muted-foreground">部分业务详情暂不可用，邮件仍可阅读。</p>
@@ -1990,6 +1994,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           </div>
           <p v-if="bylTicketNotice" class="text-xs text-muted-foreground">{{ bylTicketNotice }}</p>
         </section>
+        <BylBusinessActions v-if="detailMeta?.bylCanManageBusiness" :source="detailMeta" @changed="emit('refreshBusiness')" />
         <!-- Sleek Attachments Strip -->
         <div v-if="props.selectedEmail.attachments?.length" class="mt-7 border-t border-border/60 pt-5">
           <div class="mb-3 flex items-center justify-between gap-3">

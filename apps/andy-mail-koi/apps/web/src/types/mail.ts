@@ -122,6 +122,12 @@ export type EmailListItem = {
 }
 
 export type EmailDetail = EmailListItem & {
+  bylReplyTarget?: string | null
+  bylReplyError?: string | null
+  bylReplyAll?: string[]
+  bylConversationAvailable?: boolean
+  bylCanManageBusiness?: boolean
+
   bylOrders?: Array<{id:number,number:string,status:string,date?:string,customer?:string,url?:string,shipping?: Array<{tracking_number:string,label:string,status:string,updated_at?:string|null,description?:string|null}>}>
   bylBusinessUnavailable?: boolean
   bylTicket?: {tickets?: Array<{id:number,number?:string,subject?:string,status?:string,url?:string}>} | null
