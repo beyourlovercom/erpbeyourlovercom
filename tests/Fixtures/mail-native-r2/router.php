@@ -17,13 +17,15 @@ config(['mail-native.enabled'=>true,'mail-native.transport_verified'=>true,'mail
     'mail-native.bindings'=>['admin'=>['erp_user_id'=>$actor->id,'password_hash'=>getenv('MAIL_NATIVE_TEST_HASH')]],
     'session.driver'=>'database','session.domain'=>null,'byl_mail_center.pilot'=>true,'byl_mail_center.workspace_pilot'=>true,'byl_mail_center.endpoint'=>'http://127.0.0.1:19876','byl_mail_center.signing_key'=>base64_encode(str_repeat('x',32))]);
 $mb=str_repeat('a',32);$rows=[];
+config(['support_triage.enabled'=>true,'support_triage.mailbox'=>$mb,'support_triage.vita_actor_id'=>$actor->id,
+    'byl_mail_center.support_workspace'=>true,'ticket_os.enabled'=>true,'ticket_os.support_mail_integration_enabled'=>true,'ticket_os.public_ticket_numbers_enabled'=>true]);
 foreach([['b','Emma <buyer@example.invalid>','Shipping update #58241','Please confirm shipment.'],['c','Other <other@example.invalid>','Shipping update','Independent customer.'],['d','Emma <buyer@example.invalid>','Order #58242','Another order.'],['e','New <new@example.invalid>','Question','No order.']] as $i=>$r){
  $rows[]=['id'=>str_repeat($r[0],32),'subject'=>$r[2],'from'=>$r[1],'to'=>'support@example.invalid','sort_at'=>1766400000-$i*86400,'unread'=>true,'snippet'=>$r[3],'text'=>$r[3],'files'=>0];
 }
 Illuminate\Support\Facades\Http::preventStrayRequests();
 Illuminate\Support\Facades\Http::fake(function($r)use($actor,$mb,$rows){
  if(!$r->hasHeader('X-BYL-Actor','erp-'.$actor->id))return Illuminate\Support\Facades\Http::response([],403);
- if(str_ends_with($r->url(),'/settings'))return Illuminate\Support\Facades\Http::response(['mailboxes'=>[['id'=>$mb,'address'=>'support@example.invalid','enabled'=>true,'read'=>true]]]);
+ if(str_ends_with($r->url(),'/settings'))return Illuminate\Support\Facades\Http::response(['mailboxes'=>[['id'=>$mb,'address'=>'support@beyourlover.com','enabled'=>true,'read'=>true]]]);
  if(str_ends_with($r->url(),'/folders/inbox/search'))return Illuminate\Support\Facades\Http::response(['items'=>$rows,'total'=>count($rows),'next'=>null]);
  if(str_ends_with($r->url(),'/folders/sent/search'))return Illuminate\Support\Facades\Http::response(['items'=>[],'total'=>0,'next'=>null]);
  foreach($rows as $row)if(str_ends_with($r->url(),'/messages/'.$row['id']))return Illuminate\Support\Facades\Http::response($row);

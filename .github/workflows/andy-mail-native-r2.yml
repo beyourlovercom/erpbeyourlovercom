@@ -1,0 +1,49 @@
+name: Andy Mail native Koi R2
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/andy-mail-koi/**'
+      - 'app/Modules/Identity/**/MailNative*.php'
+      - 'app/Modules/Identity/Experience/Controllers/MailboxWorkspaceController.php'
+      - 'app/Modules/Identity/Experience/Routes/user-management.php'
+      - 'config/mail-native.php'
+      - 'tests/Feature/MailNative*Test.php'
+      - 'tests/Fixtures/mail-native-r2/**'
+      - 'ops/mail-native/r2/**'
+      - '.github/workflows/andy-mail-native-r2.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  identity-read-boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring,bcmath,pdo_sqlite,sqlite3,zip
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Canonical session, role, source identity and read-only gateway
+        run: |
+          php vendor/bin/phpunit tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/GretaAndyReadTest.php tests/Feature/Identity/SupportMailTriageTest.php
+          vendor/bin/pint --test app/Modules/Identity/Application/MailNativeSession.php app/Modules/Identity/Application/MailNativeReadProjection.php app/Modules/Identity/Experience/Controllers/MailNativeGatewayController.php config/mail-native.php tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php
+  native-koi-frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/andy-mail-koi/package-lock.json
+      - name: Native Koi UI only, never install or activate native backend jobs
+        working-directory: apps/andy-mail-koi
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck:web
+          npm run build:web

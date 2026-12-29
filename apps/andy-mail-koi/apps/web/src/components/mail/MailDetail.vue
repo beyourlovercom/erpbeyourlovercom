@@ -905,6 +905,22 @@ const isUnsubscribing = ref(false)
 const isBackTranslatingQuickReply = ref(false)
 
 const detailMeta = computed(() => props.selectedEmail as EmailDetail | null)
+const bylTicketPreview = ref<{ id:number, number?:string, subject?:string, status?:string, priority?:string, assignee?:string, orders?:Array<{id:number,number:string}> } | null>(null)
+const bylTicketNotice = ref('')
+watch(() => props.selectedEmail?.id, () => { bylTicketPreview.value = null; bylTicketNotice.value = '' })
+async function loadBylTicket(ticketId:number) {
+  const source = props.selectedEmail?.id
+  if (!source) return
+  if (bylTicketPreview.value?.id === ticketId) { bylTicketPreview.value = null; return }
+  bylTicketNotice.value = '加载中…'
+  try {
+    const detail = await $fetch<NonNullable<typeof bylTicketPreview.value>>('/api/emails/'+encodeURIComponent(source)+'/byl-ticket/'+ticketId)
+    if (props.selectedEmail?.id===source) { bylTicketPreview.value=detail; bylTicketNotice.value='' }
+  } catch {
+    if (props.selectedEmail?.id===source) { bylTicketPreview.value=null; bylTicketNotice.value='工单详情不可用或无权限。' }
+  }
+}
+
 
 async function runExtractTasksEvents(auto = false) {
   const email = props.selectedEmail
@@ -1953,14 +1969,26 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <MailBody :html="bilingualBodyHtml" />
         </div>
 
-        <section v-if="detailMeta?.bylOrders?.length || detailMeta?.bylTicket?.tickets?.length" class="mt-7 rounded-[11px] border border-border/70 bg-[var(--koi-sheet-subtle)] p-4">
+        <section v-if="detailMeta?.bylOrders?.length || detailMeta?.bylTicket?.tickets?.length || detailMeta?.bylBusinessUnavailable" class="mt-7 rounded-[11px] border border-border/70 bg-[var(--koi-sheet-subtle)] p-4">
           <div class="mb-3 text-xs font-medium text-muted-foreground">ERP 关联业务 · 只读试点</div>
+          <p v-if="detailMeta?.bylBusinessUnavailable" class="text-xs text-muted-foreground">部分业务详情暂不可用，邮件仍可阅读。</p>
           <div v-for="order in detailMeta?.bylOrders || []" :key="order.id" class="py-2 text-sm">
             <a v-if="order.url?.startsWith('https://erp.beyourlover.com/')" :href="order.url" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 hover:underline">订单 #{{ order.number }}</a><span v-else class="font-medium">订单 #{{ order.number }}</span> · {{ order.status }} <span class="text-xs text-muted-foreground">{{ order.date }}</span>
+            <div v-for="part in order.shipping || []" :key="part.tracking_number" class="mt-1 text-xs text-muted-foreground break-all">
+              {{ part.label }} · {{ part.tracking_number }} · {{ part.status }} <span v-if="part.description">{{ part.description }}</span>
+            </div>
+            <div v-if="!order.shipping?.length" class="mt-1 text-xs text-muted-foreground">暂无可显示的物流轨迹</div>
           </div>
           <div v-for="ticket in detailMeta?.bylTicket?.tickets || []" :key="ticket.id" class="py-2 text-sm">
             <a v-if="ticket.url?.startsWith('https://erp.beyourlover.com/')" :href="ticket.url" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 hover:underline">工单 #{{ ticket.number || ticket.id }}</a><span v-else class="font-medium">工单 #{{ ticket.number || ticket.id }}</span> · {{ ticket.subject || ticket.status }}
+            <button type="button" class="ml-2 text-xs text-blue-600 hover:underline" @click="loadBylTicket(ticket.id)">{{ bylTicketPreview?.id===ticket.id ? '收起' : '查看详情' }}</button>
+            <div v-if="bylTicketPreview?.id===ticket.id" class="mt-2 rounded-lg border border-border/60 p-2 text-xs leading-relaxed">
+              <p>状态：{{ bylTicketPreview.status }}　优先级：{{ bylTicketPreview.priority || '—' }}</p>
+              <p>负责人：{{ bylTicketPreview.assignee || '未分配' }}</p>
+              <p v-for="o in bylTicketPreview.orders || []" :key="o.id">关联订单 #{{ o.number }}</p>
+            </div>
           </div>
+          <p v-if="bylTicketNotice" class="text-xs text-muted-foreground">{{ bylTicketNotice }}</p>
         </section>
         <!-- Sleek Attachments Strip -->
         <div v-if="props.selectedEmail.attachments?.length" class="mt-7 border-t border-border/60 pt-5">

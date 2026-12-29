@@ -1,4 +1,5 @@
 <?php
+
 return [
     'enabled' => env('ANDY_MAIL_NATIVE_ENABLED', false),
     'transport_verified' => env('ANDY_MAIL_NATIVE_TRANSPORT_VERIFIED', false),
