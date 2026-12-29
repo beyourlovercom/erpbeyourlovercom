@@ -39,7 +39,7 @@ final class SpeedaReadbackApply
      * review or per-order canary. This is not an account-ownership attestation.
      * The old tracking-only canary remains available when this policy is off.
      */
-    public function applyAutomatic(int $id): array
+    public function applyAutomatic(int $id, ?string $expectedTrackingHash = null): array
     {
         if (! $this->autoScope($id)) {
             return ['status' => 'auto_not_authorized'];
@@ -48,6 +48,11 @@ final class SpeedaReadbackApply
         if (($row['status'] ?? '') !== 'matched' || empty($row['review_token'])
             || (! $this->referenceMatchPolicy() && ($row['provider_order_id'] ?? '') !== (string) config('speeda_outbound.readback_auto_canary_provider_id'))) {
             return ['status' => 'auto_identity_unverified'];
+        }
+
+        // Optional exact recovery guard for a predetermined receipt, not an ordinary polling requirement.
+        if ($expectedTrackingHash !== null && ! hash_equals($expectedTrackingHash, hash('sha256', $row['tracking_number']))) {
+            return ['status' => 'auto_receipt_changed'];
         }
 
         return $this->persist($id, $row['review_token'], $row['tracking_number'], $row, null);
@@ -200,6 +205,7 @@ final class SpeedaReadbackApply
                     get_class($shipment), $shipment->id,
                     before: ['tracking_number' => $shipment->tracking_number],
                     after: ['tracking_number' => $verifiedTracking, 'provider_order_id' => $row['provider_order_id'], 'reference' => $ref,
+                        'transfer_number' => $row['transfer_number'] ?? null,
                         'account_verified' => $actor !== null || ! $this->referenceMatchPolicy(),
                         'match_basis' => $actor ? 'operator_account_review' : ($this->referenceMatchPolicy() ? 'owner_exact_reference_policy' : 'independent_canary')],
                     reason: $actor ? 'operator_verified_speeda_account_order' : ($this->referenceMatchPolicy() ? 'owner_exact_reference_match' : 'independently_verified_speeda_canary_identity')
