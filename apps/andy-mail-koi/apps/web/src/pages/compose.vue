@@ -21,6 +21,7 @@ const {
   isSending,
   isSavingDraft,
   draftSaveStatus,
+  tokenRecoveryPending,
   draftSaveLabel,
   deletingDraftId,
   compose,
@@ -208,8 +209,13 @@ function draftStatusClass(status: string) {
         </div>
       </div>
 
+      <div v-if="draftSaveStatus === 'error'" role="alert" class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+        <span>{{ draftSaveLabel }} 当前内容保留在编辑器内。</span>
+        <button type="button" class="rounded-md border px-2 py-1 font-medium" :disabled="isSavingDraft || !composeAccount?.access?.canSend" @click="saveDraft()">手动保存并核对</button>
+      </div>
       <div class="grid min-h-0 min-w-0 flex-1 gap-4 overflow-hidden" :class="showDesktopSidePane ? 'xl:grid-cols-[minmax(0,1fr)_348px]' : 'mx-auto w-full max-w-[920px]'">
-        <ComposeForm
+        <div v-if="tokenRecoveryPending" role="status" class="p-4 text-sm text-muted-foreground">正在核对原草稿…</div>
+        <ComposeForm v-else
           v-model:compose-account-id="composeAccountId"
           v-model:compose="compose"
           :accounts="accounts"

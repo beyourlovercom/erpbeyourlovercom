@@ -21,9 +21,9 @@ final class MailNativeDrafts
         abort_unless($this->sender->allowed($actor, $mailbox), 403);
     }
 
-    private function scope(User $actor, string $mailbox, ?string $source, string $kind = 'reply'): string
+    private function scope(User $actor, string $mailbox, ?string $source, string $kind = 'reply', ?string $composeToken = null): string
     {
-        return hash('sha256', $actor->id.'|'.$mailbox.'|'.($source === null ? bin2hex(random_bytes(24)) : ($kind === 'forward' ? 'forward:'.$source : $source)));
+        return hash('sha256', $actor->id.'|'.$mailbox.'|'.($source === null ? ($composeToken === null ? bin2hex(random_bytes(24)) : 'compose:'.$composeToken) : ($kind === 'forward' ? 'forward:'.$source : $source)));
     }
 
     private function row(User $actor, string $id, bool $lock = false): object
@@ -68,6 +68,7 @@ final class MailNativeDrafts
             'sourceNativeId' => 'nullable|string|regex:/^[a-f0-9]{32}~[a-f0-9]{32}~inbox$/D',
             'kind' => 'sometimes|in:compose,reply,forward',
             'revision' => 'nullable|integer|min:0',
+            'composeToken' => 'nullable|string|regex:/^[a-f0-9]{32}$/D',
             'to' => ($generic || $alias) ? 'present|nullable|string|max:5200' : 'present|nullable|string|max:254',
             'subject' => 'present|nullable|string|max:250',
             'bodyText' => 'present|nullable|string|max:250000',
@@ -224,11 +225,13 @@ final class MailNativeDrafts
         $contents = ['kind' => $kind, 'to' => $to, 'subject' => (string) ($v['subject'] ?? ''), 'bodyText' => (string) ($v['bodyText'] ?? ''),
             'bodyHtml' => (string) ($v['bodyHtml'] ?? ''),
             'quoteHtml' => $source ? (string) ($v['quoteHtml'] ?? '') : '', 'quoteText' => $source ? (string) ($v['quoteText'] ?? '') : '', 'includeSignature' => (bool) ($v['includeSignature'] ?? false), 'cc' => $generic !== null ? (string) ($v['cc'] ?? '') : '', 'bcc' => $generic !== null ? (string) ($v['bcc'] ?? '') : ''];
-        $scope = $this->scope($actor, $mailbox, $source, $kind);
+        $composeToken = $v['composeToken'] ?? null;
+        abort_if($composeToken !== null && ($kind !== 'compose' || $id !== null), 422);
+        $scope = $this->scope($actor, $mailbox, $source, $kind, $composeToken);
 
-        return DB::transaction(function () use ($actor, $id, $mailbox, $source, $scope, $v, $contents, $generic) {
+        return DB::transaction(function () use ($actor, $id, $mailbox, $source, $scope, $v, $contents, $generic, $composeToken) {
             User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
-            $row = $id ? $this->row($actor, $id, true) : ($source ? DB::table('mail_native_drafts')->where('active_scope', $scope)->lockForUpdate()->first() : null);
+            $row = $id ? $this->row($actor, $id, true) : (($source || $composeToken) ? DB::table('mail_native_drafts')->where('active_scope', $scope)->where('actor_id', $actor->id)->lockForUpdate()->first() : null);
             if ($row) {
                 abort_unless($row->mailbox === $mailbox && $row->source_id === $source && ($this->payload($row)['kind'] ?? ($source ? 'reply' : 'compose')) === $contents['kind'], 409);
                 // An initial POST after a navigation or response loss cannot overwrite another editor.
@@ -258,6 +261,17 @@ final class MailNativeDrafts
 
             return ['draft' => $this->projection($this->row($actor, $row->id))];
         }, 3);
+    }
+
+    public function readComposeToken(User $actor, string $mailbox, string $token): array
+    {
+        abort_unless(preg_match('/^[a-f0-9]{32}$/D', $mailbox) && preg_match('/^[a-f0-9]{32}$/D', $token), 422);
+        $this->authorized($actor, $mailbox);
+        $scope = $this->scope($actor, $mailbox, null, 'compose', $token);
+        $row = DB::table('mail_native_drafts')->where('actor_id',$actor->id)->where('mailbox',$mailbox)->whereNull('source_id')->where('active_scope',$scope)->first();
+        abort_unless($row,404);
+
+        return ['draft'=>$this->projection($row)];
     }
 
     public function read(User $actor, string $id): array
