@@ -1,4 +1,5 @@
 export type AccountSummary = {
+  bylSearchScope?:'full_text'|'preview_folder'|'preview_inbox'
   bylComposeCapabilities?:{attachments:boolean,inlineImages:boolean,multipleRecipients:boolean,multipleTo?:boolean,aliasOnly?:boolean}
   bylLegacyComposeUrl?:string|null
   bylSenderAddress?: string | null

@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict'
+const {chromium,devices}=await import(process.env.PLAYWRIGHT_MODULE||'playwright')
+const base=process.env.MAIL_NATIVE_FIXTURE_URL||'http://127.0.0.1:46787/'
+assert.equal(new URL(base).hostname,'127.0.0.1')
+const mb='a'.repeat(32),archived=mb+'~'+'9'.repeat(32)+'~sent'
+const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})})
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+try{
+ for(const mode of ['desktop','mobile']){
+  const p=await browser.newPage(mode==='desktop'?{viewport:{width:1440,height:900}}:devices['iPhone 13'])
+  const requests=[],errors=[],external=[],listResponses=[]
+  let forged=false
+  p.on('pageerror',e=>errors.push(e.message))
+  p.on('response',async r=>{const u=new URL(r.url());if(u.pathname==='/api/emails'&&r.status()===200){try{listResponses.push([u.searchParams.get('q'),u.searchParams.get('view'),(await r.json()).emails])}catch{}}})
+  await p.route('**/*',async r=>{
+    const u=new URL(r.request().url()),method=r.request().method()
+    if(u.hostname!=='127.0.0.1'||u.pathname==='/api/private-leak'){external.push(u.pathname);return r.abort()}
+    requests.push([method,u.pathname])
+    if(method==='POST'&&u.pathname.endsWith('/send'))return r.abort()
+    if(forged&&u.pathname==='/api/byl-receipts/'+mb+'/'+'8'.repeat(32))return r.fulfill({status:200,json:{state:'archived',originalId:'c'.repeat(32)+'~'+'9'.repeat(32)+'~sent'}})
+    return r.continue()
+  })
+  await p.goto(base+'_fixture/erp-launch')
+  await p.goto(base+'?view=sent')
+  const section=p.getByRole('region',{name:'发件回执'})
+  const search=p.getByPlaceholder('搜索邮件...')
+  await search.waitFor()
+  await section.getByText('Fixture pending archive #58242',{exact:true}).waitFor()
+  const countReceipts=()=>requests.filter(([m,x])=>m==='GET'&&x==='/api/byl-receipts/'+mb).length
+  const initial=countReceipts()
+  await search.fill('Order #58242')
+  for(let i=0;i<60&&!listResponses.some(([q,view,rows])=>q==='Order #58242'&&view==='sent'&&rows.length===1);i++)await wait(100)
+  assert(listResponses.some(([q,view,rows])=>q==='Order #58242'&&view==='sent'&&rows.length===1&&rows[0].id===mb+'~'+'8'.repeat(32)+'~sent'))
+  const toggle=section.getByRole('button',{name:/独立审计，不计入搜索结果/})
+  assert.equal(await toggle.getAttribute('aria-expanded'),'false')
+  assert.equal(await section.locator('article').count(),0)
+  assert.equal(countReceipts(),initial,'search may not fetch unrelated receipts')
+  const original=p.getByText('Order #58242 receipt',{exact:true}).first()
+  await original.waitFor()
+  const boxes=[await original.boundingBox(),await section.boundingBox()]
+  assert(boxes[0]&&boxes[1]&&boxes[0].y<boxes[1].y,'real original must precede audit')
+  await toggle.click()
+  await section.getByText('Fixture pending archive #58242',{exact:true}).waitFor()
+  assert.equal(countReceipts(),initial+1)
+  const pending=section.locator('article').filter({hasText:'Fixture pending archive #58242'})
+  await pending.getByRole('button',{name:'核实已发副本'}).click()
+  await pending.getByText(/原件待归档 · 暂无可打开的正文/).waitFor()
+  assert.equal(await pending.getByRole('button',{name:'打开唯一归档原件'}).count(),0)
+  const accepted=section.locator('article').filter({hasText:'Re: Shipping update #58241'})
+  // A forged cross-mailbox archive identity is not openable.
+  forged=true;await accepted.getByRole('button',{name:'核实已发副本'}).click()
+  await accepted.getByText('归档状态未核实',{exact:true}).waitFor()
+  assert.equal(await accepted.getByRole('button',{name:'打开唯一归档原件'}).count(),0)
+  forged=false;await accepted.getByRole('button',{name:'核实已发副本'}).click()
+  await accepted.getByRole('button',{name:'打开唯一归档原件'}).click()
+  await p.waitForURL(url=>url.searchParams.get('emailId')===archived)
+  for(let i=0;i<40&&!requests.some(([m,x])=>m==='GET'&&x==='/api/emails/'+archived);i++)await wait(100)
+  assert(requests.some(([m,x])=>m==='GET'&&x==='/api/emails/'+archived),'exact canonical original GET')
+  if(mode==='mobile')await p.getByRole('button',{name:'返回邮件列表'}).click()
+  await search.fill('No such fixture xyz')
+  await p.getByText('未找到匹配的已同步原邮件；操作回执不计入搜索。',{exact:true}).waitFor()
+  assert.equal(await section.locator('article').count(),0)
+  await p.getByRole('button',{name:'在全部邮件中搜索'}).click()
+  assert.equal(await search.inputValue(),'No such fixture xyz')
+  for(let i=0;i<40&&!listResponses.some(([q,v])=>q==='No such fixture xyz'&&v==='all');i++)await wait(100)
+  assert(listResponses.some(([q,v])=>q==='No such fixture xyz'&&v==='all'))
+  assert(!requests.some(([m,x])=>m!=='GET'&&x==='/api/emails/'+archived),'sent original not mark read')
+  assert(!requests.some(([m,x])=>m==='POST'&&x.endsWith('/send')))
+  assert.equal(errors.length,0,errors.join(';'))
+  assert.equal(external.length,0,external.join(';'))
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0)
+  console.log(JSON.stringify({mode,matchingCanonicalSent:1,searchReceiptFetch:0,explicitAuditFetch:1,archivedExact:true,forgedDenied:true,pendingNoBody:true,allRetainsQuery:true,send:0,errors:0,external:0}))
+  await p.unrouteAll({behavior:'wait'});await p.close()
+ }
+}finally{await browser.close()}

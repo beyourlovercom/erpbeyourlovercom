@@ -356,8 +356,15 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
   await selectEmail(email)
 }
 
+function searchAllOriginals(){
+  activeWorkspace.value='mail'
+  mailboxView.value='all'
+  selectedFolder.value='all'
+  selectLabel(null)
+  mobilePane.value='list'
+}
 function openReceiptOriginal(id:string) {
-  if (!/^[a-f0-9]{32}~[a-f0-9]{32}~sent$/.test(id)) return
+  if (!/^[a-f0-9]{32}~[a-f0-9]{32}~sent$/.test(id)||!accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true)) return
   selectEmailById(id,id.split('~')[0]!)
   if(mobilePane.value!=='detail'){savedListScrollTop=mailListRef.value?.getScrollTop?.()??0;mobilePane.value='detail';pushOverlayHistory('detail')}
 }
@@ -634,6 +641,7 @@ onBeforeUnmount(() => {
           :dedicated-agent-accounts="dedicatedAgentAccounts"
           :visible-emails="visibleEmails"
           :selected-email-id="selectedEmailId"
+          :selected-account-id="selectedAccountId"
           :selected-batch-email-ids="selectedBatchEmailIds"
           :accounts-pending="accountsPending"
           :emails-pending="emailsPending"
@@ -650,6 +658,7 @@ onBeforeUnmount(() => {
           :sender-groups-pending="senderGroupsPending"
           @select-email="openEmail"
           @open-receipt-original="openReceiptOriginal"
+          @search-all-originals="searchAllOriginals"
           @toggle-batch-email="toggleBatchEmail"
           @clear-batch-selection="clearBatchSelection"
           @batch-operation="runBatchOperation"
