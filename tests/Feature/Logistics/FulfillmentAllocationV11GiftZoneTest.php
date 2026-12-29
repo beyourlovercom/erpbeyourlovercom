@@ -264,6 +264,7 @@ final class FulfillmentAllocationV11GiftZoneTest extends TestCase
                 'warehouse_id' => $warehouse->id, 'product_id' => $product->id,
                 'quantity_on_hand' => 8, 'quantity_reserved' => 0,
                 'provider_available_quantity' => 8, 'provider_stock_synced_at' => null,
+                'provider_stock_state' => 'identity_invalidated',
             ]);
             $regular = Product::query()->create(['sku' => 'REG-'.uniqid(), 'name' => 'Regular', 'is_active' => false]);
             $item = $order->items()->create(['product_id' => $regular->id, 'sku' => $regular->sku,
