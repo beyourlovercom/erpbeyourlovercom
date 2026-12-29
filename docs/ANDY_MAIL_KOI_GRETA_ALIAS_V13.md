@@ -1,0 +1,28 @@
+# Native Greta alias adapter V1.3 (separate default-off candidate)
+
+This preserves, rather than replaces or expands, the actual existing legacy Greta alias authority. Production-specific controller/guard/credential configuration remains untouched; do not commit raw deployed overlays, secrets, real ID values, policies or data. Runtime authority is the existing `GretaAliasController::composeEnabled` exact actor gate (active, non-external, configured matching user and existing alias identity); current installed controller inspected read-only SHA-256 f50289681e4da6be38175617242cc6e395d2122344e0917f71536e31b988b5b2. The existing signed private TLS route and signing-key-file policy is preserved, not replaced with generic/Support transport. Feature ANDY_MAIL_NATIVE_GRETA_ALIAS_SEND_ENABLED is false by default, independent of V1.2 generic and Vita gates.
+
+## Native identity, safe send and receipts
+
+- Separate deterministic native alias namespace; never the physical Andy delegated archive. The latter remains read-only, even when the sender flag is enabled.
+- Native alias inbox is the existing exact alias-visible list, with bounded cursor pagination/search, exact detail and attachment ACL. Alias list lacks verified unread/flag/date fields; it is not treated as an unread source. The original delegated archive remains independently accessible; identical original IDs visible through both scopes are not merged to avoid confusing sender authority.
+- New compose allows the original 1–20 To addresses. Plain text body plus optional existing canonical ERP signature HTML; independent source reply target derives from provider `reply_source`, then provider revalidates before enqueue and before DATA. No reply-to-From fallback in browser, no arbitrary recipient change, no alias forward, no CC/BCC, no attachments, no schedule or sender override.
+- Old alias sent receipts are metadata, not archive originals. Expose truthful existing job receipts with genuine accepted_at; old accepted sent body view remains available in original legacy link. Do not invent Sent original/archive linkage or claim alias RFC/customer history where old provider does not supply it.
+- Driver uses existing native encrypted drafts and single operation POST fence. Reconcile via exact signed GET with 64hex key. Provider transform adds only exact operation lookup and cross-key duplicate mapping inside existing queue transaction; original 32hex POST and all old routes remain. Corrupt/mismatched mappings fail closed. No second transport, queue, worker, import, sync, or duplicate send.
+- A pre-existing lost dedup key from before the map remains unknown; never send again on a missing readback.
+
+## Verification
+
+PHP regression 43 tests prior baseline (1,146 assertions), dedicated alias scope final 29 assertions includes new multi-To, exact original/revocation, cross-actor/Andy read-only, lost POST recovery no resubmit, optional original signature save and canonical payload, no unsigned role extension. Actual desktop and iPhone-sized native Chrome synthetic fixture: multi-To, absent cc/bcc/file controls, canonical signature target, exact single simulated enqueue and accepted UI; zero real emails, external requests, errors or overflow. Actual native inbox→reply route desktop: verified provider target differs from From; target locked, forward hidden, exact synthetic submit once, zero real sends. Typecheck/build passed.
+
+Provider stage script/test/doc under ops uses only exact isolated source snapshots; full live-only source is not tracked. Five actual signed loopback HTTP tests against isolated encrypted Store and fake SMTP passed. Runtime installed overlays and deployment require separate approval; no production data, config, credentials, files, mail or queue changed.
+
+## Deployment and rollback gates
+
+1. Base #1365 then generic #1366 must be separately released/approved with its old runtime overlays preserved. Build this branch from latest main, exact CI; no production-only full source replacement.
+2. Apply `ops/stage_greta_operation_receipt.py` only to isolated copies of exact current 007 overlay files, per `ops/GRETA-OPERATION-RECEIPT-V1.md`. Verify pinned source hashes or stop and re-audit anchors. Run synthetic signed actual loopback tests; no real account or provider connection.
+3. Back up exact two provider originals, consistent existing SQLite schema/data/WAL backup + integrity; only stop/restart the existing relevant mailbox provider service under explicit coordinated approval. Stage additive mapping table and service routes, preserve existing data, queue state, actor grants, private guard, existing generic #1366 and all other runtime overlays. No unrelated service or account changes.
+4. Authenticate harmless bounded read-only marker and nonexistent exact key404 for existing Greta alias; verify wrong actor/Andy denied, current original delegated Andy archive unaffected, old legacy status/sent and existing generic/Vita read-only endpoints healthy. No live recipient/body reads needed for marker. No production real send without exact separately approved sender, recipient and content.
+5. ERP deploy default flag OFF, verify old native and legacy paths, asset hashes and rollback. Only enable after owner specifically confirms native Greta alias restoration and exact old grant verification. On failure turn flag OFF, restore original code/route while preserving all old messages/receipts/queue; additive map can remain inert, no destructive DB restore or history replays.
+
+Unverified production alias browser/SMTP and provider installation; native outgoing archive body history remains available via authorized legacy route. No production changes included.

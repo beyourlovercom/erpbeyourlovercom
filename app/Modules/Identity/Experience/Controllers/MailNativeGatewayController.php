@@ -5,6 +5,7 @@ namespace App\Modules\Identity\Experience\Controllers;
 use App\Modules\Identity\Application\MailNativeBusiness;
 use App\Modules\Identity\Application\MailNativeCanonicalSender;
 use App\Modules\Identity\Application\MailNativeDrafts;
+use App\Modules\Identity\Application\MailNativeGretaAliasScope;
 use App\Modules\Identity\Application\MailNativeReadProjection;
 use App\Modules\Identity\Application\MailNativeSession;
 use App\Modules\Identity\Application\MailSignatureService;
@@ -155,7 +156,8 @@ final class MailNativeGatewayController
             if (preg_match('#\A/api/byl-signatures(?:/([a-f0-9]{64})(/preview)?)?\z#D', $path, $sm)) {
                 $svc = app(MailSignatureService::class);
                 $allowed = array_column(array_filter($this->reader->accounts($actor), fn ($a) => ($a['access']['canSend'] ?? false) === true), 'id');
-                $targets = array_values(array_filter($svc->list($actor), fn ($t) => in_array($t['mailbox'], $allowed, true) && $t['canSend'] === true));
+                $targets = array_values(array_filter($svc->list($actor), fn ($t) => in_array($t['mailbox'] === 'greta' ? MailNativeGretaAliasScope::mailbox() : $t['mailbox'], $allowed, true) && $t['canSend'] === true));
+                $targets = array_map(fn ($t) => $t['mailbox'] === 'greta' ? array_replace($t, ['mailbox' => MailNativeGretaAliasScope::mailbox()]) : $t, $targets);
                 if ($method === 'GET' && ! isset($sm[1])) {
                     return $this->json(['signatures' => $targets]);
                 }

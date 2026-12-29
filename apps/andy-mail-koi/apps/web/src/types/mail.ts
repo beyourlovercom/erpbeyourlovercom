@@ -1,5 +1,5 @@
 export type AccountSummary = {
-  bylComposeCapabilities?:{attachments:boolean,inlineImages:boolean,multipleRecipients:boolean}
+  bylComposeCapabilities?:{attachments:boolean,inlineImages:boolean,multipleRecipients:boolean,multipleTo?:boolean,aliasOnly?:boolean}
   bylLegacyComposeUrl?:string|null
   bylSenderAddress?: string | null
   bylSyncFolders?: Array<'inbox'|'sent'>

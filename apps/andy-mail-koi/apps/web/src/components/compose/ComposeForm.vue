@@ -36,6 +36,7 @@ const emit = defineEmits<{
 }>()
 
 const genericCompose=computed(()=>props.composeAccount?.bylComposeCapabilities?.multipleRecipients===true)
+const multipleTo=computed(()=>genericCompose.value||props.composeAccount?.bylComposeCapabilities?.multipleTo===true&&!compose.value.sourceNativeId)
 const attachmentAllowed=computed(()=>props.composeAccount?.bylComposeCapabilities?.attachments===true)
 const inlinePreviews=computed(()=>Object.fromEntries(compose.value.attachments.filter(a=>a.cid).map(a=>[a.cid!,a.contentBase64?'data:'+a.contentType+';base64,'+a.contentBase64:compose.value.draftId&&a.id?'/api/drafts/'+compose.value.draftId+'/inline/'+a.id:''])))
 async function pasteInline(event:ClipboardEvent){
@@ -461,7 +462,7 @@ function isValidRecipient(value: string) {
 }
 
 function addRecipientValues(field: RecipientField, values: string[]) {
-  if(!genericCompose.value){
+  if(!genericCompose.value&&!(field==='to'&&multipleTo.value)){
     if(field!=='to'||(compose.value.sourceNativeId&&compose.value.kind!=='forward'))return
     const candidate=values.map(getRecipientEmail).filter(Boolean)
     if(candidate.length!==1){showToast('当前身份只允许一个收件人',{type:'error'});return}
@@ -1231,6 +1232,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
 
     <div v-if="props.composeAccount?.access?.canSend===true" class="px-4 py-2 text-xs text-muted-foreground">
       <button type="button" class="mb-1 text-blue-600 hover:underline" @click="emit('openSignatureSettings')">签名设置</button>
+      <p v-if="props.composeAccount?.bylComposeCapabilities?.aliasOnly" class="text-xs text-muted-foreground">Greta 原别名发信：正文为纯文本；可附原 ERP 签名。无附件、抄送、密送及原件转发。</p>
       <label><input v-model="compose.includeSignature" type="checkbox"> 使用当前 ERP 发件签名（发送端内嵌图片）</label>
       <p v-if="compose.includeSignature" class="whitespace-pre-wrap">{{props.signatures.find(s=>s.accountId===composeAccountId)?.contentText}}</p>
     </div>

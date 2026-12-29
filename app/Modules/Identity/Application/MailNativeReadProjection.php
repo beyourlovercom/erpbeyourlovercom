@@ -53,6 +53,19 @@ final class MailNativeReadProjection
                 'syncEnabled' => false, 'idleEnabled' => false, 'bylSyncFolders' => $row['sync_folders'] ?? [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => MailNativeBusiness::allowed($actor, $row['id']) && app(MailCenterStatus::class)->enabled($actor, $row['id']), 'canSend' => $send, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 
+        $aliasId = MailNativeGretaAliasScope::mailbox();
+        $aliasProfile = app(MailNativeGretaAliasScope::class)->profile($actor);
+        if ($aliasProfile !== null) {
+            // Never merge this identity into the delegated Andy mailbox.
+            abort_if(isset($items[$aliasId]), 503);
+            $items[$aliasId] = ['id' => $aliasId, 'email' => MailNativeGretaAliasScope::ADDRESS, 'provider' => 'byl',
+                'bylSenderAddress' => MailNativeGretaAliasScope::ADDRESS,
+                'bylComposeCapabilities' => ['attachments' => false, 'inlineImages' => false, 'multipleRecipients' => false, 'multipleTo' => true, 'aliasOnly' => true],
+                'bylLegacyComposeUrl' => MailNativeSession::ERP_ORIGIN.'/exmail/greta',
+                'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0, 'syncEnabled' => false, 'idleEnabled' => false,
+                'bylSyncFolders' => [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => false, 'canSend' => true, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
+        }
+
         return array_values($items);
     }
 
@@ -252,10 +265,56 @@ final class MailNativeReadProjection
         return ['emails' => array_slice($rows, $offset, 50), 'hasMore' => count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
     }
 
+    private function aliasPage(User $actor, array $account, string $folder, string $view, int $offset, string $query): array
+    {
+        // Original alias archive is inbox-only; outgoing is a separate receipt ledger.
+        // Legacy alias list does not establish unread/flag/date metadata.
+        if ($folder !== 'inbox' || in_array($view, ['new', 'starred'], true)) {
+            return ['emails' => [], 'hasMore' => false, 'nextOffset' => $offset + 20];
+        }
+        abort_unless($offset <= 1000, 422);
+        $alias = app(MailNativeGretaAliasScope::class);
+        $rows = [];
+        $cursor = null;
+        $seen = [];
+        $skipped = 0;
+        $needle = mb_strtolower(trim($query));
+        for ($page = 0; $page < 51; $page++) {
+            $data = $alias->inbox($actor, $cursor);
+            abort_unless(is_array($data['items'] ?? null) && array_is_list($data['items']) && count($data['items']) <= 20, 503);
+            foreach ($data['items'] as $row) {
+                abort_unless(is_array($row) && is_string($row['id'] ?? null) && ! isset($seen[$row['id']]), 503);
+                $seen[$row['id']] = true;
+                if ($needle !== '' && ! str_contains(mb_strtolower(implode(' ', [$row['subject'] ?? '', $row['from'] ?? '', $row['snippet'] ?? ''])), $needle)) {
+                    continue;
+                }
+                if ($skipped++ < $offset) {
+                    continue;
+                }
+                if (count($rows) >= 20) {
+                    return ['emails' => $rows, 'hasMore' => true, 'nextOffset' => $offset + 20];
+                }
+                $row['unread'] = false;
+                $rows[] = $this->map($row, $account, $folder);
+            }
+            $next = $data['next'] ?? null;
+            if ($next === null) {
+                return ['emails' => $rows, 'hasMore' => false, 'nextOffset' => $offset + 20];
+            }
+            abort_unless(is_string($next) && preg_match('/^[a-f0-9]{32}$/D', $next) && $next !== $cursor && $data['items'], 503);
+            $cursor = $next;
+        }
+
+        return ['emails' => $rows, 'hasMore' => true, 'nextOffset' => $offset + 20];
+    }
+
     private function accountPage(User $actor, array $account, string $folder, string $view, int $offset, string $query, ?string $session, bool $refresh = false): array
     {
         $m = $account['id'];
         $limit = 50;
+        if ($m === MailNativeGretaAliasScope::mailbox()) {
+            return $this->aliasPage($actor, $account, $folder, $view, $offset, $query);
+        }
         if ($this->isGreta($actor, $m)) {
             return $view === 'new' && $session !== null
                 ? $this->gretaUnread($actor, $account, $offset, $query, $session)
@@ -360,7 +419,19 @@ final class MailNativeReadProjection
         [$account,$message,$folder] = $this->exact($actor, $nativeId);
         $m = $account['id'];
         $req = $this->request($actor, $m);
-        $data = $this->json($this->isGreta($actor, $m) ? $this->greta->message($req, $folder, $message) : $this->workspace->message($req, $m, $message));
+        $alias = $m === MailNativeGretaAliasScope::mailbox();
+        if ($alias) {
+            abort_unless($folder === 'inbox', 403);
+            $scope = app(MailNativeGretaAliasScope::class);
+            $data = $scope->detail($actor, $message);
+            $target = $scope->replyTarget($actor, $message);
+            $data['reply_target'] = $target['reply_target'] ?? null;
+            $data['reply_target_error'] = $target === null ? 'unverified' : null;
+            unset($data['reply_all_addresses'], $data['linked_orders'], $data['ticket_association']);
+            $data['unread'] = false;
+        } else {
+            $data = $this->json($this->isGreta($actor, $m) ? $this->greta->message($req, $folder, $message) : $this->workspace->message($req, $m, $message));
+        }
         abort_if(isset($data['id']) && $data['id'] !== $message, 503);
         // Canonical exact-message routes authenticate the requested key; raw detail itself omits the database ID.
         $data['id'] = $message;
@@ -393,8 +464,8 @@ final class MailNativeReadProjection
             }
             $email['bylReplyAll'] = array_values($email['bylReplyAll']);
         }
-        $email['bylCustomerAvailable'] = config('byl_mail_center.customer_communication_enabled') === true && ! $this->isGreta($actor, $m);
-        $email['bylConversationAvailable'] = config('byl_mail_center.conversation_enabled') === true && ! $this->isGreta($actor, $m);
+        $email['bylCustomerAvailable'] = config('byl_mail_center.customer_communication_enabled') === true && ! $alias && ! $this->isGreta($actor, $m);
+        $email['bylConversationAvailable'] = config('byl_mail_center.conversation_enabled') === true && ! $alias && ! $this->isGreta($actor, $m);
 
         $email['bylCanManageBusiness'] = MailNativeBusiness::allowed($actor, $m) && $folder === 'inbox' && $actor->can('orders.view') && $actor->hasPermission('customers.operate');
         $email['bylOrders'] = [];
@@ -444,7 +515,7 @@ final class MailNativeReadProjection
     {
         [$account,$message,$folder] = $this->exact($actor, $nativeId);
         $m = $account['id'];
-        abort_unless(! $this->isGreta($actor, $m) && $page >= 0 && $page <= 50, 403);
+        abort_unless($m !== MailNativeGretaAliasScope::mailbox() && ! $this->isGreta($actor, $m) && $page >= 0 && $page <= 50, 403);
         $this->detail($actor, $nativeId);
         $data = $this->json($this->workspace->conversation($this->request($actor, $m, ['page' => $page]), $m, $message));
         $items = [];
@@ -461,7 +532,7 @@ final class MailNativeReadProjection
     {
         [$account,$message] = $this->exact($actor, $nativeId);
         $m = $account['id'];
-        abort_unless(! $this->isGreta($actor, $m), 403);
+        abort_unless($m !== MailNativeGretaAliasScope::mailbox() && ! $this->isGreta($actor, $m), 403);
         $this->detail($actor, $nativeId);
         $data = $this->json($this->workspace->customerCommunication($this->request($actor, $m, [
             'kind' => 'archive', 'page' => $query['page'] ?? 0, 'address' => $query['address'] ?? null,
@@ -529,6 +600,12 @@ final class MailNativeReadProjection
         [$account,$message,$folder] = $this->exact($actor, $nativeId);
         $m = $account['id'];
         $req = $this->request($actor, $m);
+
+        if ($m === MailNativeGretaAliasScope::mailbox()) {
+            abort_unless($folder === 'inbox' && app(MailNativeGretaAliasScope::class)->profile($actor) !== null && class_exists(GretaAliasController::class), 403);
+
+            return app(GretaAliasController::class)->attachment($req, $message, $part);
+        }
 
         return $this->isGreta($actor, $m) ? $this->greta->attachment($req, $folder, $message, $part) : $this->workspace->attachment($req, $m, $message, $part);
     }
