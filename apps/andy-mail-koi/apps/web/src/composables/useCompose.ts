@@ -1,4 +1,5 @@
 import { safeQuotedHtml } from '~/composables/compose-utils'
+import { canonicalReplyAll, missingReplyAllCc, splitRecipients, type ReplyAllPlan } from '~/lib/reply-all'
 import { useDebounceFn } from '@vueuse/core'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
@@ -57,6 +58,11 @@ export function useCompose() {
   const selectedAccountId = ref<string | null>(typeof route.query.accountId === 'string' ? route.query.accountId : null)
   const operationNotice = ref('')
   const manualReplyNotice = ref(route.query.manualReply === '1')
+  const replyAllGate=ref<'pending'|'blocked'|'ready'|null>('replyAllTo' in route.query?'pending':null)
+  const replyAllNotice=ref('')
+  const replyAllPlan=ref<ReplyAllPlan|null>(null)
+  let replyAllInFlight=''
+  const replyAllBlocked=computed(()=>replyAllGate.value==='pending'||replyAllGate.value==='blocked')
   const isSending = ref(false)
   const isSavingDraft = ref(false)
   const draftSaveStatus = ref<'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'blocked'>('idle')
@@ -66,7 +72,7 @@ export function useCompose() {
   const initializedQueryKey = ref('')
   const appliedDefaultSignatureKey = ref('')
   const compose = ref<ComposeState>(createEmptyCompose())
-  if(!manualReplyNotice.value&&typeof route.query.recipient==='string'&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(route.query.recipient))compose.value.to=route.query.recipient
+  if(!replyAllGate.value&&!manualReplyNotice.value&&typeof route.query.recipient==='string'&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(route.query.recipient))compose.value.to=route.query.recipient
   let lastSavedContent = ''
   const fingerprint = () => JSON.stringify([composeAccountId.value,compose.value.sourceNativeId,compose.value.kind,compose.value.to,compose.value.subject,compose.value.bodyText,compose.value.bodyHtml,compose.value.quoteHtml,compose.value.quoteText,compose.value.includeSignature,compose.value.cc,compose.value.bcc,compose.value.attachments.map(a=>[a.id,a.cid,a.size])])
   const pendingRecoverySnapshot = ref<ComposeRecoverySnapshot | null>(null)
@@ -74,7 +80,7 @@ export function useCompose() {
   const retryableAttachmentFiles = new Map<string, File>()
   const restoredRecoverySnapshot = readComposeRecoverySnapshot()
   if (false) {
-  } else if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo && !route.query.forwardTo && !manualReplyNotice.value) {
+  } else if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo && !route.query.forwardTo && !replyAllGate.value && !manualReplyNotice.value) {
     composeAccountId.value = restoredRecoverySnapshot.composeAccountId
     selectedAccountId.value = restoredRecoverySnapshot.selectedAccountId
     pendingRecoverySnapshot.value = restoredRecoverySnapshot
@@ -110,7 +116,7 @@ export function useCompose() {
   ] = [accountsFetch, draftMessagesFetch, contactsFetch, signaturesFetch, templatesFetch]
 
   const accounts = computed(() => accountsData.value?.accounts ?? [])
-  const composeAccount = computed(() => accounts.value.find((account) => account.id === composeAccountId.value) ?? null)
+  const composeAccount = computed(() => replyAllBlocked.value?null:accounts.value.find((account) => account.id === composeAccountId.value) ?? null)
   const draftMessages = computed(() => draftMessagesData.value?.drafts.filter(d=>d.sendState!=='accepted').slice(0,10)??[])
   const contacts = computed(() => contactsData.value?.contacts ?? [])
   const signatures = computed(() => signaturesData.value?.signatures ?? [])
@@ -164,12 +170,40 @@ export function useCompose() {
 
   watch(signatures, () => applyDefaultSignature())
 
+  const validReplyAllRoute=(source:string)=>typeof route.query.replyAllTo==='string'&&route.query.replyAllTo===source&&/^[a-f0-9]{32}~[a-f0-9]{32}~inbox$/.test(source)&&!['draftId','replyTo','forwardTo','recipient','accountId','manualReply'].some(key=>key in route.query)
+  function rejectReplyAll(){
+    replyAllGate.value='blocked'
+    replyAllNotice.value='无法核实当前原件或全部回复权限，未写入收件人或发送。请返回原邮件重新操作。'
+  }
+  async function verifyReplyAll(source:string,email?:EmailDetailResponse['email']){
+    if(!validReplyAllRoute(source))return null
+    const exact=email??(await $fetch<EmailDetailResponse>(`/api/emails/${source}`)).email
+    const directory=await $fetch<AccountsResponse>('/api/accounts')
+    if(!validReplyAllRoute(source)||exact.id!==source)return null
+    return canonicalReplyAll(exact,directory.accounts.find(a=>a.id===exact.accountId)??null)
+  }
+  const canApplyReplyAll=computed(()=>replyAllGate.value==='ready'&&!!replyAllPlan.value&&validReplyAllRoute(replyAllPlan.value.sourceId)&&!!compose.value.draftId&&compose.value.sourceNativeId===replyAllPlan.value.sourceId&&composeAccountId.value===replyAllPlan.value.accountId&&compose.value.sendState==='draft'&&missingReplyAllCc(replyAllPlan.value,compose.value).length>0)
+  async function applyReplyAllRecipients(){
+    const current=compose.value, source=replyAllPlan.value?.sourceId
+    if(!source||!canApplyReplyAll.value)return
+    try{
+      const plan=await verifyReplyAll(source)
+      if(!plan||compose.value!==current||!canApplyReplyAll.value||current.sourceNativeId!==plan.sourceId||composeAccountId.value!==plan.accountId){replyAllNotice.value='原件或回复权限已变化，保留原草稿，未添加抄送。';return}
+      const extra=missingReplyAllCc(plan,current)
+      if(extra.length)current.cc=[...splitRecipients(current.cc),...extra].join(', ')
+      replyAllPlan.value=plan
+      replyAllNotice.value=extra.length?'已按人工确认补充核实的抄送地址；原草稿正文、原收件人及密送保留。':'原草稿收件人未改变。'
+    }catch{replyAllNotice.value='无法核实当前原件，原草稿未改变。'}
+  }
   async function initializeFromQuery() {
     const draftId = typeof route.query.draftId === 'string' ? route.query.draftId : ''
+    const isReplyAll='replyAllTo' in route.query
     const forward=typeof route.query.forwardTo==='string'
-    const replyTo = forward ? String(route.query.forwardTo) : typeof route.query.replyTo === 'string' ? route.query.replyTo : ''
+    const replyTo = isReplyAll ? String(route.query.replyAllTo??'') : forward ? String(route.query.forwardTo) : typeof route.query.replyTo === 'string' ? route.query.replyTo : ''
     const kind=forward?'forward':'reply'
-    const queryKey = draftId ? `draft:${draftId}` : replyTo ? `${kind}:${replyTo}` : ''
+    const queryKey = isReplyAll ? `reply-all:${replyTo}` : draftId ? `draft:${draftId}` : replyTo ? `${kind}:${replyTo}` : ''
+    if(isReplyAll&&!validReplyAllRoute(replyTo)){rejectReplyAll();return}
+    if(isReplyAll&&replyAllInFlight===queryKey)return
 
     if (!queryKey || initializedQueryKey.value === queryKey) {
       return
@@ -185,9 +219,12 @@ export function useCompose() {
       return
     }
 
+    if(isReplyAll)replyAllInFlight=queryKey
     try {
       const response = await $fetch<EmailDetailResponse>(`/api/emails/${replyTo}`)
       const email = response.email
+      const allPlan=isReplyAll?await verifyReplyAll(replyTo,email):null
+      if(isReplyAll&&!allPlan){rejectReplyAll();return}
       if (!forward && !email.bylReplyTarget) {
         // Never bind an ambiguous or self-addressed original as a reply.
         // Deliberate independent compose with no guessed address or copied quote.
@@ -204,7 +241,12 @@ export function useCompose() {
       let initialReplyText = ''
       const freshDrafts=await $fetch<DraftMessagesResponse>('/api/drafts')
       const serverDraft=(freshDrafts.drafts??[]).find(d=>d.sourceNativeId===email.id&&(d.kind??'reply')===kind)
-      if(serverDraft){loadDraft(serverDraft,false);initializedQueryKey.value=queryKey;return}
+      if(isReplyAll&&!validReplyAllRoute(replyTo)){rejectReplyAll();return}
+      if(serverDraft){
+        loadDraft(serverDraft,false)
+        if(allPlan){replyAllPlan.value=allPlan;replyAllGate.value='ready';replyAllNotice.value='已打开原回复草稿，未覆盖原收件人或正文。可人工确认补充核实的抄送地址。'}
+        initializedQueryKey.value=queryKey;return
+      }
 
       const rawOriginalText = email.bodyText?.trim()
         ? email.bodyText
@@ -238,8 +280,8 @@ export function useCompose() {
         draftId: '',
         sourceNativeId: email.id,
         kind,
-        to: forward?'':email.bylReplyTarget || '',
-        cc: '',
+        to: forward?'':allPlan?.to??email.bylReplyTarget??'',
+        cc: allPlan?.cc.join(', ')??'',
         bcc: '',
         subject,
         bodyText: initialReplyText,
@@ -250,10 +292,14 @@ export function useCompose() {
         inReplyTo: forward?undefined:email.messageId,
         references: !forward&&email.messageId ? [email.messageId] : [],
       }
+      if(allPlan){replyAllPlan.value=allPlan;replyAllGate.value='ready';replyAllNotice.value='已填入核实的回复地址和原件抄送地址，请人工核对；密送未自动添加。'}
       initializedQueryKey.value = queryKey
       appliedDefaultSignatureKey.value = ''
     } catch (error) {
-      operationNotice.value = `加载回复邮件失败：${getErrorMessage(error)}`
+      if(isReplyAll)rejectReplyAll()
+      else operationNotice.value = `加载回复邮件失败：${getErrorMessage(error)}`
+    } finally {
+      if(isReplyAll)replyAllInFlight=''
     }
   }
 
@@ -303,6 +349,7 @@ export function useCompose() {
     draftSaveStatus.value = 'saved'
     draftSaveError.value = ''
     if (updateRoute) {
+      replyAllGate.value=null;replyAllPlan.value=null;replyAllNotice.value=''
       initializedQueryKey.value = `draft:${message.id}`
       void router.replace({ query: { draftId: message.id } })
     }
@@ -399,7 +446,7 @@ export function useCompose() {
         operationNotice.value = '草稿已保存'
       }
       await refreshDraftMessages()
-      initializedQueryKey.value = `draft:${response.draft.id}`
+      initializedQueryKey.value = options.updateRoute===false&&typeof route.query.replyAllTo==='string' ? `reply-all:${route.query.replyAllTo}` : `draft:${response.draft.id}`
       if (options.updateRoute !== false) {
         void router.replace({ query: { draftId: response.draft.id } })
       }
@@ -564,7 +611,7 @@ export function useCompose() {
 
   function resolvePendingRecoverySnapshot() {
     const snapshot = pendingRecoverySnapshot.value
-    if (!snapshot || route.query.draftId || route.query.replyTo || route.query.forwardTo || manualReplyNotice.value || recoveryConflict.value) {
+    if (!snapshot || route.query.draftId || route.query.replyTo || route.query.forwardTo || replyAllGate.value || manualReplyNotice.value || recoveryConflict.value) {
       return
     }
 
@@ -664,7 +711,7 @@ export function useCompose() {
   watch(
     [compose, composeAccountId, selectedAccountId],
     () => {
-      if (pendingRecoverySnapshot.value || recoveryConflict.value) {
+      if (replyAllBlocked.value || pendingRecoverySnapshot.value || recoveryConflict.value) {
         return
       }
 
@@ -702,6 +749,9 @@ export function useCompose() {
     selectedAccountId,
     operationNotice,
     manualReplyNotice,
+    replyAllNotice,
+    canApplyReplyAll,
+    applyReplyAllRecipients,
     isSending,
     isSavingDraft,
     draftSaveStatus,

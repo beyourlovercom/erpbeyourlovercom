@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { hasAdditionalReplyRecipients } from '~/lib/reply-all'
 import { useDark, useToggle, useMediaQuery } from '@vueuse/core'
 import { defineAsyncComponent, h } from 'vue'
 import type { AiDigestRequest } from '~/components/mail/AiDigestModal.vue'
@@ -452,11 +453,12 @@ async function handleQuickReply(bodyText: string,sourceId:string,confirmedRecipi
   if(!target||target!==confirmedRecipient){showToast('原件回复地址无法核实，请人工核对。');return false}
   const stillCurrent=()=>selectedEmailId.value===sourceId&&selectedEmail.value?.id===sourceId&&activeMailAccount.value?.id===email.accountId&&activeMailAccount.value?.access?.canSend===true
   const subject=/^re:/i.test(email.subject||'')?email.subject:`Re: ${email.subject||'(无主题)'}`
-  type Draft={id:string,revision:number,sendState:string,bodyText?:string,bodyHtml?:string,quoteHtml?:string,quoteText?:string,includeSignature?:boolean,kind?:'compose'|'reply'|'forward',sourceNativeId?:string}
+  type Draft={id:string,revision:number,sendState:string,to?:string,cc?:string,bcc?:string,bodyText?:string,bodyHtml?:string,quoteHtml?:string,quoteText?:string,includeSignature?:boolean,kind?:'compose'|'reply'|'forward',sourceNativeId?:string}
   try{
     const existing=await $fetch<{drafts:Draft[]}>('/api/drafts')
     let draft=existing.drafts.find(d=>d.sourceNativeId===email.id&&(d.kind??'reply')==='reply')
     if(!stillCurrent())return false
+    if(draft&&hasAdditionalReplyRecipients(draft,target)){showToast('已有多收件人或密送草稿，请在完整编辑器核对；快捷回复不会覆盖或发送。');return false}
     if(draft&&draft.sendState!=='draft'){
       const res=await $fetch<{draft:Draft}>('/api/drafts/'+draft.id+'/recover',{method:'POST',body:{}})
       showToast(res.draft.sendState==='accepted'?'SMTP 已受理（不代表已送达）':'原发送结果待核实，没有重复提交。')

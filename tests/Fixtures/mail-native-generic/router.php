@@ -24,6 +24,7 @@ foreach([['b','Emma <buyer@example.invalid>','Shipping update #58241','Please co
  $rows[]=['id'=>str_repeat($r[0],32),'subject'=>$r[2],'from'=>$r[1],'to'=>in_array($r[0],['9','8'],true)?'buyer@example.invalid':'support@example.invalid','sort_at'=>1766400000+$i*86400,'unread'=>true,'snippet'=>$r[3],'text'=>$r[3],'files'=>0,
  'folder'=>in_array($r[0],['9','8'],true)?'sent':'inbox','reply_target'=>in_array($r[0],['b','d','f'],true)?'buyer@example.invalid':'new@example.invalid','reply_target_error'=>null,'html_not_rendered'=>false,'body_html'=>'<table><tr><td><b>Fixture body</b></td></tr></table><img src="https://tracker.example.invalid/pixel"><img src="/api/private-leak"><script>window.fixtureXss=1</script><div style="background-image:url(https://tracker.example.invalid/css)">safe</div>'];
 }
+if(getenv('MAIL_NATIVE_REPLY_ALL_BROWSER_FIXTURE')==='1'){foreach($rows as &$row){if(in_array($row['id'],[str_repeat('b',32),str_repeat('c',32)],true))$row['reply_all_addresses']=[$row['reply_target'],'cc@example.invalid','CC@example.invalid','personal@example.invalid'];}unset($row);}
 // Canonical generic sender itself is used. Downstream HTTP is completely
 // replaced by deterministic loopback synthetic receipts, never SMTP.
 Illuminate\Support\Facades\Http::preventStrayRequests();

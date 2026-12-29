@@ -9,7 +9,7 @@ on:
       - 'app/Modules/Identity/Experience/Routes/user-management.php'
       - 'config/mail-native.php'
       - 'tests/Feature/MailNative*Test.php'
-      - 'tests/Feature/MailOrderRecommendationUnionTest.php tests/Feature/MailNativeReplyActionsTest.php'
+      - 'tests/Feature/MailOrderRecommendationUnionTest.php tests/Feature/MailNativeReplyActionsTest.php tests/Feature/MailNativeReplyAllTest.php'
       - 'app/Modules/Orders/Application/MailOrderLinks.php'
       - 'tests/Fixtures/mail-native-r2/**'
       - 'tests/Fixtures/mail-native-r3/**'
@@ -35,8 +35,8 @@ jobs:
       - run: composer install --no-interaction --prefer-dist --no-progress
       - name: Canonical session, role, source identity and read-only gateway
         run: |
-          php vendor/bin/phpunit tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php tests/Feature/MailNativeBusinessTest.php tests/Feature/MailNativeDraftTest.php tests/Feature/MailNativeUnreadParityTest.php tests/Feature/MailNativeGenericAdapterTest.php tests/Feature/MailNativeGretaAliasAdapterTest.php tests/Feature/MailNativeAccountProjectionLatencyTest.php tests/Feature/MailOrderRecommendationUnionTest.php tests/Feature/MailNativeReplyActionsTest.php tests/Feature/Identity/MailCenterHotCacheTest.php tests/Feature/Identity/MailContactsTest.php tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/GretaAndyReadTest.php tests/Feature/Identity/SupportMailTriageTest.php
-          vendor/bin/pint --test app/Modules/Identity/Application/MailNativeDetailTiming.php app/Modules/Identity/Application/MailNativeCanonicalSender.php app/Modules/Identity/Application/MailNativeDrafts.php database/migrations/2026_12_29_041500_create_mail_native_drafts.php tests/Feature/MailNativeDraftTest.php app/Modules/Identity/Application/MailNativeBusiness.php tests/Feature/MailNativeBusinessTest.php app/Modules/Identity/Application/MailNativeSession.php app/Modules/Identity/Application/MailNativeReadProjection.php app/Modules/Identity/Experience/Controllers/MailNativeGatewayController.php config/mail-native.php tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php tests/Feature/MailNativeUnreadParityTest.php app/Modules/Identity/Application/MailCenterHotCache.php app/Modules/Identity/Application/MailNativeGenericScope.php tests/Feature/MailNativeGenericAdapterTest.php app/Modules/Identity/Application/MailNativeGretaAliasScope.php tests/Feature/MailNativeGretaAliasAdapterTest.php tests/Feature/MailNativeAccountProjectionLatencyTest.php tests/Feature/MailOrderRecommendationUnionTest.php tests/Feature/MailNativeReplyActionsTest.php
+          php vendor/bin/phpunit tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php tests/Feature/MailNativeBusinessTest.php tests/Feature/MailNativeDraftTest.php tests/Feature/MailNativeUnreadParityTest.php tests/Feature/MailNativeGenericAdapterTest.php tests/Feature/MailNativeGretaAliasAdapterTest.php tests/Feature/MailNativeAccountProjectionLatencyTest.php tests/Feature/MailOrderRecommendationUnionTest.php tests/Feature/MailNativeReplyActionsTest.php tests/Feature/MailNativeReplyAllTest.php tests/Feature/Identity/MailCenterHotCacheTest.php tests/Feature/Identity/MailContactsTest.php tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/GretaAndyReadTest.php tests/Feature/Identity/SupportMailTriageTest.php
+          vendor/bin/pint --test app/Modules/Identity/Application/MailNativeDetailTiming.php app/Modules/Identity/Application/MailNativeCanonicalSender.php app/Modules/Identity/Application/MailNativeDrafts.php database/migrations/2026_12_29_041500_create_mail_native_drafts.php tests/Feature/MailNativeDraftTest.php app/Modules/Identity/Application/MailNativeBusiness.php tests/Feature/MailNativeBusinessTest.php app/Modules/Identity/Application/MailNativeSession.php app/Modules/Identity/Application/MailNativeReadProjection.php app/Modules/Identity/Experience/Controllers/MailNativeGatewayController.php config/mail-native.php tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php tests/Feature/MailNativeUnreadParityTest.php app/Modules/Identity/Application/MailCenterHotCache.php app/Modules/Identity/Application/MailNativeGenericScope.php tests/Feature/MailNativeGenericAdapterTest.php app/Modules/Identity/Application/MailNativeGretaAliasScope.php tests/Feature/MailNativeGretaAliasAdapterTest.php tests/Feature/MailNativeAccountProjectionLatencyTest.php tests/Feature/MailOrderRecommendationUnionTest.php tests/Feature/MailNativeReplyActionsTest.php tests/Feature/MailNativeReplyAllTest.php
   native-koi-frontend:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -51,6 +51,6 @@ jobs:
         working-directory: apps/andy-mail-koi
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          node --test tests/sync-receipts.test.mjs
+          node --test tests/sync-receipts.test.mjs tests/reply-all.test.mjs
           npm run typecheck:web
           npm run build:web

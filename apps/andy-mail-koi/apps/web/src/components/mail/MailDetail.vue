@@ -29,6 +29,7 @@ import {
   Paperclip,
   Plus,
   Reply,
+  ReplyAll,
   Search,
   ShieldAlert,
   Sparkles,
@@ -41,6 +42,7 @@ import type { UserLabelItem } from '~/composables/useMailbox'
 import { formatAttachmentSize, formatEmailDate, getErrorMessage } from '~/composables/useMailFormatters'
 import { useReadingPreferences } from '~/composables/useReadingPreferences'
 import { showToast } from '~/composables/useToast'
+import { canonicalReplyAll, hasAdditionalReplyRecipients } from '~/lib/reply-all'
 import type { AccountSummary, EmailDetail, EmailListItem, TicketHistoryItem } from '~/types/mail'
 import {
   attachmentDownloadConfirmationReasons,
@@ -474,7 +476,7 @@ function addAndApplyNewLabel() {
 
 const replyExpanded = ref(false)
 const quickReplyText = ref('')
-type NativeDraft = { id:string, revision:number, sourceNativeId?:string, kind?:'compose'|'reply'|'forward', bodyText?:string, bodyHtml?:string, quoteText?:string, quoteHtml?:string, sendState?:string }
+type NativeDraft = { id:string, revision:number, sourceNativeId?:string, kind?:'compose'|'reply'|'forward', to?:string, cc?:string, bcc?:string, bodyText?:string, bodyHtml?:string, quoteText?:string, quoteHtml?:string, sendState?:string }
 const nativeDraft=ref<NativeDraft|null>(null)
 const draftNotice=ref('')
 let draftEpoch=0
@@ -487,6 +489,15 @@ const nativeRoute=useRoute()
 const canUseMailActions=computed(()=>{const e=props.selectedEmail,a=props.selectedAccount;return !!(e&&a&&a.id===e.accountId&&a.access?.canSend===true&&e.id.endsWith('~inbox')&&'bodyText' in e&&!props.detailPending)})
 const currentReplyTarget=computed(()=>{const e=props.selectedEmail;return e&&'bylReplyTarget' in e?e.bylReplyTarget:null})
 const canForward=computed(()=>canUseMailActions.value&&!props.selectedAccount?.bylComposeCapabilities?.aliasOnly)
+const replyAllPlan=computed(()=>canUseMailActions.value?canonicalReplyAll(props.selectedEmail as EmailDetail|null,props.selectedAccount):null)
+const protectedReplyDraft=computed(()=>hasAdditionalReplyRecipients(nativeDraft.value,currentReplyTarget.value))
+async function openReplyAll(){
+  const source=props.selectedEmail
+  if(!source||!replyAllPlan.value)return
+  await flushDraft()
+  if(props.selectedEmail?.id!==source.id||!replyAllPlan.value)return
+  void nativeRouter.push({name:'compose',query:{replyAllTo:source.id,returnTo:nativeRoute.fullPath}})
+}
 async function openForward(){
   const source=props.selectedEmail
   if(!source||!canForward.value)return
@@ -519,13 +530,14 @@ async function loadNativeDraft(){
     if(nativeDraft.value?.sendState==='accepted')draftNotice.value='原回复已受理；再次回复需明确新建。'
     if(nativeDraft.value?.sendState==='uncertain'||nativeDraft.value?.sendState==='pending')draftNotice.value='发送待核实，点击发送将仅查原编号。'
     if(nativeDraft.value?.sendState==='failed')draftNotice.value='原回复明确失败，可以明确新建一次操作。'
+    if(protectedReplyDraft.value)draftNotice.value='已有多收件人或密送草稿，请打开完整编辑器核对。快捷回复不会修改或发送它。'
     await nextTick()
     draftLoaded=true
   }catch{if(epoch===draftEpoch)draftNotice.value='草稿服务不可用，请勿在未保存时切换页面。'}
 }
 watch(()=>[props.selectedEmail?.id,currentReplyTarget.value,props.selectedAccount?.access?.canSend],()=>{void flushDraft();void loadNativeDraft();if(!props.detailPending&&!currentReplyTarget.value)replyExpanded.value=false})
 watch(quickReplyText,(text)=>{
-  if(!draftLoaded||!text.trim()||props.selectedAccount?.access?.canSend!==true||!currentReplyTarget.value||nativeDraft.value?.sendState&&nativeDraft.value.sendState!=='draft'||isSendingQuickReply.value)return
+  if(!draftLoaded||protectedReplyDraft.value||!text.trim()||props.selectedAccount?.access?.canSend!==true||!currentReplyTarget.value||nativeDraft.value?.sendState&&nativeDraft.value.sendState!=='draft'||isSendingQuickReply.value)return
   const source=props.selectedEmail!, target=currentReplyTarget.value, epoch=draftEpoch
   const subject=/^re:/i.test(source.subject||'')?source.subject:'Re: '+(source.subject||'(无主题)')
   if(draftTimer)clearTimeout(draftTimer)
@@ -544,7 +556,7 @@ watch(quickReplyText,(text)=>{
 })
 async function newNativeReply(){
   const draft=nativeDraft.value
-  if(!draft||!['accepted','failed'].includes(draft.sendState||''))return
+  if(!draft||protectedReplyDraft.value||!['accepted','failed'].includes(draft.sendState||''))return
   try{
     const res=await $fetch<{draft:NativeDraft}>('/api/drafts/'+draft.id+'/new',{method:'POST',body:{revision:draft.revision,confirmed:true}})
     nativeDraft.value=res.draft;quickReplyText.value=res.draft.bodyText||'';replyExpanded.value=true;draftNotice.value='新草稿已创建，尚未发送。'
@@ -719,6 +731,7 @@ watch(() => props.selectedEmail, (email,previous) => {
 function expandQuickReply(prefill = '') {
   if (!canUseMailActions.value) return
   if (!currentReplyTarget.value) { void openManualReply(); return }
+  if (protectedReplyDraft.value) { void flushDraft().then(()=>emit('reply')); return }
   replyExpanded.value = true
   if (prefill) {
     quickReplyText.value = prefill
@@ -730,7 +743,7 @@ function expandQuickReply(prefill = '') {
 
 async function submitQuickReply() {
   const text = quickReplyText.value.trim()
-  if (!text || isSendingQuickReply.value || !props.onQuickReply || !canUseMailActions.value || !props.selectedEmail?.id || !currentReplyTarget.value) return
+  if (!text || isSendingQuickReply.value || !props.onQuickReply || protectedReplyDraft.value || !canUseMailActions.value || !props.selectedEmail?.id || !currentReplyTarget.value) return
   const sourceId=props.selectedEmail.id, recipient=currentReplyTarget.value
   isSendingQuickReply.value = true
   try {
@@ -1407,6 +1420,11 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               @click="expandQuickReply()"
             >
               <Reply class="size-4" />
+            </button>
+          </AppTooltip>
+          <AppTooltip v-if="replyAllPlan" content="回复全部">
+            <button type="button" class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]" aria-label="回复全部" @click="openReplyAll">
+              <ReplyAll class="size-4" />
             </button>
           </AppTooltip>
           <AppTooltip v-if="canForward" content="转发原邮件">
@@ -2277,6 +2295,10 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <Reply class="size-[18px]" />
           <span>回复</span>
         </button>
+        <button v-if="replyAllPlan" type="button" class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06]" aria-label="回复全部" @click="openReplyAll">
+          <ReplyAll class="size-[18px]" />
+          <span>全部回复</span>
+        </button>
         <button v-if="canForward" type="button" class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06]" aria-label="转发原邮件" @click="openForward">
           <Forward class="size-[18px]" />
           <span>转发</span>
@@ -2400,7 +2422,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
           <div v-if="draftNotice" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {{ draftNotice }}
-            <button v-if="nativeDraft?.sendState==='accepted'||nativeDraft?.sendState==='failed'" type="button" class="text-blue-600 hover:underline" @click="newNativeReply">{{nativeDraft.sendState==='accepted'?'新建下一封回复':'确认新建一次发送操作'}}</button>
+            <button v-if="!protectedReplyDraft&&(nativeDraft?.sendState==='accepted'||nativeDraft?.sendState==='failed')" type="button" class="text-blue-600 hover:underline" @click="newNativeReply">{{nativeDraft.sendState==='accepted'?'新建下一封回复':'确认新建一次发送操作'}}</button>
           </div>
           <div v-if="false" class="flex shrink-0 items-center gap-1.5 overflow-x-auto px-0.5">
             <span class="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
@@ -2427,6 +2449,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <textarea
             ref="quickReplyInputRef"
             v-model="quickReplyText"
+            :disabled="protectedReplyDraft"
             class="min-h-[56px] w-full flex-1 resize-none bg-transparent px-1 text-[14px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none lg:min-h-[84px] lg:flex-none lg:text-[13.5px]"
             :placeholder="isMobileViewport ? '输入回复内容...' : '输入回复内容，按 ⌘+Enter / Ctrl+Enter 发送...'"
             @keydown.meta.enter.prevent="submitQuickReply"
@@ -2463,7 +2486,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               <button
                 type="button"
                 class="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-                :disabled="!quickReplyText.trim() || isSendingQuickReply"
+                :disabled="protectedReplyDraft || !quickReplyText.trim() || isSendingQuickReply"
                 @click="submitQuickReply"
               >
                 <Loader2 v-if="isSendingQuickReply" class="size-3.5 animate-spin" />
