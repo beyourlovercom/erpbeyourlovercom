@@ -1,3 +1,4 @@
+import { safeQuotedHtml } from '~/composables/compose-utils'
 import { useDebounceFn } from '@vueuse/core'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
@@ -64,8 +65,9 @@ export function useCompose() {
   const initializedQueryKey = ref('')
   const appliedDefaultSignatureKey = ref('')
   const compose = ref<ComposeState>(createEmptyCompose())
+  if(typeof route.query.recipient==='string'&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(route.query.recipient))compose.value.to=route.query.recipient
   let lastSavedContent = ''
-  const fingerprint = () => JSON.stringify([composeAccountId.value,compose.value.sourceNativeId,compose.value.to,compose.value.subject,compose.value.bodyText,compose.value.bodyHtml,compose.value.includeSignature])
+  const fingerprint = () => JSON.stringify([composeAccountId.value,compose.value.sourceNativeId,compose.value.kind,compose.value.to,compose.value.subject,compose.value.bodyText,compose.value.bodyHtml,compose.value.quoteHtml,compose.value.quoteText,compose.value.includeSignature])
   const pendingRecoverySnapshot = ref<ComposeRecoverySnapshot | null>(null)
   const recoveryConflict = ref<ComposeRecoveryConflict | null>(null)
   const retryableAttachmentFiles = new Map<string, File>()
@@ -163,8 +165,10 @@ export function useCompose() {
 
   async function initializeFromQuery() {
     const draftId = typeof route.query.draftId === 'string' ? route.query.draftId : ''
-    const replyTo = typeof route.query.replyTo === 'string' ? route.query.replyTo : ''
-    const queryKey = draftId ? `draft:${draftId}` : replyTo ? `reply:${replyTo}` : ''
+    const forward=typeof route.query.forwardTo==='string'
+    const replyTo = forward ? String(route.query.forwardTo) : typeof route.query.replyTo === 'string' ? route.query.replyTo : ''
+    const kind=forward?'forward':'reply'
+    const queryKey = draftId ? `draft:${draftId}` : replyTo ? `${kind}:${replyTo}` : ''
 
     if (!queryKey || initializedQueryKey.value === queryKey) {
       return
@@ -183,13 +187,12 @@ export function useCompose() {
     try {
       const response = await $fetch<EmailDetailResponse>(`/api/emails/${replyTo}`)
       const email = response.email
-      const subject = email.subject.toLowerCase().startsWith('re:')
-        ? email.subject
-        : `Re: ${email.subject}`
+      const prefix=forward?'Fwd:':'Re:'
+      const subject = email.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? email.subject : `${prefix} ${email.subject}`
 
       let initialReplyText = ''
       const freshDrafts=await $fetch<DraftMessagesResponse>('/api/drafts')
-      const serverDraft=(freshDrafts.drafts??[]).find(d=>d.sourceNativeId===email.id)
+      const serverDraft=(freshDrafts.drafts??[]).find(d=>d.sourceNativeId===email.id&&(d.kind??'reply')===kind)
       if(serverDraft){loadDraft(serverDraft,false);initializedQueryKey.value=queryKey;return}
 
       const rawOriginalText = email.bodyText?.trim()
@@ -204,32 +207,37 @@ export function useCompose() {
         .replace(/^[ \t]*[-_=]{6,}[ \t]*$/gm, '')
         .replace(/\n{3,}/g, '\n\n')
         .trim()
+      const forwardHeader=forward?`From: ${email.fromAddress}\nDate: ${email.date}\nSubject: ${email.subject}\nTo: ${email.to}\n\n`:''
       const quotedBodyText = cleanedQuoteText
-        ? cleanedQuoteText.split('\n').map((line) => (line.trim() ? `> ${line}` : '>')).join('\n')
+        ? (forwardHeader+cleanedQuoteText).split('\n').map((line) => (line.trim() ? `> ${line}` : '>')).join('\n')
         : ''
 
       const replyBodyText = initialReplyText
         ? (quotedBodyText ? `${initialReplyText}\n\n${quotedBodyText}` : initialReplyText)
         : (quotedBodyText ? `\n\n${quotedBodyText}` : '')
 
+      const originalHtml=(forwardHeader?textToHtml(forwardHeader):'')+safeQuotedHtml(email.bodyHtml,cleanedQuoteText)
       const replyBodyHtml = initialReplyText
-        ? `${textToHtml(initialReplyText)}${cleanedQuoteText ? `<p></p><hr><blockquote>${textToHtml(cleanedQuoteText)}</blockquote>` : ''}`
-        : (cleanedQuoteText ? `<p></p><p></p><hr><blockquote>${textToHtml(cleanedQuoteText)}</blockquote>` : '')
+        ? `${textToHtml(initialReplyText)}${cleanedQuoteText ? `<p></p><hr><blockquote>${originalHtml}</blockquote>` : ''}`
+        : (cleanedQuoteText ? `<p></p><p></p><hr><blockquote>${originalHtml}</blockquote>` : '')
 
       composeAccountId.value = email.accountId
       selectedAccountId.value = email.accountId
       compose.value = {
         draftId: '',
         sourceNativeId: email.id,
-        to: email.bylReplyTarget || '',
+        kind,
+        to: forward?'':email.bylReplyTarget || '',
         cc: '',
         bcc: '',
         subject,
-        bodyText: replyBodyText,
-        bodyHtml: replyBodyHtml,
+        bodyText: initialReplyText,
+        bodyHtml: textToHtml(initialReplyText),
+        quoteText: quotedBodyText,
+        quoteHtml: originalHtml,
         attachments: [],
-        inReplyTo: email.messageId,
-        references: email.messageId ? [email.messageId] : [],
+        inReplyTo: forward?undefined:email.messageId,
+        references: !forward&&email.messageId ? [email.messageId] : [],
       }
       initializedQueryKey.value = queryKey
       appliedDefaultSignatureKey.value = ''
@@ -261,6 +269,8 @@ export function useCompose() {
     compose.value = {
       draftId: message.id,
       sourceNativeId: message.sourceNativeId,
+      kind: message.kind??(message.sourceNativeId?'reply':'compose'),
+      quoteHtml: message.quoteHtml, quoteText:message.quoteText,
       revision: message.revision,
       sendState: message.sendState,
       includeSignature: message.includeSignature,
@@ -302,7 +312,7 @@ export function useCompose() {
       return
     }
 
-    const hasContent = compose.value.to || compose.value.cc || compose.value.bcc || compose.value.subject || compose.value.bodyText || compose.value.bodyHtml || compose.value.attachments.length
+    const hasContent = compose.value.to || compose.value.cc || compose.value.bcc || compose.value.subject || compose.value.bodyText || compose.value.bodyHtml || compose.value.quoteHtml || compose.value.quoteText || compose.value.attachments.length
     if (!hasContent) {
       draftSaveStatus.value = 'idle'
       draftSaveError.value = ''
@@ -321,6 +331,7 @@ export function useCompose() {
       const payload = {
         accountId,
         sourceNativeId: compose.value.sourceNativeId || null,
+        kind: compose.value.kind??(compose.value.sourceNativeId?'reply':'compose'),
         revision: compose.value.revision,
         includeSignature: compose.value.includeSignature===true,
         to: compose.value.to,
@@ -329,6 +340,7 @@ export function useCompose() {
         subject: compose.value.subject,
         bodyText: compose.value.bodyText,
         bodyHtml: compose.value.bodyHtml,
+        quoteHtml:compose.value.quoteHtml||'', quoteText:compose.value.quoteText||'',
         draftAttachmentIds: compose.value.attachments
           .filter((attachment) => attachment.id && !attachment.contentBase64 && attachment.status === 'saved')
           .map((attachment) => attachment.id),
@@ -352,6 +364,16 @@ export function useCompose() {
             body: payload,
       })
 
+      // A concurrent editor may already own the source-scoped draft. Never
+      // send its content just because the create POST returned a valid ID.
+      const returned=response.draft
+      const kind=returned.kind??(returned.sourceNativeId?'reply':'compose')
+      if(kind!==payload.kind || (returned.sourceNativeId||null)!==payload.sourceNativeId || (returned.to||'')!==payload.to
+        || (returned.subject||'')!==payload.subject || (returned.bodyText||'')!==payload.bodyText || (returned.bodyHtml||'')!==payload.bodyHtml
+        || (returned.quoteHtml||'')!==payload.quoteHtml || (returned.quoteText||'')!==payload.quoteText || (returned.includeSignature===true)!==payload.includeSignature){
+        draftSaveStatus.value='blocked';draftSaveError.value='已存在另一份草稿；请载入核对。';operationNotice.value=draftSaveError.value
+        return
+      }
       compose.value.draftId = response.draft.id
       compose.value.revision = response.draft.revision
       compose.value.sendState = response.draft.sendState
@@ -383,7 +405,7 @@ export function useCompose() {
 
   async function sendMessage() {
     const accountId = composeAccountId.value || selectedAccountId.value
-    if (!accountId || !compose.value.to || !compose.value.subject || (!compose.value.bodyText && !compose.value.bodyHtml)) return
+    if (!accountId || !compose.value.to || !compose.value.subject || (!compose.value.bodyText && !compose.value.bodyHtml && !compose.value.quoteHtml && !compose.value.quoteText)) return
     if (compose.value.cc || compose.value.bcc || compose.value.attachments.length || compose.value.scheduledAt || compose.value.followUpAt) {
       operationNotice.value='该发件身份不允许抄送、密送、附件或计划发信。'
       return
@@ -393,7 +415,7 @@ export function useCompose() {
     try {
       if (compose.value.sendState==='draft'||!compose.value.sendState) {
         await saveDraft({updateRoute:false})
-        if(draftSaveStatus.value!=='saved'||!compose.value.draftId||compose.value.revision===undefined)throw new Error('草稿尚未确认保存')
+        if(draftSaveStatus.value!=='saved'||lastSavedContent!==fingerprint()||!compose.value.draftId||compose.value.revision===undefined)throw new Error('草稿尚未确认保存')
       }
       const id=compose.value.draftId
       if(!id)throw new Error('未找到原发送草稿')

@@ -1,5 +1,7 @@
 export type AccountSummary = {
+  bylLegacyComposeUrl?:string|null
   bylSenderAddress?: string | null
+  bylSyncFolders?: Array<'inbox'|'sent'>
   adminVisible?: boolean
   id: string
   email: string
@@ -83,6 +85,7 @@ export type EmailListItem = {
   snippet?: string | null
   folder: string
   labels: string[]
+  bylStatus?: {replyAcceptedAt:number|null,forwardAcceptedAt:number|null,sendPending:boolean,sendFailed:boolean,ticketLinked:boolean,replyUnknown:boolean} | null
   agentTicketStatus?: 'open' | 'in_progress' | 'waiting' | 'closed' | null
   agentTicketAssignee?: string | null
   agentTicketNote?: string | null
@@ -342,6 +345,9 @@ export type SentMessagesResponse = {
 
 export type DraftMessageItem = {
   revision?: number
+  kind?: 'compose'|'reply'|'forward'
+  quoteHtml?: string
+  quoteText?: string
   sourceNativeId?: string | null
   sendState?: string
   includeSignature?: boolean
@@ -377,6 +383,9 @@ export type DraftMessagesResponse = {
 
 export type ComposeState = {
   revision?: number
+  kind?: 'compose'|'reply'|'forward'
+  quoteHtml?: string
+  quoteText?: string
   sourceNativeId?: string | null
   sendState?: string
   includeSignature?: boolean

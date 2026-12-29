@@ -32,6 +32,8 @@ declare module 'vue' {
     BylBusinessPanel: typeof import('./components/mail/BylBusinessPanel.vue')['default']
     BylConversation: typeof import('./components/mail/BylConversation.vue')['default']
     BylSentReceipts: typeof import('./components/mail/BylSentReceipts.vue')['default']
+    BylSharedContacts: typeof import('./components/mail/BylSharedContacts.vue')['default']
+    BylSignatureSettings: typeof import('./components/compose/BylSignatureSettings.vue')['default']
     ComposeForm: typeof import('./components/compose/ComposeForm.vue')['default']
     ConfirmDialog: typeof import('./components/ui/ConfirmDialog.vue')['default']
     ConnectSettingsPanel: typeof import('./components/settings/ConnectSettingsPanel.vue')['default']

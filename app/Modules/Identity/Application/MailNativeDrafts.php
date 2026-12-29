@@ -20,9 +20,9 @@ final class MailNativeDrafts
         abort_unless($this->sender->allowed($actor, $mailbox), 403);
     }
 
-    private function scope(User $actor, string $mailbox, ?string $source): string
+    private function scope(User $actor, string $mailbox, ?string $source, string $kind = 'reply'): string
     {
-        return hash('sha256', $actor->id.'|'.$mailbox.'|'.($source ?? bin2hex(random_bytes(24))));
+        return hash('sha256', $actor->id.'|'.$mailbox.'|'.($source === null ? bin2hex(random_bytes(24)) : ($kind === 'forward' ? 'forward:'.$source : $source)));
     }
 
     private function row(User $actor, string $id, bool $lock = false): object
@@ -63,11 +63,14 @@ final class MailNativeDrafts
         $v = Validator::make($input, [
             'accountId' => 'required|string|regex:/^[a-f0-9]{32}$/D',
             'sourceNativeId' => 'nullable|string|regex:/^[a-f0-9]{32}~[a-f0-9]{32}~inbox$/D',
+            'kind' => 'sometimes|in:compose,reply,forward',
             'revision' => 'nullable|integer|min:0',
             'to' => 'present|nullable|string|max:254',
             'subject' => 'present|nullable|string|max:250',
             'bodyText' => 'present|nullable|string|max:250000',
             'bodyHtml' => 'nullable|string|max:250000',
+            'quoteHtml' => 'nullable|string|max:250000',
+            'quoteText' => 'nullable|string|max:250000',
             'includeSignature' => 'sometimes|boolean',
             // Vita's existing canonical transport explicitly prohibits these.
             'cc' => 'prohibited', 'bcc' => 'prohibited', 'attachments' => 'prohibited', 'draftAttachmentIds' => 'prohibited',
@@ -105,6 +108,8 @@ final class MailNativeDrafts
         $this->authorized($actor, $mailbox);
         $source = null;
         $target = null;
+        $kind = $v['kind'] ?? ($native ? 'reply' : 'compose');
+        abort_unless(($kind === 'compose') === ($native === null), 422);
         if ($native) {
             [$account,$source,$folder] = $this->reader->exact($actor, $native);
             abort_unless($account['id'] === $mailbox && $folder === 'inbox', 403);
@@ -112,18 +117,19 @@ final class MailNativeDrafts
         }
         $to = trim((string) ($v['to'] ?? ''));
         // Reply target is canonical even for incomplete drafts; no fallback to From.
-        if ($source) {
+        if ($source && $kind === 'reply') {
             abort_unless($target && ($to === '' || strcasecmp($target, $to) === 0), 422);
             $to = $target;
         }
-        $contents = ['to' => $to, 'subject' => (string) ($v['subject'] ?? ''), 'bodyText' => (string) ($v['bodyText'] ?? ''),
-            'bodyHtml' => (string) ($v['bodyHtml'] ?? ''), 'includeSignature' => (bool) ($v['includeSignature'] ?? false), 'cc' => '', 'bcc' => ''];
-        $scope = $this->scope($actor, $mailbox, $source);
+        $contents = ['kind' => $kind, 'to' => $to, 'subject' => (string) ($v['subject'] ?? ''), 'bodyText' => (string) ($v['bodyText'] ?? ''),
+            'bodyHtml' => (string) ($v['bodyHtml'] ?? ''),
+            'quoteHtml' => $source ? (string) ($v['quoteHtml'] ?? '') : '', 'quoteText' => $source ? (string) ($v['quoteText'] ?? '') : '', 'includeSignature' => (bool) ($v['includeSignature'] ?? false), 'cc' => '', 'bcc' => ''];
+        $scope = $this->scope($actor, $mailbox, $source, $kind);
 
         return DB::transaction(function () use ($actor, $id, $mailbox, $source, $scope, $v, $contents) {
             $row = $id ? $this->row($actor, $id, true) : ($source ? DB::table('mail_native_drafts')->where('active_scope', $scope)->lockForUpdate()->first() : null);
             if ($row) {
-                abort_unless($row->mailbox === $mailbox && $row->source_id === $source, 409);
+                abort_unless($row->mailbox === $mailbox && $row->source_id === $source && ($this->payload($row)['kind'] ?? ($source ? 'reply' : 'compose')) === $contents['kind'], 409);
                 // An initial POST after a navigation or response loss cannot overwrite another editor.
                 if (! $id) {
                     return ['draft' => $this->projection($row)];
@@ -173,7 +179,7 @@ final class MailNativeDrafts
             User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
             abort_if($old->state === 'accepted' && DB::table('mail_native_drafts')->where('actor_id', $actor->id)->whereIn('state', ['draft', 'pending', 'uncertain', 'failed'])->whereNotNull('active_scope')->count() >= 30, 409);
             $content = $this->payload($old);
-            if ($old->state === 'accepted' && $old->source_id) {
+            if ($old->state === 'accepted' && $old->source_id && ($content['kind'] ?? 'reply') === 'reply') {
                 $source = $this->reader->detail($actor, $old->mailbox.'~'.$old->source_id.'~inbox')['email'];
                 abort_unless($source['bylReplyTarget'], 422);
                 $content['to'] = $source['bylReplyTarget'];
@@ -197,10 +203,12 @@ final class MailNativeDrafts
             }
             abort_unless((int) $row->revision === $revision, 409);
             $content = $this->payload($row);
-            abort_unless(filter_var($content['to'], FILTER_VALIDATE_EMAIL) && trim($content['subject']) !== '' && trim($content['bodyText'].$content['bodyHtml']) !== '', 422);
+            abort_unless(filter_var($content['to'], FILTER_VALIDATE_EMAIL) && trim($content['subject']) !== '' && trim($content['bodyText'].$content['bodyHtml'].($content['quoteText'] ?? '').($content['quoteHtml'] ?? '')) !== '', 422);
             if ($row->source_id) {
                 $detail = $this->reader->detail($actor, $row->mailbox.'~'.$row->source_id.'~inbox')['email'];
-                abort_unless($detail['bylReplyTarget'] && strcasecmp($detail['bylReplyTarget'], $content['to']) === 0, 422);
+                if (($content['kind'] ?? 'reply') === 'reply') {
+                    abort_unless($detail['bylReplyTarget'] && strcasecmp($detail['bylReplyTarget'], $content['to']) === 0, 422);
+                }
             }
             if (($content['includeSignature'] ?? false) === true) {
                 $signature = $this->sender->signature($actor, $row->mailbox);
@@ -211,6 +219,15 @@ final class MailNativeDrafts
                     $content['bodyHtml'] = $html.'<hr><div data-byl-signature="v1">'.$safe['html'].'</div>';
                 }
             }
+            // Preserve the original-format quoted fragment separately from the
+            // native rich editor schema (which may flatten tables). The existing
+            // canonical sender validates the complete HTML and MIME limits.
+            if ($row->source_id && (($content['quoteHtml'] ?? '') !== '' || ($content['quoteText'] ?? '') !== '')) {
+                $base = $content['bodyHtml'] !== '' ? $content['bodyHtml'] : '<div>'.nl2br(e($content['bodyText'])).'</div>';
+                $content['bodyHtml'] = $base.'<blockquote>'.(($content['quoteHtml'] ?? '') !== '' ? $content['quoteHtml'] : nl2br(e($content['quoteText']))).'</blockquote>';
+                $content['bodyText'] .= "\n\n".($content['quoteText'] ?? '');
+            }
+            abort_unless(strlen($content['bodyHtml']) <= 250000 && strlen($content['bodyText']) <= 250000, 422);
             $key = bin2hex(random_bytes(32));
             DB::table('mail_native_drafts')->where('id', $id)->update(['state' => 'pending', 'operation_key' => $key, 'revision' => $row->revision + 1, 'updated_at' => now()]);
             $row->operation_key = $key;
@@ -228,7 +245,7 @@ final class MailNativeDrafts
             $body['message']['body_html'] = $c['bodyHtml'];
         }
         if ($row->source_id) {
-            $body['reply_to'] = $row->source_id;
+            $body[($c['kind'] ?? 'reply') === 'forward' ? 'forward_source' : 'reply_to'] = $row->source_id;
         }
         try {
             // Once fenced, transport timeout remains pending/uncertain. Never issue a replacement POST.
@@ -247,7 +264,7 @@ final class MailNativeDrafts
         }
         $state = 'uncertain';
         try {
-            $result = $this->sender->recover($actor, $row->mailbox, ['idempotency_key' => $row->operation_key, 'kind' => $row->source_id ? 'reply' : 'compose', 'source_message_id' => $row->source_id]);
+            $result = $this->sender->recover($actor, $row->mailbox, ['idempotency_key' => $row->operation_key, 'kind' => $this->payload($row)['kind'] ?? ($row->source_id ? 'reply' : 'compose'), 'source_message_id' => $row->source_id]);
             if (($result['status'] ?? 0) === 200) {
                 $receipt = $result['data'] ?? [];
                 if (($receipt['state'] ?? null) === 'accepted' && preg_match('/\A[a-f0-9]{32}\z/D', (string) ($receipt['id'] ?? '')) && is_int($receipt['accepted_at'] ?? null) && $receipt['accepted_at'] > 0) {
@@ -262,7 +279,7 @@ final class MailNativeDrafts
         }
         $updates = ['state' => $state, 'updated_at' => now()];
         if ($state === 'accepted') {
-            $updates += ['sealed' => $this->seal($row, ['to' => '', 'subject' => '', 'bodyText' => '', 'bodyHtml' => '', 'cc' => '', 'bcc' => ''])];
+            $updates += ['sealed' => $this->seal($row, ['kind' => $this->payload($row)['kind'] ?? ($row->source_id ? 'reply' : 'compose'), 'to' => '', 'subject' => '', 'bodyText' => '', 'bodyHtml' => '', 'cc' => '', 'bcc' => ''])];
         }
         DB::table('mail_native_drafts')->where('id', $id)->whereIn('state', ['pending', 'uncertain'])->where('operation_key', $row->operation_key)->update($updates);
 

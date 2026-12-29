@@ -20,9 +20,9 @@ config(['mail-native.enabled'=>true,'mail-native.business_enabled'=>true,'mail-n
 $mb=str_repeat('a',32);$rows=[];
 config(['support_triage.enabled'=>true,'support_triage.mailbox'=>$mb,'support_triage.vita_actor_id'=>$actor->id,
     'byl_mail_center.support_workspace'=>true,'byl_mail_center.conversation_enabled'=>true,'byl_mail_center.customer_communication_enabled'=>true,'ticket_os.enabled'=>true,'ticket_os.support_mail_integration_enabled'=>true,'ticket_os.public_ticket_numbers_enabled'=>true]);
-foreach([['b','Emma <buyer@example.invalid>','Shipping update #58241','Please confirm shipment.'],['c','Other <other@example.invalid>','Shipping update','Independent customer.'],['d','Emma <buyer@example.invalid>','Order #58242','Another order.'],['e','New <new@example.invalid>','Question','No order.'],['f','relay@example.invalid','Re: Shipping update #58241','Another reply to Emma.'],['9','Vita <vita@beyourlover.com>','Re: Shipping update #58241','Synthetic outgoing reply.']] as $i=>$r){
- $rows[]=['id'=>str_repeat($r[0],32),'subject'=>$r[2],'from'=>$r[1],'to'=>'support@example.invalid','sort_at'=>1766400000+$i*86400,'unread'=>true,'snippet'=>$r[3],'text'=>$r[3],'files'=>0,
- 'folder'=>$r[0]==='9'?'sent':'inbox','reply_target'=>in_array($r[0],['b','d','f'],true)?'buyer@example.invalid':'new@example.invalid','reply_target_error'=>null,'html_not_rendered'=>false,'body_html'=>'<p><b>Fixture body</b></p><img src="https://tracker.example.invalid/pixel"><img src="/api/private-leak"><script>window.fixtureXss=1</script><div style="background-image:url(https://tracker.example.invalid/css)">safe</div>'];
+foreach([['b','Emma <buyer@example.invalid>','Shipping update #58241','Please confirm shipment.'],['c','Other <other@example.invalid>','Shipping update','Independent customer.'],['d','Emma <buyer@example.invalid>','Order #58242','Another order.'],['e','New <new@example.invalid>','Question','No order.'],['f','relay@example.invalid','Re: Shipping update #58241','Another reply to Emma.'],['9','Vita <vita@beyourlover.com>','Re: Shipping update #58241','Synthetic outgoing reply.'],['8','Vita <vita@beyourlover.com>','Order #58242 receipt','Other exact customer sent original.']] as $i=>$r){
+ $rows[]=['id'=>str_repeat($r[0],32),'subject'=>$r[2],'from'=>$r[1],'to'=>in_array($r[0],['9','8'],true)?'buyer@example.invalid':'support@example.invalid','sort_at'=>1766400000+$i*86400,'unread'=>true,'snippet'=>$r[3],'text'=>$r[3],'files'=>0,
+ 'folder'=>in_array($r[0],['9','8'],true)?'sent':'inbox','reply_target'=>in_array($r[0],['b','d','f'],true)?'buyer@example.invalid':'new@example.invalid','reply_target_error'=>null,'html_not_rendered'=>false,'body_html'=>'<table><tr><td><b>Fixture body</b></td></tr></table><img src="https://tracker.example.invalid/pixel"><img src="/api/private-leak"><script>window.fixtureXss=1</script><div style="background-image:url(https://tracker.example.invalid/css)">safe</div>'];
 }
 // Isolated synthetic transport only. Never reaches the CanonicalSender production implementation.
 $app->instance(App\Modules\Identity\Application\MailNativeCanonicalSender::class,new class extends App\Modules\Identity\Application\MailNativeCanonicalSender{
@@ -57,7 +57,8 @@ $app->instance(App\Modules\Identity\Application\MailNativeCanonicalSender::class
 Illuminate\Support\Facades\Http::preventStrayRequests();
 Illuminate\Support\Facades\Http::fake(function($r)use($actor,$mb,$rows){
  if(!$r->hasHeader('X-BYL-Actor','erp-'.$actor->id))return Illuminate\Support\Facades\Http::response([],403);
- if(str_ends_with($r->url(),'/settings'))return Illuminate\Support\Facades\Http::response(['mailboxes'=>[['id'=>$mb,'address'=>'support@beyourlover.com','enabled'=>true,'read'=>true]]]);
+ if(str_ends_with($r->url(),'/settings'))return Illuminate\Support\Facades\Http::response(['support_sync'=>true,'mailboxes'=>[['id'=>$mb,'address'=>'support@beyourlover.com','enabled'=>true,'read'=>true]]]);
+ if(str_ends_with($r->url(),'/sync/inbox'))return Illuminate\Support\Facades\Http::response(['state'=>'queued','requested'=>1766400000,'completed'=>1766399999,'pending_count'=>0],$r->method()==='POST'?202:200);
  if(str_ends_with($r->url(),'/folders/inbox/search')){$inbox=array_values(array_filter($rows,fn($x)=>$x['folder']==='inbox'));return Illuminate\Support\Facades\Http::response(['items'=>$inbox,'total'=>count($inbox),'next'=>null]);}
  if(str_ends_with($r->url(),'/folders/sent/search')){$sent=array_values(array_filter($rows,fn($x)=>$x['folder']==='sent'));return Illuminate\Support\Facades\Http::response(['items'=>$sent,'total'=>count($sent),'next'=>null]);}
  if(str_ends_with($r->url(),'/folders/all_mail/search')){
@@ -65,7 +66,7 @@ Illuminate\Support\Facades\Http::fake(function($r)use($actor,$mb,$rows){
    if(isset($request['customer_context'])){
       $context=$request['customer_context'];$address=$context['address']??null;
       $choices=in_array($context['anchor'],[str_repeat('b',32),str_repeat('d',32)],true)?['buyer@example.invalid']:['new@example.invalid'];
-      $found=$address==='buyer@example.invalid'?array_values(array_filter($rows,fn($row)=>in_array($row['id'],[str_repeat('b',32),str_repeat('d',32)],true))):[];
+      $found=$address==='buyer@example.invalid'?array_values(array_filter($rows,fn($row)=>in_array($row['id'],[str_repeat('b',32),str_repeat('d',32),str_repeat('9',32),str_repeat('8',32)],true))):[];
       $ids=array_column($found,'id');
       return Illuminate\Support\Facades\Http::response(['customer_choices'=>$choices,'customer_address'=>$address,'customer_complete'=>true,'all_member_ids'=>$ids,'member_ids'=>$ids,'archived_receipt_jobs'=>[],'archived_receipt_links'=>[],'items'=>$found,'total'=>count($ids),'next'=>null]);
    }

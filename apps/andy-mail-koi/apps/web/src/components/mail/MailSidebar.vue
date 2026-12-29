@@ -42,6 +42,7 @@ const props = defineProps<{
   totalUnread: number
   starredCount: number
   isSyncing: boolean
+  syncStatus?: Record<string,{state:string,pendingCount:number|null}>
   isDark: boolean
   collapsed?: boolean
   mobileOpen?: boolean
@@ -149,6 +150,7 @@ function accountTooltip(account: AccountSummary) {
   } else if (account.unreadCount) {
     parts.push(`${account.unreadCount} 封未读`)
   }
+  for(const folder of account.bylSyncFolders??[]){const receipt=props.syncStatus?.[account.id+'/'+folder];if(receipt){const statuses:Record<string,string>={queued:'排队',running:'同步中',idle:'空闲',failed:'失败',interrupted:'中断',not_started:'未开始'};parts.push((folder==='inbox'?'收件箱':'已发送')+' '+(statuses[receipt.state]||'待核实')+(receipt.pendingCount?' · 待导入 '+receipt.pendingCount:''))}}
   return parts.join(' · ')
 }
 
@@ -201,7 +203,7 @@ async function logout() {
           <button
             type="button"
             class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-            :disabled="props.isSyncing"
+            :disabled="props.isSyncing || !props.accounts.some(a=>a.bylSyncFolders?.length)"
             aria-label="同步全部邮箱"
             @click="emit('syncAll')"
           >
@@ -234,13 +236,17 @@ async function logout() {
       type="button"
       class="mb-4 flex h-9 w-full shrink-0 items-center justify-center gap-2 rounded-[10px] bg-primary text-[13px] font-medium text-primary-foreground shadow-sm transition-all hover:opacity-90 active:scale-[0.985] disabled:opacity-50"
       :class="props.collapsed ? 'lg:size-[38px] lg:rounded-[11px] lg:px-0' : 'px-3'"
-      :disabled="!props.accounts.length"
+      :disabled="!props.accounts.some(a=>a.access?.canSend)"
       title="写邮件 (C)"
       @click="emit('compose'); emit('closeNavigation')"
     >
       <PenLine class="size-3.5 shrink-0" />
       <span :class="props.collapsed ? 'lg:hidden' : ''">写邮件</span>
     </button>
+
+    <a v-for="account in props.accounts.filter(a=>a.bylLegacyComposeUrl)" :key="account.id"
+      :href="account.bylLegacyComposeUrl!" class="mb-2 flex min-w-0 items-center gap-2 rounded-lg border border-border px-2 py-1.5 text-xs text-muted-foreground hover:text-foreground"
+      :title="account.email+' · 原 ERP 发件入口'" target="_blank" rel="noopener noreferrer"><Send class="size-3.5 shrink-0"/><span class="truncate" :class="props.collapsed?'lg:hidden':''">原 ERP 发件入口</span></a>
 
     <!-- Primary Navigation -->
     <nav class="mb-4 flex w-full shrink-0 flex-col gap-0.5">
@@ -267,6 +273,23 @@ async function logout() {
         >
           {{ props.totalUnread }}
         </span>
+      </button>
+
+      <button
+        type="button"
+        data-testid="byl-unread-view"
+        class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
+        :class="[
+          props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'new'
+            ? 'koi-row-selected font-medium text-foreground'
+            : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
+          props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
+        ]"
+        title="未读邮件"
+        @click="selectMailboxView('new')"
+      >
+        <Mail class="size-[15px] shrink-0" />
+        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">未读</span>
       </button>
 
       <button

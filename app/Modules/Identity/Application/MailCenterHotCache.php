@@ -92,6 +92,17 @@ final class MailCenterHotCache
         if (isset($out['body_html']) && preg_match('~(?:data\s*:|base64,|cid:)~i', $out['body_html'])) {
             return null;
         }
+        // Keep canonical time and recipient metadata so cached and cold
+        // originals retain identical identity/reply semantics, never invent dates.
+        foreach (['sort_at', 'files'] as $key) {
+            if (is_int($data[$key] ?? null)) {
+                $out[$key] = $data[$key];
+            }
+        }
+        if (is_array($data['reply_all_addresses'] ?? null) && array_is_list($data['reply_all_addresses']) && count($data['reply_all_addresses']) <= 20
+            && ! array_filter($data['reply_all_addresses'], fn ($address) => ! is_string($address) || ! filter_var($address, FILTER_VALIDATE_EMAIL))) {
+            $out['reply_all_addresses'] = $data['reply_all_addresses'];
+        }
         $out['attachments'] = [];
         foreach (array_slice(is_array($data['attachments'] ?? null) ? $data['attachments'] : [], 0, 100) as $part) {
             if (! is_array($part) || ! is_int($part['part'] ?? null) || $part['part'] < 0 || ! is_string($part['name'] ?? null)) {
@@ -242,7 +253,7 @@ final class MailCenterHotCache
                 if ($ttl <= 0) {
                     return;
                 }
-                $rows[] = array_intersect_key($item, array_flip(['id', 'thread_id', 'uid', 'folder', 'subject', 'from', 'to', 'date_header', 'snippet', 'files']));
+                $rows[] = array_intersect_key($item, array_flip(['id', 'thread_id', 'uid', 'folder', 'subject', 'from', 'to', 'date_header', 'sort_at', 'time_source', 'snippet', 'files']));
             }
             if (count($rows) > $query['limit'] || ! is_int($source['total'] ?? null) || $source['total'] < count($rows)) {
                 return;
@@ -299,7 +310,7 @@ final class MailCenterHotCache
                 $n = 0;
                 $started = hrtime(true);
                 foreach ($ids as $id) {
-                    if ($n >= self::BATCH || (hrtime(true)-$started)/1e9 >= 120) {
+                    if ($n >= self::BATCH || (hrtime(true) - $started) / 1e9 >= 120) {
                         break;
                     }
                     if ($this->get($actor, $mailbox, $id) !== null) {
@@ -311,15 +322,15 @@ final class MailCenterHotCache
                     if ($store->get($cooldown)) {
                         continue;
                     }
-                    $response = $this->gateway->call($actor,'GET','/v1/mailboxes/'.$mailbox.'/messages/'.$id);
+                    $response = $this->gateway->call($actor, 'GET', '/v1/mailboxes/'.$mailbox.'/messages/'.$id);
                     $n++;
-                    $this->remember($actor,$mailbox,$id,$response);
+                    $this->remember($actor, $mailbox, $id, $response);
                     $status = $response['status'] ?? null;
-                    if (in_array($status,[401, 403, 429],true)) {
+                    if (in_array($status, [401, 403, 429], true)) {
                         break;
                     }
-                    if ($status !== 200 || $this->get($actor,$mailbox,$id) === null) {
-                        $store->put($cooldown,true,900);
+                    if ($status !== 200 || $this->get($actor, $mailbox, $id) === null) {
+                        $store->put($cooldown, true, 900);
                     }
                 }
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
+import BylSignatureSettings from '~/components/compose/BylSignatureSettings.vue'
 import BylSentReceipts from '~/components/mail/BylSentReceipts.vue'
 import { AlertCircle, ArrowLeft, CheckCircle2, Clock, Loader2, PanelRight, X } from 'lucide-vue-next'
 import { showToast } from '~/composables/useToast'
@@ -48,6 +49,7 @@ const desktopSidePaneAvailable=useMediaQuery('(min-width: 1280px)')
 const showDesktopSidePane = ref(true)
 const showMobileSidePane = ref(false)
 const showSettingsModal = ref(false)
+const showSignatureSettings=ref(false)
 const settingsInitialSection = ref<'accounts' | 'templates'>('accounts')
 
 function openSettingsModal(section: 'accounts' | 'templates') {
@@ -111,6 +113,7 @@ function draftStatusClass(status: string) {
 </script>
 
 <template>
+  <BylSignatureSettings v-if="showSignatureSettings" :account-id="composeAccountId" @close="showSignatureSettings=false" @saved="refreshSignatures" />
   <div class="koi-canvas flex h-dvh min-h-[680px] flex-col overflow-hidden text-foreground">
     <!-- Minimalist Top Navigation Bar -->
     <header class="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--koi-canvas-elevated)]/90 px-4 backdrop-blur-md lg:px-6">
@@ -214,6 +217,7 @@ function draftStatusClass(status: string) {
           @send="sendMessage"
           @add-recipient="addRecipient"
           @insert-signature="insertSignature"
+          @open-signature-settings="showSignatureSettings=true"
           @insert-template="insertTemplate"
           @add-attachments="addAttachments"
           @remove-attachment="removeAttachment"

@@ -35,7 +35,7 @@ final class MailNativeDraftTest extends TestCase
         Http::preventStrayRequests();
         Http::fake(function ($r) use ($box, $msg, $vita) {
             if (! $r->hasHeader('X-BYL-Actor', 'erp-'.$vita->id)) {
-                return Http::response([], 403);
+                return str_ends_with($r->url(), '/settings') ? Http::response(['mailboxes' => []]) : Http::response([], 403);
             }
             if (str_ends_with($r->url(), '/settings')) {
                 return Http::response(['mailboxes' => [['id' => $box, 'address' => 'support@beyourlover.com', 'enabled' => true, 'read' => true]]]);
@@ -133,6 +133,36 @@ final class MailNativeDraftTest extends TestCase
         $this->assertNotSame($id, $new[1]['draft']['id']);
         $this->assertSame('draft', $new[1]['draft']['sendState']);
         $this->assertCount(1, $fake->submits);
+        // Forward is an independent, explicitly recipient-confirmed operation.
+        $forward = array_replace($input, ['kind' => 'forward', 'to' => 'other@example.invalid', 'subject' => 'Fwd: Shipping', 'bodyText' => '', 'bodyHtml' => '',
+            'quoteText' => 'Original table', 'quoteHtml' => '<table><tr><td>Original table</td></tr></table>', 'includeSignature' => false]);
+        $result = $call('/api/drafts', 'POST', $forward);
+        $this->assertSame(200, $result[0]);
+        $f = $result[1]['draft'];
+        $this->assertNotSame($new[1]['draft']['id'], $f['id']);
+        $this->assertSame('forward', $f['kind']);
+        $this->assertSame($forward['quoteHtml'], $call('/api/drafts/'.$f['id'])[1]['draft']['quoteHtml']);
+        $this->assertSame(409, $call('/api/drafts/'.$f['id'], 'PATCH', array_replace($forward, ['kind' => 'reply', 'to' => 'buyer@example.invalid', 'revision' => 0]))[0]);
+        $this->assertSame(422, $call('/api/drafts', 'POST', array_replace($forward, ['cc' => 'third@example.invalid']))[0]);
+        $this->assertSame('accepted', $call('/api/drafts/'.$f['id'].'/send', 'POST', ['revision' => 0])[1]['draft']['sendState']);
+        $this->assertCount(2, $fake->submits);
+        $this->assertSame($msg, $fake->submits[1]['forward_source']);
+        $this->assertArrayNotHasKey('reply_to', $fake->submits[1]);
+        $this->assertSame(['other@example.invalid'], $fake->submits[1]['message']['to']);
+        $this->assertStringContainsString('<table>', $fake->submits[1]['message']['body_html']);
+        $this->assertSame('forward', end($fake->recoveries)['kind']);
+        $this->assertSame('accepted', $call('/api/drafts/'.$f['id'].'/send', 'POST', ['revision' => 0])[1]['draft']['sendState']);
+        $this->assertCount(2, $fake->submits);
+        // Shared contacts are a single canonical revision, not Koi-local contacts.
+        $contacts = $call('/api/byl-contacts');
+        $this->assertSame(200, $contacts[0]);
+        $this->assertTrue($contacts[1]['canEdit']);
+        $rev = $contacts[1]['revision'];
+        $saved = $call('/api/byl-contacts', 'PUT', ['contacts' => [['name' => 'Synthetic shared', 'email' => 'shared@example.invalid']], 'revision' => $rev]);
+        $this->assertSame(200, $saved[0]);
+        $this->assertSame('shared@example.invalid', $call('/api/contacts')[1]['contacts'][0]['email']);
+        $this->assertSame(409, $call('/api/byl-contacts', 'PUT', ['contacts' => [], 'revision' => $rev])[0]);
+        $this->assertSame(403, $call('/api/byl-contacts', 'PUT', ['contacts' => [], 'revision' => $saved[1]['revision']], 'other')[0]);
         config(['mail-native.send_enabled' => false]);
         $this->assertSame(403, $call('/api/drafts', 'GET')[0]);
         $this->assertSame(403, $call('/api/send', 'POST', [])[0]);

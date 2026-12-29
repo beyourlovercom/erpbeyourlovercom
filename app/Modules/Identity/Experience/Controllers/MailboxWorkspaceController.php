@@ -107,6 +107,11 @@ final class MailboxWorkspaceController
             ->unique('id')->map(fn ($row) => [
                 'id'=>$row['id'], 'address'=>(string) ($row['address'] ?? ''),
                 'enabled'=>($row['enabled'] ?? false) === true,
+                'legacy_send'=>($row['send']??false)===true && $row['id']!==SupportTriageAccess::mailbox(),
+                // Preserve the exact existing manual synchronization eligibility.
+                'sync_folders'=> $row['id'] === SupportTriageAccess::mailbox()
+                    ? ($this->gateway->supportWorkspaceEnabled($user,$row['id']) && ($result['data']['support_sync']??false)===true ? ['inbox'] : [])
+                    : ($this->gateway->workspaceEnabled($user,$row['id']) ? ['inbox','sent'] : []),
                 'authenticated'=>($row['auth_state'] ?? null) === 'passed'
                     && ($row['auth_imap'] ?? false) === true && ($row['auth_smtp'] ?? false) === true,
             ])->values()->all();
