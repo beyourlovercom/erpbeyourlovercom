@@ -2,6 +2,7 @@
 
 namespace App\Modules\Marketing\Experience\Controllers;
 
+use App\Modules\Marketing\Application\SeoDirectAuthority;
 use App\Modules\Marketing\Application\SeoSsoSession;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
@@ -15,14 +16,15 @@ final class SeoSsoGatewayController
 
     public function launch(Request $request): Response
     {
-        $origin = SeoSsoSession::publicOrigin();
+        $direct = SeoDirectAuthority::enabled();
+        $origin = $direct ? (SeoDirectAuthority::ready() ? 'https://seo.beyourlover.com' : null) : SeoSsoSession::publicOrigin();
         if (! $origin || ! SeoNativeEntryController::allows($request->user())) {
             return $this->deny(403);
         }
         if ($request->header('X-Inertia')) {
             return response('', 409, $this->headers() + ['X-Inertia-Location' => '/seo']);
         }
-        $code = $this->sessions->issue($request->user(), $request->session()->getId());
+        $code = $direct ? app(SeoDirectAuthority::class)->issue($request->user(), $request->session()->getId()) : $this->sessions->issue($request->user(), $request->session()->getId());
         if (! $code) {
             return $this->deny(503);
         }
@@ -44,6 +46,9 @@ final class SeoSsoGatewayController
 
     public function gateway(Request $request): Response
     {
+        if (SeoDirectAuthority::enabled()) {
+            return $this->deny(404); // No US data-plane fallback after direct cutover.
+        }
         $origin = SeoSsoSession::publicOrigin();
         // The public host alone does not establish trust. Only the dedicated
         // Nginx vhost sets this FastCGI server variable after host routing.
