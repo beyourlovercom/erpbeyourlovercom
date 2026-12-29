@@ -453,12 +453,13 @@ export function useMailbox() {
   let bodyScope=bodyPreviewScope(currentAuthUserId(),selectedEmailId.value)
   let cacheEpoch=0, detailRun=0
   let pendingDetailRequest:Promise<EmailDetailResponse>|null=null
+  let detailRecovery:{id:string,actor:string,epoch:number}|null=null
   function clearActivePreview(){
     if(previewTimer)clearTimeout(previewTimer)
     bodyPreview.value=null
   }
   function clearBodyCache(){
-    cacheEpoch++;bodyCache.clear();clearActivePreview();verifiedSource.value=null
+    cacheEpoch++;detailRecovery=null;bodyCache.clear();clearActivePreview();verifiedSource.value=null
   }
   function showCachedBody(id:string){
     clearActivePreview()
@@ -597,28 +598,50 @@ export function useMailbox() {
     bodyScope=bodyPreviewScope(actor,selectedEmailId.value)
     if(actor&&selectedEmailId.value&&pageVisible.value)void refreshDetail().catch(()=>undefined)
   },{flush:'sync'})
+  function queueExactDetailRecovery(id:string|null,actor:string|null,epoch=cacheEpoch){
+    if(!id||!actor||id!==selectedEmailId.value||actor!==currentAuthUserId()||epoch!==cacheEpoch)return
+    detailRecovery={id,actor,epoch}
+    void nextTick().then(recoverExactDetail)
+  }
+  function recoverExactDetail(){
+    const intent=detailRecovery
+    if(!intent)return
+    const {id,actor,epoch}=intent
+    if(id!==selectedEmailId.value||actor!==currentAuthUserId()||epoch!==cacheEpoch||!pageVisible.value||detailError.value){
+      detailRecovery=null;return
+    }
+    // Wait for the existing authoritative directory/detail requests to settle.
+    // Never reveal invalidated content or issue duplicate exact reads.
+    if(accountsPending.value||detailPending.value||accountsError.value)return
+    if(!accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true)||detailVerified.value){
+      detailRecovery=null;return
+    }
+    detailRecovery=null
+    void refreshDetail().catch(()=>undefined)
+  }
+  watch([accountsPending,detailPending,accountsError,detailVerified],()=>{
+    if(detailRecovery)void nextTick().then(recoverExactDetail)
+  },{flush:'post'})
   watch(selectedAccountId,(id,previous)=>{
     if(!previous||id===previous)return
-    // A mailbox switch cannot retain previously opened body markup.
+    // The exact original may remain selected in a global-list view.
     const original=selectedEmailId.value,actor=currentAuthUserId()
     invalidateBodyScope()
-    const epoch=cacheEpoch
     bodyScope=bodyPreviewScope(actor,original)
-    // In a global list or deep link, the selected original can remain the same
-    // while the sidebar account changes. Invalidation then has no selected-id
-    // watcher to start a replacement GET. Revalidate once, only the exact
-    // unchanged original after all synchronous route/list effects settle.
-    void nextTick().then(()=>{
-      if(!original||!actor||epoch!==cacheEpoch||id!==selectedAccountId.value
-        ||original!==selectedEmailId.value||actor!==currentAuthUserId()||!pageVisible.value
-        ||detailVerified.value||detailError.value
-        ||!accounts.value.some(a=>a.id===original.split('~')[0]&&a.access?.canRead===true))return
-      void refreshDetail().catch(()=>undefined)
-    })
+    queueExactDetailRecovery(original,actor)
   },{flush:'sync'})
-  watch(accounts,(list)=>{
-    const id=selectedEmailId.value
-    if(id&&!list.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true)&&!accountsPending.value)invalidateBodyScope()
+  watch([accounts,accountsPending,accountsError],([list,pending,error])=>{
+    const id=selectedEmailId.value,actor=currentAuthUserId()
+    if(pending||!id||!actor)return
+    if(!list.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true)){
+      // The error is set before pending becomes false; observe both. A transient
+      // directory failure clears the old body now and needs a new exact read on recovery.
+      if(detailRecovery?.id===id&&detailRecovery.actor===actor&&detailRecovery.epoch===cacheEpoch&&error)return
+      invalidateBodyScope()
+      if(error)queueExactDetailRecovery(id,actor)
+    }else if(detailRecovery){
+      void nextTick().then(recoverExactDetail)
+    }
   },{flush:'sync'})
   function onBodyVisibility(){
     pageVisible.value=document.visibilityState==='visible'
@@ -627,7 +650,9 @@ export function useMailbox() {
       clearBodyCache()
       const current=selectedEmailData.value
       if(current?.email)selectedEmailData.value={...current,email:{...current.email,bodyHtml:null,bodyText:'',attachments:[],remoteImages:[]}}
-    }else if(selectedEmailId.value)void refreshDetail().catch(()=>undefined)
+    }else if(selectedEmailId.value&&!detailError.value){
+      queueExactDetailRecovery(selectedEmailId.value,currentAuthUserId())
+    }
   }
   const purgeOnLogout=()=>invalidateBodyScope()
   activeBodyPreviewClearers.add(purgeOnLogout)
@@ -1444,9 +1469,10 @@ export function useMailbox() {
     }
 
     isLiveRefreshing.value = true
+    const original=selectedEmailId.value,actor=currentAuthUserId()
     try {
       freshList.value=true
-      const [newMail] = await Promise.all([
+      const [newMail] = await Promise.allSettled([
         $fetch<EmailsResponse>('/api/emails', { query: { view: 'new', refresh:'true' } })
           .then(result=>{applyUnreadCounts(result.bylUnreadCounts);return result})
           .catch(error=>{unreadCounts.value={};throw error}),
@@ -1454,12 +1480,16 @@ export function useMailbox() {
         refreshAccounts(),
         pollSyncStatus(),
       ])
-
-      updateNewMailMonitor(newMail.emails)
-    } catch { /* keep the last verified UI on temporary service failure */
+      if(newMail.status==='fulfilled')updateNewMailMonitor(newMail.value.emails)
     } finally {
       freshList.value=false
       isLiveRefreshing.value = false
+      // Reordering alone never reloads a body. Reconcile only an invalidated
+      // original that still belongs to the same exact selection and actor.
+      if(original&&actor&&original===selectedEmailId.value&&actor===currentAuthUserId()
+        &&pageVisible.value&&!detailVerified.value&&!detailError.value){
+        queueExactDetailRecovery(original,actor)
+      }
     }
   }
 
