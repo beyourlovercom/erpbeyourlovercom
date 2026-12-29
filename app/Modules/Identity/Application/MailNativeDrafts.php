@@ -15,10 +15,20 @@ final class MailNativeDrafts
 {
     public function __construct(private readonly MailNativeReadProjection $reader, private readonly MailNativeCanonicalSender $sender) {}
 
-    private function authorized(User $actor, string $mailbox): void
+    /** Fresh request-scoped draft grant. Reuse the same verified generic profile
+     * for payload validation; no cross-request capability cache or send bypass. */
+    private function authorized(User $actor, string $mailbox): ?array
     {
         $this->reader->account($actor, $mailbox, false);
+        if ($mailbox !== SupportTriageAccess::mailbox() && $mailbox !== MailNativeGretaAliasScope::mailbox()) {
+            $profile = $this->sender->genericProfile($actor, $mailbox, true);
+            abort_unless($profile !== null, 403);
+
+            return $profile;
+        }
         abort_unless($this->sender->allowed($actor, $mailbox), 403);
+
+        return null;
     }
 
     private function scope(User $actor, string $mailbox, ?string $source, string $kind = 'reply', ?string $composeToken = null): string
@@ -191,8 +201,7 @@ final class MailNativeDrafts
     {
         $mailbox = $input['accountId'] ?? null;
         abort_unless(is_string($mailbox) && preg_match('/^[a-f0-9]{32}$/D', $mailbox), 422);
-        $this->authorized($actor, $mailbox);
-        $generic = $this->sender->genericProfile($actor, $mailbox);
+        $generic = $this->authorized($actor, $mailbox);
         $alias = $mailbox === MailNativeGretaAliasScope::mailbox();
         $v = $this->validatePayload($input, $generic !== null, $alias);
         $native = $v['sourceNativeId'] ?? null;
