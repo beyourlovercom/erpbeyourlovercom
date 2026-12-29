@@ -41,7 +41,7 @@ const props = defineProps<{
   accountsPending?: boolean
   accountsError?: boolean
   selectedAccount: AccountSummary | null
-  totalUnread: number
+  totalUnread: number | null
   starredCount: number
   isSyncing: boolean
   syncStatus?: Record<string,{state:string,pendingCount:number|null}>
@@ -150,8 +150,10 @@ function accountTooltip(account: AccountSummary) {
   if (hasAccountIssue(account) || needsOAuthReconnect(account)) {
     const errSummary = getAccountErrorSummary(account)
     parts.push(`需检查：${errSummary || '点击查看诊断'}`)
-  } else if (account.unreadCount) {
-    parts.push(`${account.unreadCount} 封未读`)
+  } else if (account.bylUnreadAvailable === false) {
+    parts.push('此账户未提供未读统计')
+  } else {
+    parts.push(account.unreadCount === null ? '未读数量待核实' : `${account.unreadCount} 封未读`)
   }
   for(const folder of account.bylSyncFolders??[]){const receipt=props.syncStatus?.[account.id+'/'+folder];if(receipt){const statuses:Record<string,string>={queued:'排队',running:'同步中',idle:'空闲',failed:'失败',interrupted:'中断',not_started:'未开始'};parts.push((folder==='inbox'?'收件箱':'已发送')+' '+(statuses[receipt.state]||'待核实')+(receipt.pendingCount?' · 待导入 '+receipt.pendingCount:''))}}
   return parts.join(' · ')
@@ -293,6 +295,7 @@ async function logout() {
       >
         <Mail class="size-[15px] shrink-0" />
         <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">未读</span>
+        <span data-testid="byl-unread-total" class="ml-auto text-[11.5px] tabular-nums text-muted-foreground" :class="props.collapsed ? 'lg:hidden' : ''" :title="props.totalUnread === null ? '未读数量待核实' : '已核实未读数量'">{{ props.totalUnread ?? '—' }}</span>
       </button>
 
       <button
@@ -483,11 +486,11 @@ async function logout() {
               </span>
             </AppTooltip>
             <span
-              v-else-if="account.unreadCount"
+              v-else-if="account.bylUnreadAvailable !== false"
               class="text-[11px] tabular-nums text-muted-foreground"
               :class="props.collapsed ? 'lg:hidden' : ''"
             >
-              {{ account.unreadCount }}
+              {{ account.unreadCount ?? '—' }}
             </span>
           </button>
         </AppTooltip>

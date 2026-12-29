@@ -32,7 +32,8 @@ export type AccountSummary = {
   lastSyncAt?: string | null
   isAgentDedicated?: boolean
   defaultAgentAppId?: string | null
-  unreadCount: number
+  unreadCount: number | null
+  bylUnreadAvailable?: boolean
   totalCount: number
   access?: {
     role: 'admin' | 'shared'
@@ -221,6 +222,7 @@ export type EmailsResponse = {
   emails: EmailListItem[]
   hasMore?: boolean
   nextOffset?: number
+  bylUnreadCounts?: Record<string, number>
 }
 
 export type EmailDetailResponse = {

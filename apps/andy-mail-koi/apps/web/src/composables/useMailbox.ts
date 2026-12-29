@@ -507,13 +507,29 @@ export function useMailbox() {
       .catch(() => undefined)
   }
 
-  const accounts = computed(() => accountsError.value ? [] : accountsData.value?.accounts ?? [])
+  // Counts come only from existing authorized unfiltered unread responses.
+  // No persisted mailbox content and no false 0 before a count is verified.
+  const unreadCounts = ref<Record<string, number>>({})
+  function applyUnreadCounts(counts: Record<string, number> | undefined) {
+    if (!counts) return
+    const next = {...unreadCounts.value}
+    for (const [id, count] of Object.entries(counts)) {
+      if (/^[a-f0-9]{32}$/.test(id) && Number.isSafeInteger(count) && count >= 0) next[id] = count
+    }
+    unreadCounts.value = next
+  }
+  watch(currentAuthUserId, () => { unreadCounts.value = {} })
+  const accounts = computed(() => accountsError.value ? [] : (accountsData.value?.accounts ?? []).map(account => ({
+    ...account, unreadCount: account.bylUnreadAvailable === false ? null : unreadCounts.value[account.id] ?? null,
+  })))
 
   watch(
     [accounts, accountsPending, accountsError],
     ([list, pending, error]) => {
       if(pending || error)return
       const allowed = new Set(list.map(account=>account.id))
+      const retained = Object.fromEntries(Object.entries(unreadCounts.value).filter(([id])=>allowed.has(id)))
+      if(Object.keys(retained).length !== Object.keys(unreadCounts.value).length) unreadCounts.value = retained
       if (selectedEmailId.value && !allowed.has(selectedEmailId.value.split('~')[0]!)) {
         pinnedEmailId.value=null; selectedEmailId.value=null; selectedEmailData.value=null
       }
@@ -535,6 +551,7 @@ export function useMailbox() {
         skipNextEmailsDataReset = false
         return
       }
+      if (mailboxView.value === 'new') applyUnreadCounts(payload?.bylUnreadCounts)
       const signature = emailsQuerySignature.value
       // A silent first-page refresh must not remove later unread pages that
       // belong to the same frozen visit. Changing view/search/account resets.
@@ -668,7 +685,11 @@ export function useMailbox() {
       // 纯文本邮件也要保留换行，否则阅读时整封挤成一行。
       : textToHtml(email.bodyText ?? email.snippet ?? '') || '<p>暂无内容。</p>'
   })
-  const totalUnread = computed(() => accounts.value.reduce((sum, account) => sum + account.unreadCount, 0))
+  const totalUnread = computed(() => {
+    const eligible = accounts.value.filter(account => account.bylUnreadAvailable !== false)
+    if (!eligible.length || eligible.some(account => account.unreadCount === null)) return null
+    return eligible.reduce((sum,account) => sum + (account.unreadCount ?? 0),0)
+  })
   const starredCount = computed(() => emails.value.filter((email) => email.isFlagged).length)
   const viewTitle = computed(() => {
     if (selectedLabel.value) return `# ${selectedLabel.value}`
@@ -774,19 +795,15 @@ export function useMailbox() {
   }
 
   function updateAccountUnreadCount(accountId: string, delta: number) {
-    if (!delta || !accountsData.value) return
-
-    accountsData.value = {
-      ...accountsData.value,
-      accounts: accountsData.value.accounts.map((account) => account.id === accountId
-        ? { ...account, unreadCount: Math.max(0, account.unreadCount + delta) }
-        : account),
-    }
+    const previous = unreadCounts.value[accountId]
+    if (!delta || previous === undefined) return
+    unreadCounts.value = {...unreadCounts.value, [accountId]:Math.max(0, previous + delta)}
   }
 
   function takeMailboxSnapshot() {
     return {
       accounts: accountsData.value,
+      unreadCounts: {...unreadCounts.value},
       emails: emailsData.value,
       extraEmails: [...extraEmails.value],
       selectedEmail: selectedEmailData.value,
@@ -795,6 +812,7 @@ export function useMailbox() {
 
   function restoreMailboxSnapshot(snapshot: ReturnType<typeof takeMailboxSnapshot>) {
     accountsData.value = snapshot.accounts
+    unreadCounts.value = snapshot.unreadCounts
     skipNextEmailsDataReset = true
     emailsData.value = snapshot.emails
     extraEmails.value = snapshot.extraEmails
@@ -1280,7 +1298,9 @@ export function useMailbox() {
     try {
       freshList.value=true
       const [newMail] = await Promise.all([
-        $fetch<EmailsResponse>('/api/emails', { query: { view: 'new', refresh:'true' } }),
+        $fetch<EmailsResponse>('/api/emails', { query: { view: 'new', refresh:'true' } })
+          .then(result=>{applyUnreadCounts(result.bylUnreadCounts);return result})
+          .catch(error=>{unreadCounts.value={};throw error}),
         refreshEmails(),
         refreshAccounts(),
         pollSyncStatus(),

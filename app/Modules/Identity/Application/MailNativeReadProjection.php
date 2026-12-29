@@ -77,7 +77,7 @@ final class MailNativeReadProjection
             }
 
             $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'bylSenderAddress' => $send ? ($generic['address'] ?? VitaSupportOutbox::ADDRESS) : null,
-                'bylComposeCapabilities' => ['attachments' => $generic !== null, 'inlineImages' => ($generic['inlineImages'] ?? false) === true, 'multipleRecipients' => $generic !== null], 'bylLegacyComposeUrl' => $legacyUrl, 'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0,
+                'bylComposeCapabilities' => ['attachments' => $generic !== null, 'inlineImages' => ($generic['inlineImages'] ?? false) === true, 'multipleRecipients' => $generic !== null], 'bylLegacyComposeUrl' => $legacyUrl, 'status' => 'connected', 'unreadCount' => null, 'bylUnreadAvailable' => true, 'totalCount' => 0,
                 'syncEnabled' => false, 'idleEnabled' => false, 'bylSyncFolders' => $row['sync_folders'] ?? [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => MailNativeBusiness::allowed($actor, $row['id']) && app(MailCenterStatus::class)->enabled($actor, $row['id']), 'canSend' => $send, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 
@@ -90,7 +90,7 @@ final class MailNativeReadProjection
                 'bylSenderAddress' => MailNativeGretaAliasScope::ADDRESS,
                 'bylComposeCapabilities' => ['attachments' => false, 'inlineImages' => false, 'multipleRecipients' => false, 'multipleTo' => true, 'aliasOnly' => true],
                 'bylLegacyComposeUrl' => MailNativeSession::ERP_ORIGIN.'/exmail/greta',
-                'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0, 'syncEnabled' => false, 'idleEnabled' => false,
+                'status' => 'connected', 'unreadCount' => null, 'bylUnreadAvailable' => false, 'totalCount' => 0, 'syncEnabled' => false, 'idleEnabled' => false,
                 'bylSyncFolders' => [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => false, 'canSend' => true, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 
@@ -236,7 +236,14 @@ final class MailNativeReadProjection
             }
         }
 
-        return ['emails' => $results, 'hasMore' => $more, 'nextOffset' => $offset + count($results), 'limited' => $limited];
+        $result = ['emails' => $results, 'hasMore' => $more, 'nextOffset' => $offset + count($results), 'limited' => $limited];
+        // Greta's separate cursor gateway has no count. Only a complete, unfiltered
+        // bounded traversal can establish an exact count; never count the first page.
+        if ($view === 'new' && $offset === 0 && $needle === '' && ! $more && ! $limited && $next === null) {
+            $result['unreadCount'] = count($results);
+        }
+
+        return $result;
     }
 
     /** Only opaque identities are retained for a frozen unread visit. Greta has
@@ -295,7 +302,12 @@ final class MailNativeReadProjection
             $rows = array_values(array_filter($rows, fn ($item) => str_contains(mb_strtolower(implode(' ', [$item['subject'], $item['fromName'], $item['fromAddress'], $item['to'], $item['snippet']])), $needle)));
         }
 
-        return ['emails' => array_slice($rows, $offset, 50), 'hasMore' => count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
+        $result = ['emails' => array_slice($rows, $offset, 50), 'hasMore' => count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
+        if ($initial && $offset === 0 && $needle === '') {
+            $result['unreadCount'] = count($ids);
+        }
+
+        return $result;
     }
 
     private function aliasPage(User $actor, array $account, string $folder, string $view, int $offset, string $query): array
@@ -357,6 +369,7 @@ final class MailNativeReadProjection
         if ($refresh) {
             $params['refresh'] = true;
         }
+        $capturedCount = null;
         if ($view === 'new') {
             if ($session !== null) {
                 $cache = Cache::store(config('mail-native.cache_store'));
@@ -368,6 +381,9 @@ final class MailNativeReadProjection
                     abort_unless(is_array($ids) && array_is_list($ids) && count($ids) <= 1000 && count(array_unique($ids)) === count($ids) && ! array_filter($ids, fn ($id) => ! is_string($id) || ! preg_match('/\A[a-f0-9]{32}\z/D', $id)), 503);
                     $cache->add($key, $ids, 7200);
                     $ids = $cache->get($key);
+                    if (is_array($ids) && ($capture['total'] ?? null) === count($ids)) {
+                        $capturedCount = count($ids);
+                    }
                     abort_unless(is_array($ids), 503);
                 }
                 $params['unread_session_ids'] = $ids;
@@ -390,7 +406,18 @@ final class MailNativeReadProjection
             $rows[] = $item;
         }
 
-        return ['emails' => $rows, 'hasMore' => array_key_exists('next', $data) ? $data['next'] !== null : count($rows) === $limit, 'nextOffset' => $offset + $limit];
+        $result = ['emails' => $rows, 'hasMore' => array_key_exists('next', $data) ? $data['next'] !== null : count($rows) === $limit, 'nextOffset' => $offset + $limit];
+        if ($view === 'new' && $query === '' && $offset === 0) {
+            if ($capturedCount !== null) {
+                $result['unreadCount'] = $capturedCount;
+            } elseif ($session === null && is_int($data['total'] ?? null) && $data['total'] >= 0
+                && count($rows) === min($limit, $data['total']) && array_key_exists('next', $data)
+                && $data['next'] === ($data['total'] > $limit ? 1 : null)) {
+                $result['unreadCount'] = $data['total'];
+            }
+        }
+
+        return $result;
     }
 
     public function list(User $actor, array $query): array
@@ -410,7 +437,13 @@ final class MailNativeReadProjection
             return ['emails' => [], 'hasMore' => false, 'nextOffset' => 0];
         }
         if (count($accounts) === 1) {
-            return $this->accountPage($actor, $accounts[0], $folder, $view, $offset, $needle, $session, $refresh);
+            $result = $this->accountPage($actor, $accounts[0], $folder, $view, $offset, $needle, $session, $refresh);
+            if (array_key_exists('unreadCount', $result)) {
+                $result['bylUnreadCounts'] = [$accounts[0]['id'] => $result['unreadCount']];
+                unset($result['unreadCount']);
+            }
+
+            return $result;
         }
         // Merge mailbox pages by canonical date and identity. Fetch only the
         // bounded prefix needed for the requested global page, never drop later
@@ -418,11 +451,15 @@ final class MailNativeReadProjection
         abort_unless($offset < 600, 422);
         $rows = [];
         $hasMore = false;
+        $unreadCounts = [];
         foreach ($accounts as $account) {
             $accountOffset = 0;
             $i = 0;
             do {
                 $page = $this->accountPage($actor, $account, $folder, $view, $accountOffset, $needle, $session, $refresh);
+                if ($accountOffset === 0 && array_key_exists('unreadCount', $page)) {
+                    $unreadCounts[$account['id']] = $page['unreadCount'];
+                }
                 foreach ($page['emails'] as $item) {
                     $rows[$item['id']] = $item;
                 }
@@ -436,7 +473,12 @@ final class MailNativeReadProjection
         $rows = array_values($rows);
         usort($rows, fn ($a, $b) => strcmp($b['date'], $a['date']) ?: strcmp($a['id'], $b['id']));
 
-        return ['emails' => array_slice($rows, $offset, 50), 'hasMore' => $hasMore || count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
+        $result = ['emails' => array_slice($rows, $offset, 50), 'hasMore' => $hasMore || count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
+        if ($unreadCounts) {
+            $result['bylUnreadCounts'] = $unreadCounts;
+        }
+
+        return $result;
     }
 
     public function exact(User $actor, string $nativeId): array

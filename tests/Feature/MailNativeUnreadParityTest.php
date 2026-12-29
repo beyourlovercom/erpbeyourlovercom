@@ -61,11 +61,14 @@ final class MailNativeUnreadParityTest extends TestCase
         $visit = ['accountId' => $mb, 'view' => 'new', 'unreadSession' => str_repeat('c', 32)];
         $first = $reader->list($actor, $visit);
         $this->assertSame([$m1, $m2], array_column($first['emails'], 'originalMessageId'));
+        $this->assertSame([$mb => 2], $first['bylUnreadCounts']);
+        $this->assertNull($reader->accounts($actor)[0]['unreadCount']);
         DB::table('mail_center_read_marks')->insert(['mailbox' => $mb, 'message' => $m1, 'actor_id' => $actor->id, 'read_at' => now()]);
         DB::table('mail_center_action_receipts')->insert(['mailbox' => $mb, 'actor_id' => $actor->id, 'source_message_id' => $m1, 'job_id' => str_repeat('d', 32), 'state' => 'accepted', 'kind' => 'reply', 'accepted_at' => 1800000000, 'created_at' => now()]);
         array_unshift($rows, ['id' => $m3, 'folder' => 'inbox', 'subject' => 'Synthetic C', 'from' => 'c@example.invalid', 'sort_at' => 203]);
         $same = $reader->list($actor, $visit);
         $this->assertSame([$m1, $m2], array_column($same['emails'], 'originalMessageId'));
+        $this->assertArrayNotHasKey('bylUnreadCounts', $same, 'Frozen visit membership is not the live unread total');
         $this->assertTrue($same['emails'][0]['isRead']);
         $this->assertSame(1800000000, $same['emails'][0]['bylStatus']['replyAcceptedAt']);
         $this->assertFalse($same['emails'][0]['bylStatus']['replyUnknown']);
@@ -74,6 +77,15 @@ final class MailNativeUnreadParityTest extends TestCase
         $again = $reader->list($actor, [...$visit, 'unreadSession' => str_repeat('e', 32)]);
         $this->assertSame([$m3, $m2], array_column($again['emails'], 'originalMessageId'));
         $this->assertSame(2, $captures);
+        $this->assertSame([$mb => 2], $again['bylUnreadCounts']);
+        for ($i = 4; $i <= 76; $i++) {
+            $rows[] = ['id' => str_pad(dechex($i), 32, '0', STR_PAD_LEFT), 'folder' => 'inbox', 'subject' => 'Synthetic row', 'from' => 'a@example.invalid', 'sort_at' => 200 - $i];
+        }
+        $live = $reader->list($actor, ['accountId' => $mb, 'view' => 'new']);
+        $this->assertCount(50, $live['emails']);
+        $this->assertSame([$mb => 75], $live['bylUnreadCounts'], 'Canonical total, not visible row count');
+        $filtered = $reader->list($actor, ['accountId' => $mb, 'view' => 'new', 'q' => 'synthetic']);
+        $this->assertArrayNotHasKey('bylUnreadCounts', $filtered);
         $this->assertSame(['inbox'], $reader->accounts($actor)[0]['bylSyncFolders']);
         $this->assertSame('idle', $reader->sync($actor, $mb, 'inbox', 'GET')['state']);
         $this->assertSame('queued', $reader->sync($actor, $mb, 'inbox', 'POST')['state']);
