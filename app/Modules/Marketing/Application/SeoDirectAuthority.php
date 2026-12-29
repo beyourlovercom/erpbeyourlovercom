@@ -22,7 +22,13 @@ final class SeoDirectAuthority
 
     public static function ready(): bool
     {
-        return self::enabled() && config('seo-sso.direct.verified') === true
+        return self::enabled() && config('seo-sso.direct.verified') === true && self::controlReady();
+    }
+
+    // Staging can verify signed heartbeats without switching the live launch/data plane.
+    public static function controlReady(): bool
+    {
+        return config('seo-sso.direct.control_enabled') === true
             && config('session.driver') === 'database' && config('session.domain') === null
             && config('seo-sso.public_origin') === 'https://seo.beyourlover.com'
             && SeoNativeAccess::livePolicyReady() && self::keys() !== null;
@@ -114,7 +120,7 @@ final class SeoDirectAuthority
     /** A complete, signed, short-lived snapshot. No ERP session ID is exported. */
     public function projection(?string $bearer): ?string
     {
-        if (! self::ready() || ! is_string($bearer) || ! preg_match('/\A[a-f0-9]{64}\z/D', $bearer)) {
+        if (! self::controlReady() || ! is_string($bearer) || ! preg_match('/\A[a-f0-9]{64}\z/D', $bearer)) {
             return null;
         }
         try {

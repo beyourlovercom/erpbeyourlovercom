@@ -2,6 +2,7 @@
 
 return [
     'direct' => [
+        'control_enabled' => env('ANDY_SEO_DIRECT_CONTROL_ENABLED', false),
         'enabled' => env('ANDY_SEO_DIRECT_ENABLED', false),
         'verified' => env('ANDY_SEO_DIRECT_VERIFIED', false),
         'ticket_key_file' => env('ANDY_SEO_DIRECT_TICKET_KEY_FILE'),

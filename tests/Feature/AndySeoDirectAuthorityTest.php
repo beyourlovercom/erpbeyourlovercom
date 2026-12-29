@@ -45,7 +45,7 @@ final class AndySeoDirectAuthorityTest extends TestCase
             'andy-app-access.enabled' => true, 'andy-app-access.private_transport_verified' => true,
             'andy-app-access.apps.seo.enabled' => true,
             'seo-sso.public_origin' => 'https://seo.beyourlover.com',
-            'seo-sso.direct.enabled' => true, 'seo-sso.direct.verified' => true,
+            'seo-sso.direct.control_enabled' => true, 'seo-sso.direct.enabled' => true, 'seo-sso.direct.verified' => true,
             'seo-sso.direct.ticket_key_file' => $this->temp.'/ticket',
             'seo-sso.direct.control_key_file' => $this->temp.'/control',
             'seo-sso.direct.control_bearer_file' => $this->temp.'/bearer',
@@ -145,5 +145,17 @@ final class AndySeoDirectAuthorityTest extends TestCase
         config(['andy-app-access.apps.seo.allowed_erp_ids' => []]);
         $this->assertSame([], $this->payload($this->get($url, ['Authorization' => 'Bearer '.$this->bearer])->assertOk()->getContent(), $this->controlPublic)['sessions']);
         $this->assertNull(app(SeoDirectAuthority::class)->issue($u, $this->sid));
+    }
+
+    public function test_staging_control_can_soak_without_enabling_direct_launch(): void
+    {
+        $u = $this->actor();
+        config(['seo-sso.direct.enabled' => false, 'seo-sso.direct.verified' => false]);
+        $this->assertFalse(SeoDirectAuthority::ready());
+        $this->assertTrue(SeoDirectAuthority::controlReady());
+        $this->assertNull(app(SeoDirectAuthority::class)->issue($u, $this->sid));
+        $this->assertCount(1, $this->payload(app(SeoDirectAuthority::class)->projection($this->bearer), $this->controlPublic)['sessions']);
+        config(['seo-sso.direct.control_enabled' => false]);
+        $this->assertNull(app(SeoDirectAuthority::class)->projection($this->bearer));
     }
 }
