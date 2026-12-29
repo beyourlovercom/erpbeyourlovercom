@@ -22,6 +22,9 @@ final class MailboxWorkspaceController
     public function home(Request $request): Response
     {
         $user = $this->internalUser($request);
+        if ($request->path() === 'mail' && !$request->has('view') && \App\Modules\Identity\Application\MailNativeSession::origin() && \App\Modules\Identity\Application\MailNativeSession::permits($user)) {
+            return app(MailNativeGatewayController::class)->launch($request);
+        }
         $canSwitch = SupportTriageAccess::canSwitch($user);
         $directory = $request->query('view') === 'mailboxes';
         abort_if($directory && ! $canSwitch, 403);
@@ -73,6 +76,12 @@ final class MailboxWorkspaceController
         $placeholder = array_intersect_key($card, array_flip(['key','name','address','description','sourceLabel','status']));
         return \Inertia\Inertia::render('Identity/Account/ExmailPlaceholder', ['placeholder'=>$placeholder, 'canSwitch'=>true])
             ->toResponse($request)->header('Cache-Control', 'no-store, private');
+    }
+
+    /** Native mail reader reuses the exact existing per-actor mailbox directory. */
+    public function nativeDirectoryRows(User $user): array
+    {
+        return $this->directoryRows($user);
     }
 
     private function directoryRows(User $user): array

@@ -9,6 +9,8 @@ use App\Modules\Identity\Experience\Controllers\UserController;
 use Illuminate\Support\Facades\Route;
 
 
+Route::domain('mail.beyourlover.com')->match(['GET','POST','PATCH','DELETE','PUT'], '/internal/mail-native/gateway', [\App\Modules\Identity\Experience\Controllers\MailNativeGatewayController::class,'gateway'])->middleware('throttle:120,1,mail-native')->name('mail.native.gateway');
+
 Route::middleware(['web', 'auth'])->group(function (): void {
     // Self-only authenticated projection for ERP2 Dev verification.
     // No arbitrary user selector or Production business/order read API.
