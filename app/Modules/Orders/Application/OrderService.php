@@ -350,7 +350,7 @@ final class OrderService
                     || DB::table('inventory_reservations')->where('order_id', $order->id)->whereIn('status', ['reserved', 'committed'])->exists()
                     || isset($protected['items'])) {
                     $conflicts['items'] = $pending
-                        ? '商品已分仓、预留或人工确认。请在订单详情点击编辑，核对官网商品后保存，按现有改单流程刷新预留；必要时重新分仓。此次没有改库存及商品。'
+                        ? '商品已分仓、预留或人工确认。请在订单详情点击编辑，核对官网商品后保存，按现有改单流程核对分仓及物流安排；必要时重新分仓。此次没有改库存及商品。'
                         : '履约已有外部提交、导出或拆单记录。请核对仓库原单，确需修改时走改单或补发流程。此次没有改库存及商品。';
                 } elseif (collect($data->items)->contains(fn ($item) => empty($item['woocommerce_line_item_id']))
                     || collect($data->items)->map(fn ($item) => $this->inboundItemKey($item['woocommerce_line_item_id'], $item['woocommerce_component_index'] ?? 0))->unique()->count() !== count($data->items)) {
