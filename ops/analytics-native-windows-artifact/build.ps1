@@ -73,11 +73,10 @@ try {
    if(!$resolved.StartsWith($runtime+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'escaping dependency link'}
  }
  # Random synthetic credentials must not be in archive content.
- foreach($v in @($pgpw,$secret,$hmac)){
-   $found=rg -a -l -F --hidden -- $v $runtime 2>$null
-   if($LASTEXITCODE -eq 0 -or $found){throw 'synthetic secret embedded'}
-   if($LASTEXITCODE -ne 1){throw 'artifact scan failed'}
- }
+ $env:ARTIFACT_SCAN_DIR=$runtime;$env:ARTIFACT_SCAN_PG=$pgpw;$env:ARTIFACT_SCAN_SECRET=$secret;$env:ARTIFACT_SCAN_HMAC=$hmac
+ node "$fixture\scan-artifact.mjs"
+ if($LASTEXITCODE -ne 0){throw 'artifact scan failed'}
+ Remove-Item Env:ARTIFACT_SCAN_DIR,Env:ARTIFACT_SCAN_PG,Env:ARTIFACT_SCAN_SECRET,Env:ARTIFACT_SCAN_HMAC
  $archive=Join-Path $out 'umami-native-windows-x64.tar.gz'
  tar.exe -czf $archive -C $runtime .
  if($LASTEXITCODE -ne 0){throw 'archive'}
