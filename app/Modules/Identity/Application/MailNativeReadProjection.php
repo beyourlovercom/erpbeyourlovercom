@@ -447,9 +447,11 @@ final class MailNativeReadProjection
         return [$account, $parts[2], $parts[3]];
     }
 
-    public function detail(User $actor, string $nativeId): array
+    public function detail(User $actor, string $nativeId, ?array &$timings = null): array
     {
+        $started = hrtime(true);
         [$account,$message,$folder] = $this->exact($actor, $nativeId);
+        $authorizedAt = hrtime(true);
         $m = $account['id'];
         $req = $this->request($actor, $m);
         $alias = $m === MailNativeGretaAliasScope::mailbox();
@@ -463,8 +465,13 @@ final class MailNativeReadProjection
             unset($data['reply_all_addresses'], $data['linked_orders'], $data['ticket_association']);
             $data['unread'] = false;
         } else {
-            $data = $this->json($this->isGreta($actor, $m) ? $this->greta->message($req, $folder, $message) : $this->workspace->message($req, $m, $message));
+            $response = $this->isGreta($actor, $m) ? $this->greta->message($req, $folder, $message) : $this->workspace->message($req, $m, $message);
+            $data = $this->json($response);
+            if ($timings !== null) {
+                $timings = MailNativeDetailTiming::canonical($response->headers->get('Server-Timing'));
+            }
         }
+        $originalAt = hrtime(true);
         abort_if(isset($data['id']) && $data['id'] !== $message, 503);
         // Canonical exact-message routes authenticate the requested key; raw detail itself omits the database ID.
         $data['id'] = $message;
@@ -540,6 +547,14 @@ final class MailNativeReadProjection
         }
         unset($linkedTicket);
         $email['attachments'] = array_values(array_map(fn ($a) => ['id' => $nativeId.'~'.(string) ($a['part'] ?? ''), 'filename' => (string) ($a['name'] ?? 'attachment'), 'contentType' => 'application/octet-stream', 'size' => null, 'downloadable' => true], array_filter((array) ($data['attachments'] ?? []), fn ($a) => is_array($a) && preg_match('/\A[1-9][0-9]{0,5}\z/D', (string) ($a['part'] ?? '')))));
+
+        if ($timings !== null) {
+            $timings += [
+                'mail_native_acl' => ($authorizedAt - $started) / 1e6,
+                'mail_native_original' => ($originalAt - $authorizedAt) / 1e6,
+                'mail_native_projection' => (hrtime(true) - $originalAt) / 1e6,
+            ];
+        }
 
         return ['email' => $email];
     }

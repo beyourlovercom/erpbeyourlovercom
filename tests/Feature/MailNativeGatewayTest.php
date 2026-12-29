@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Permission;
 use App\Models\User;
+use App\Modules\Identity\Application\MailNativeDetailTiming;
 use App\Modules\Identity\Application\MailNativeSession;
 use App\Modules\Identity\Experience\Controllers\MailNativeGatewayController;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -24,6 +25,13 @@ final class MailNativeGatewayTest extends TestCase
     {
         return Request::create('https://'.$host.'/internal/mail-native/gateway', $method, $body, $token ? [MailNativeSession::COOKIE => $token] : [], [],
             ['ANDY_MAIL_ORIGINAL_URI' => $path, 'HTTP_ORIGIN' => $origin]);
+    }
+
+    public function test_detail_timing_only_exposes_allowlisted_bounded_numeric_phases(): void
+    {
+        $timings = MailNativeDetailTiming::canonical('mail_gateway;dur=23.5, mail_hot_cache;dur=0, unknown;dur=1, mail_service;dur=2;desc="secret", mail_ticket_projection;dur=999999, mail_order_projection;dur=4');
+        $this->assertSame(['mail_gateway' => 23.5, 'mail_hot_cache' => 0.0, 'mail_order_projection' => 4.0], $timings);
+        $this->assertSame('mail_gateway;dur=23.50, mail_hot_cache;dur=0.00, mail_order_projection;dur=4.00, mail_native_acl;dur=1.00', MailNativeDetailTiming::header($timings + ['mail_native_acl' => 1.0, 'mail_native_original' => INF, 'mail_native_projection' => -3, 'secret' => 17]));
     }
 
     public function test_exact_read_both_entries_no_write_no_remote_html_and_service_failure(): void
@@ -104,12 +112,21 @@ final class MailNativeGatewayTest extends TestCase
         $u->customPermissions()->detach($permission);
         $reply = $g->gateway($this->req('/api/emails/'.$id, 'GET', [], $independent));
         $this->assertSame(200, $reply->getStatusCode());
+        $timing = $reply->headers->get('Server-Timing');
+        foreach (['mail_gateway', 'mail_native_acl', 'mail_native_original', 'mail_native_projection'] as $phase) {
+            $this->assertStringContainsString($phase.';dur=', $timing);
+        }
+        $this->assertStringNotContainsString(self::MSG, $timing);
+        $this->assertStringContainsString('no-store', $reply->headers->get('Cache-Control'));
         $this->assertSame([], json_decode($reply->getContent(), true)['email']['bylOrders']);
         $available = false;
         $this->assertSame(503, $g->gateway($this->req('/api/accounts', 'GET', [], $erp))->getStatusCode());
         $this->assertSame(404, $g->gateway($this->req('/api/accounts', 'GET', [], $erp, 'https://mail.beyourlover.com', 'erp.beyourlover.com'))->getStatusCode());
         DB::table('sessions')->where('id', $sid)->delete();
         $this->assertSame(401, $g->gateway($this->req('/api/accounts', 'GET', [], $erp))->getStatusCode());
+        $denied = $g->gateway($this->req('/api/emails/'.$id, 'GET', [], $erp));
+        $this->assertSame(401, $denied->getStatusCode());
+        $this->assertFalse($denied->headers->has('Server-Timing'));
         $this->assertSame(200, $g->gateway($this->req('/api/auth/me', 'GET', [], $independent))->getStatusCode());
         $this->assertDatabaseCount('mail_business_links', 1);
     }

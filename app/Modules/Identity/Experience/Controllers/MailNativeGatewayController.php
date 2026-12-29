@@ -4,6 +4,7 @@ namespace App\Modules\Identity\Experience\Controllers;
 
 use App\Modules\Identity\Application\MailNativeBusiness;
 use App\Modules\Identity\Application\MailNativeCanonicalSender;
+use App\Modules\Identity\Application\MailNativeDetailTiming;
 use App\Modules\Identity\Application\MailNativeDrafts;
 use App\Modules\Identity\Application\MailNativeGretaAliasScope;
 use App\Modules\Identity\Application\MailNativeReadProjection;
@@ -294,7 +295,11 @@ final class MailNativeGatewayController
                 return $this->json($this->reader->list($actor, $query));
             }
             if (preg_match('#\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~(?:inbox|sent))\z#D', $path, $m)) {
-                return $this->json($this->reader->detail($actor, $m[1]));
+                $timings = [];
+                $response = $this->json($this->reader->detail($actor, $m[1], $timings));
+                $header = MailNativeDetailTiming::header($timings);
+
+                return $header === '' ? $response : $response->header('Server-Timing', $header);
             }
             if (preg_match('#\\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~(?:inbox|sent))/byl-conversation\\z#D', $path, $m)) {
                 parse_str(parse_url($uri, PHP_URL_QUERY) ?? '', $query);
