@@ -38,7 +38,7 @@ final class MailNativeBusiness
             return [];
         }
         try {
-            $this->reader->account($actor, $mailbox);
+            $this->reader->account($actor, $mailbox, false);
             $model = Order::query()->whereNull('archived_at')->whereNull('fulfillment_parent_id')->findOrFail($order);
             KolOrderAccessScope::authorize($actor, $model);
 

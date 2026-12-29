@@ -26,6 +26,21 @@ class MailNativeCanonicalSender
         return $this->genericProfile($actor, $mailbox) !== null;
     }
 
+    /** UI capability projection from the current signed directory result.
+     * Submit/recovery/signature mutations continue to use allowed() and fresh profile(). */
+    public function projectDirectory(User $actor, array $row): array
+    {
+        if (config('mail-native.send_enabled') !== true) {
+            return ['send' => false, 'generic' => null];
+        }
+        if ($row['id'] === SupportTriageAccess::mailbox()) {
+            return ['send' => $this->allowed($actor, $row['id']), 'generic' => null];
+        }
+        $generic = app(MailNativeGenericScope::class)->projectionProfile($actor, $row);
+
+        return ['send' => $generic !== null, 'generic' => $generic];
+    }
+
     public function genericProfile(User $actor, string $mailbox): ?array
     {
         return $mailbox === MailNativeGretaAliasScope::mailbox() ? null : app(MailNativeGenericScope::class)->profile($actor, $mailbox);
@@ -51,7 +66,7 @@ class MailNativeCanonicalSender
     /** Independent metadata view of the existing sender ledger; no second queue or retry path. */
     public function receipts(User $actor, string $mailbox): array
     {
-        $this->reader->account($actor, $mailbox);
+        $this->reader->account($actor, $mailbox, false);
         abort_unless($this->allowed($actor, $mailbox), 403);
         if ($mailbox === MailNativeGretaAliasScope::mailbox()) {
             $alias = $this->aliasProfile($actor, $mailbox);
@@ -87,7 +102,7 @@ class MailNativeCanonicalSender
     /** Verify an exact provider-receipt-to-original association, never guess by subject or recipient. */
     public function receiptArchive(User $actor, string $mailbox, string $job): array
     {
-        $this->reader->account($actor, $mailbox);
+        $this->reader->account($actor, $mailbox, false);
         abort_unless($this->allowed($actor, $mailbox), 403);
         if (! $this->outbox->applies($actor, $mailbox)) {
             return ['state' => 'unverified'];

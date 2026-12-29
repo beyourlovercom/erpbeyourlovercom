@@ -20,24 +20,52 @@ final class MailNativeReadProjection
 {
     public function __construct(private readonly MailboxWorkspaceController $workspace, private readonly GretaAndyReadController $greta) {}
 
-    public function accounts(User $actor): array
+    /** Explicitly request-scoped: never persisted, never used across HTTP requests. */
+    private ?array $directoryMemo = null;
+
+    private ?array $accountMemo = null;
+
+    public function beginRequest(): void
     {
-        [$state,$rows] = $this->workspace->nativeDirectoryRows($actor);
+        $this->directoryMemo = [];
+        $this->accountMemo = [];
+    }
+
+    public function endRequest(): void
+    {
+        $this->directoryMemo = null;
+        $this->accountMemo = null;
+    }
+
+    public function accounts(User $actor, bool $includeSender = true, ?string $onlyMailbox = null): array
+    {
+        $actorKey = (string) $actor->getAuthIdentifier();
+        $directoryKey = $actorKey.'|'.($onlyMailbox ?? '*');
+        $memoKey = $directoryKey.'|'.($includeSender ? 'sender' : 'read');
+        if ($this->accountMemo !== null && array_key_exists($memoKey, $this->accountMemo)) {
+            return $this->accountMemo[$memoKey];
+        }
+        $directory = $this->directoryMemo[$directoryKey] ?? $this->workspace->nativeDirectoryRows($actor, $onlyMailbox);
+        if ($this->directoryMemo !== null) {
+            $this->directoryMemo[$directoryKey] = $directory;
+        }
+        [$state,$rows] = $directory;
         if (GretaAndyReadController::allows($actor)) {
             $id = (string) config('byl_mail_center.workspace_mailbox');
-            if (preg_match('/\A[a-f0-9]{32}\z/D', $id)) {
+            if (($onlyMailbox === null || $onlyMailbox === $id) && preg_match('/\A[a-f0-9]{32}\z/D', $id)) {
                 $rows[] = ['id' => $id, 'address' => 'andy@beyourlover.com', 'enabled' => true, 'greta' => true];
             }
         }
-        abort_if($state === 'offline' && ! $rows, 503);
+        abort_if($state === 'offline', 503);
         $items = [];
         foreach ($rows as $row) {
             if (($row['enabled'] ?? false) !== true || ! preg_match('/\A[a-f0-9]{32}\z/D', (string) ($row['id'] ?? ''))) {
                 continue;
             }
             $sender = app(MailNativeCanonicalSender::class);
-            $send = $sender->allowed($actor, $row['id']);
-            $generic = $send ? $sender->genericProfile($actor, $row['id']) : null;
+            $projection = $includeSender ? $sender->projectDirectory($actor, $row) : ['send' => false, 'generic' => null];
+            $send = $projection['send'];
+            $generic = $projection['generic'];
             // Existing authorized legacy composer remains available without
             // silently widening the frozen native sender role.
             $legacyUrl = ($row['legacy_send'] ?? false) === true
@@ -54,7 +82,7 @@ final class MailNativeReadProjection
         }
 
         $aliasId = MailNativeGretaAliasScope::mailbox();
-        $aliasProfile = app(MailNativeGretaAliasScope::class)->profile($actor);
+        $aliasProfile = $onlyMailbox === null || $onlyMailbox === $aliasId ? app(MailNativeGretaAliasScope::class)->profile($actor) : null;
         if ($aliasProfile !== null) {
             // Never merge this identity into the delegated Andy mailbox.
             abort_if(isset($items[$aliasId]), 503);
@@ -66,12 +94,17 @@ final class MailNativeReadProjection
                 'bylSyncFolders' => [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => false, 'canSend' => true, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 
-        return array_values($items);
+        $result = array_values($items);
+        if ($this->accountMemo !== null) {
+            $this->accountMemo[$memoKey] = $result;
+        }
+
+        return $result;
     }
 
-    public function account(User $actor, string $id): array
+    public function account(User $actor, string $id, bool $includeSender = true): array
     {
-        foreach ($this->accounts($actor) as $account) {
+        foreach ($this->accounts($actor, $includeSender, $id) as $account) {
             if ($account['id'] === $id) {
                 return $account;
             }
@@ -363,7 +396,7 @@ final class MailNativeReadProjection
     public function list(User $actor, array $query): array
     {
         $accountId = (string) ($query['accountId'] ?? '');
-        $accounts = $accountId !== '' ? [$this->account($actor, $accountId)] : $this->accounts($actor);
+        $accounts = $accountId !== '' ? [$this->account($actor, $accountId, false)] : $this->accounts($actor, false);
         $view = (string) ($query['view'] ?? 'history');
         abort_unless(in_array($view, ['new', 'all', 'history', 'starred', 'sent', 'archive'], true), 422);
         $folder = $view !== 'new' && ($view === 'sent' || ($query['folder'] ?? '') === 'sent') ? 'sent' : 'inbox';
@@ -409,7 +442,7 @@ final class MailNativeReadProjection
     public function exact(User $actor, string $nativeId): array
     {
         abort_unless(preg_match('/\A([a-f0-9]{32})~([a-f0-9]{32})~(inbox|sent)\z/D', $nativeId, $parts), 404);
-        $account = $this->account($actor, $parts[1]);
+        $account = $this->account($actor, $parts[1], false);
 
         return [$account, $parts[2], $parts[3]];
     }
@@ -549,7 +582,7 @@ final class MailNativeReadProjection
 
     public function sync(User $actor, string $mailbox, string $folder, string $method): array
     {
-        $account = $this->account($actor, $mailbox);
+        $account = $this->account($actor, $mailbox, false);
         abort_unless(in_array($folder, $account['bylSyncFolders'] ?? [], true) && in_array($method, ['GET', 'POST'], true), 403);
         $result = $this->workspace->sync($this->request($actor, $mailbox, [], $method), $mailbox, $folder);
         $status = $result->getStatusCode();

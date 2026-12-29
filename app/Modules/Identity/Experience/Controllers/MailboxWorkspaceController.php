@@ -79,21 +79,28 @@ final class MailboxWorkspaceController
     }
 
     /** Native mail reader reuses the exact existing per-actor mailbox directory. */
-    public function nativeDirectoryRows(User $user): array
+    public function nativeDirectoryRows(User $user, ?string $onlyMailbox = null): array
     {
-        return $this->directoryRows($user);
+        return $this->directoryRows($user, true, $onlyMailbox);
     }
 
-    private function directoryRows(User $user): array
+    private function directoryRows(User $user, bool $strict = false, ?string $onlyMailbox = null): array
     {
-        $regular = $this->gateway->workspaceEnabled($user);
-        $support = $this->gateway->adminSupportWorkspaceEnabled($user);
+        $regular = $onlyMailbox === null ? $this->gateway->workspaceEnabled($user)
+            : ($onlyMailbox === SupportTriageAccess::mailbox()
+                ? $this->gateway->supportWorkspaceEnabled($user, $onlyMailbox)
+                : $this->gateway->workspaceEnabled($user, $onlyMailbox));
+        $support = $onlyMailbox === null ? $this->gateway->adminSupportWorkspaceEnabled($user)
+            : $this->gateway->adminSupportWorkspaceEnabled($user, $onlyMailbox);
         if (! $regular && ! $support) return ['unavailable', []];
 
         $result = $regular ? $this->gateway->call($user, 'GET', '/v1/settings') : ['status'=>503, 'data'=>[]];
         $supportResult = $support
             ? $this->gateway->call($user, 'GET', '/v1/settings', [], SupportTriageAccess::mailbox())
             : ['status'=>503, 'data'=>[]];
+        // Native must not silently project half a known configured directory as a
+        // successful empty/partial mailbox set when one required service is offline.
+        if ($strict && (($regular && $result['status'] !== 200) || ($support && $supportResult['status'] !== 200))) return ['offline', []];
         if ($result['status'] !== 200 && $supportResult['status'] !== 200) return ['offline', []];
 
         $supportRows = collect($supportResult['data']['mailboxes'] ?? [])->filter(fn ($row) => is_array($row)
@@ -103,6 +110,7 @@ final class MailboxWorkspaceController
         $rows = collect($result['data']['mailboxes'] ?? [])->concat($supportRows)
             ->filter(fn ($row) => is_array($row) && ($row['read'] ?? false) === true
                 && is_string($row['id'] ?? null) && preg_match('/^[a-f0-9]{32}$/D', $row['id'])
+                && ($onlyMailbox === null || $row['id'] === $onlyMailbox)
                 && $this->gateway->workspaceEnabled($user, $row['id']))
             ->unique('id')->map(fn ($row) => [
                 'id'=>$row['id'], 'address'=>(string) ($row['address'] ?? ''),

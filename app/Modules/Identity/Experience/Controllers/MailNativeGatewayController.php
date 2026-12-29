@@ -89,6 +89,7 @@ final class MailNativeGatewayController
         }
         $method = $request->method();
         $grant = $request->cookies->get(MailNativeSession::COOKIE);
+        $this->reader->beginRequest();
         try {
             if ($path === '/_andy_mail_exchange') {
                 if ($method !== 'POST' || $request->header('Origin') !== MailNativeSession::ERP_ORIGIN || strlen($request->getContent()) > 256) {
@@ -346,6 +347,8 @@ final class MailNativeGatewayController
             return $this->deny($e->getStatusCode());
         } catch (Throwable) {
             return $this->deny(503);
+        } finally {
+            $this->reader->endRequest();
         }
     }
 }

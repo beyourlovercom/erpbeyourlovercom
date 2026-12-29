@@ -88,17 +88,20 @@ export function useAccounts(options: {
 
   const {
     data: accountsData,
+    pending: accountsPending,
+    error: accountsError,
     refresh: refreshAccounts,
   } = useFetch<AccountsResponse>('/api/accounts', {
     default: () => ({ accounts: options.initialAccounts ? [...options.initialAccounts] : [] }),
   })
 
-  const accounts = computed(() => accountsData.value?.accounts ?? [])
+  const accounts = computed(() => accountsError.value ? [] : accountsData.value?.accounts ?? [])
   const selectedAccount = computed(() => accounts.value.find((account) => account.id === selectedAccountId.value) ?? null)
 
   watch(
-    accounts,
-    (list) => {
+    [accounts, accountsPending, accountsError],
+    ([list, pending, error]) => {
+      if (pending || error) return
       if (!list.length) {
         selectedAccountId.value = null
         return
@@ -291,6 +294,8 @@ export function useAccounts(options: {
 
   return {
     accounts,
+    accountsPending,
+    accountsError,
     selectedAccount,
     selectedAccountId,
     showAccountForm,

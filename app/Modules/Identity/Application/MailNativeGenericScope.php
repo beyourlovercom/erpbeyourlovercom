@@ -30,6 +30,29 @@ final class MailNativeGenericScope
         if (($row['read'] ?? false) !== true || ($row['send'] ?? false) !== true || ($row['enabled'] ?? false) !== true || ! filter_var($row['address'] ?? null, FILTER_VALIDATE_EMAIL)) {
             return null;
         }
+
+        return $this->receiptProfile($actor, $mailbox, $row['address']);
+    }
+
+    /** Projection only: this row originates from the same request's signed
+     * nativeDirectoryRows response, never caller input. The marker GET still
+     * independently checks the current read/send grant. All real actions use profile(). */
+    public function projectionProfile(User $actor, array $row): ?array
+    {
+        $mailbox = $row['id'] ?? null;
+        if (config('mail-native.send_enabled') !== true || config('mail-native.generic_send_enabled') !== true
+            || ! is_string($mailbox) || $mailbox === SupportTriageAccess::mailbox()
+            || $mailbox === MailNativeGretaAliasScope::mailbox() || ! preg_match('/^[a-f0-9]{32}$/D', $mailbox)
+            || ($row['enabled'] ?? false) !== true || ($row['legacy_send'] ?? false) !== true
+            || ! filter_var($row['address'] ?? null, FILTER_VALIDATE_EMAIL) || ! $this->gateway->workspaceEnabled($actor, $mailbox)) {
+            return null;
+        }
+
+        return $this->receiptProfile($actor, $mailbox, $row['address']);
+    }
+
+    private function receiptProfile(User $actor, string $mailbox, string $address): ?array
+    {
         $receipt = $this->gateway->call($actor, 'GET', '/v1/mailboxes/'.$mailbox.'/outbox/operations');
         $data = $receipt['data'] ?? [];
         if ($receipt['status'] !== 200 || ($data['operation_receipt'] ?? false) !== true || ($data['version'] ?? null) !== 1 || ! is_array($data['items'] ?? null) || ! array_is_list($data['items']) || count($data['items']) > 20) {
@@ -46,7 +69,7 @@ final class MailNativeGenericScope
             $seen[$job['id']] = true;
         }
 
-        return ['address' => $row['address'], 'inlineImages' => config('byl_mail_center.inline_images_enabled') === true, 'items' => $data['items']];
+        return ['address' => $address, 'inlineImages' => config('byl_mail_center.inline_images_enabled') === true, 'items' => $data['items']];
     }
 
     public function recover(User $actor, string $mailbox, string $operation): array

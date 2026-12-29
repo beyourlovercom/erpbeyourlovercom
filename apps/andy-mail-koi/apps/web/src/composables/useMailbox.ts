@@ -492,7 +492,7 @@ export function useMailbox() {
   )
 
   const [
-    { data: accountsData, pending: accountsPending, refresh: refreshAccounts },
+    { data: accountsData, pending: accountsPending, error: accountsError, refresh: refreshAccounts },
     { data: emailsData, pending: emailsPending, refresh: refreshEmails },
     { data: selectedEmailData, pending: detailPending, refresh: refreshDetail },
     { data: ticketHistoryData, refresh: refreshTicketHistory },
@@ -507,12 +507,12 @@ export function useMailbox() {
       .catch(() => undefined)
   }
 
-  const accounts = computed(() => accountsData.value?.accounts ?? [])
+  const accounts = computed(() => accountsError.value ? [] : accountsData.value?.accounts ?? [])
 
   watch(
-    accounts,
-    (list) => {
-      if(accountsPending.value)return
+    [accounts, accountsPending, accountsError],
+    ([list, pending, error]) => {
+      if(pending || error)return
       const allowed = new Set(list.map(account=>account.id))
       if (selectedEmailId.value && !allowed.has(selectedEmailId.value.split('~')[0]!)) {
         pinnedEmailId.value=null; selectedEmailId.value=null; selectedEmailData.value=null
@@ -1323,6 +1323,8 @@ export function useMailbox() {
     isSyncing,
     operationNotice,
     accountsPending,
+    accountsError,
+    refreshAccounts,
     emailsPending,
     hasMoreEmails,
     loadedEmailCapReached,

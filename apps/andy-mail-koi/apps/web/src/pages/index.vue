@@ -84,6 +84,8 @@ const {
   isSyncing,
   operationNotice,
   accountsPending,
+  accountsError,
+  refreshAccounts,
   emailsPending,
   hasMoreEmails,
   loadedEmailCapReached,
@@ -562,6 +564,9 @@ onBeforeUnmount(() => {
       v-model:selected-account-id="selectedAccountId"
       v-model:mailbox-view="mailboxView"
       :accounts="accounts"
+      :accounts-pending="accountsPending"
+      :accounts-error="Boolean(accountsError)"
+      @retry-accounts="refreshAccounts().catch(() => undefined)"
       :selected-account="selectedAccount"
       :total-unread="totalUnread"
       :starred-count="starredCount"
