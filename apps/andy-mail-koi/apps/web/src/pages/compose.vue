@@ -14,6 +14,7 @@ const {
   composeAccountId,
   selectedAccountId,
   operationNotice,
+  manualReplyNotice,
   isSending,
   isSavingDraft,
   draftSaveStatus,
@@ -172,6 +173,7 @@ function draftStatusClass(status: string) {
 
     <!-- Main Workspace -->
     <div class="mx-auto flex min-h-0 w-full max-w-[1320px] flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-4">
+      <div v-if="manualReplyNotice && !compose.sourceNativeId && !compose.draftId" role="status" class="shrink-0 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">原件回复地址无法核实或为本方邮箱。当前为独立新邮件，请手动确认并填写收件人；不会自动发送或关联为原件回复。</div>
       <div v-if="recoveryConflict" class="shrink-0 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3.5 text-amber-900 dark:text-amber-200">
         <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div class="min-w-0">

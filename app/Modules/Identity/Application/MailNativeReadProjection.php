@@ -477,11 +477,14 @@ final class MailNativeReadProjection
         // Only the canonical parser may choose a reply address. Missing or conflicting
         // header evidence is not a license to use From as a fallback.
         $target = $data['reply_target'] ?? null;
-        $email['bylReplyTarget'] = is_string($target) && filter_var($target, FILTER_VALIDATE_EMAIL)
-            && array_key_exists('reply_target_error', $data) && $data['reply_target_error'] === null ? $target : null;
-        $email['bylReplyError'] = $email['bylReplyTarget'] === null ? 'reply_target_unverified' : null;
         $self = mb_strtolower($account['email']);
         $sender = $account['id'] === SupportTriageAccess::mailbox() ? mb_strtolower(VitaSupportOutbox::ADDRESS) : $self;
+        $verified = is_string($target) && filter_var($target, FILTER_VALIDATE_EMAIL)
+            && array_key_exists('reply_target_error', $data) && $data['reply_target_error'] === null;
+        $selfTarget = $verified && in_array(mb_strtolower($target), [$self, $sender], true);
+        $email['bylReplyTarget'] = $verified && ! $selfTarget ? $target : null;
+        $email['bylReplyError'] = $email['bylReplyTarget'] === null
+            ? ($selfTarget ? 'reply_target_self' : 'reply_target_unverified') : null;
         $addresses = $data['reply_all_addresses'] ?? null;
         $email['bylReplyAll'] = [];
         if ($email['bylReplyTarget'] !== null && is_array($addresses) && array_is_list($addresses) && count($addresses) <= 20) {

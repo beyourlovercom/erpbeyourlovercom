@@ -56,6 +56,7 @@ export function useCompose() {
   const composeAccountId = ref<string | null>(typeof route.query.accountId === 'string' ? route.query.accountId : null)
   const selectedAccountId = ref<string | null>(typeof route.query.accountId === 'string' ? route.query.accountId : null)
   const operationNotice = ref('')
+  const manualReplyNotice = ref(route.query.manualReply === '1')
   const isSending = ref(false)
   const isSavingDraft = ref(false)
   const draftSaveStatus = ref<'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'blocked'>('idle')
@@ -65,7 +66,7 @@ export function useCompose() {
   const initializedQueryKey = ref('')
   const appliedDefaultSignatureKey = ref('')
   const compose = ref<ComposeState>(createEmptyCompose())
-  if(typeof route.query.recipient==='string'&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(route.query.recipient))compose.value.to=route.query.recipient
+  if(!manualReplyNotice.value&&typeof route.query.recipient==='string'&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(route.query.recipient))compose.value.to=route.query.recipient
   let lastSavedContent = ''
   const fingerprint = () => JSON.stringify([composeAccountId.value,compose.value.sourceNativeId,compose.value.kind,compose.value.to,compose.value.subject,compose.value.bodyText,compose.value.bodyHtml,compose.value.quoteHtml,compose.value.quoteText,compose.value.includeSignature,compose.value.cc,compose.value.bcc,compose.value.attachments.map(a=>[a.id,a.cid,a.size])])
   const pendingRecoverySnapshot = ref<ComposeRecoverySnapshot | null>(null)
@@ -73,7 +74,7 @@ export function useCompose() {
   const retryableAttachmentFiles = new Map<string, File>()
   const restoredRecoverySnapshot = readComposeRecoverySnapshot()
   if (false) {
-  } else if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo) {
+  } else if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo && !route.query.forwardTo && !manualReplyNotice.value) {
     composeAccountId.value = restoredRecoverySnapshot.composeAccountId
     selectedAccountId.value = restoredRecoverySnapshot.selectedAccountId
     pendingRecoverySnapshot.value = restoredRecoverySnapshot
@@ -187,6 +188,16 @@ export function useCompose() {
     try {
       const response = await $fetch<EmailDetailResponse>(`/api/emails/${replyTo}`)
       const email = response.email
+      if (!forward && !email.bylReplyTarget) {
+        // Never bind an ambiguous or self-addressed original as a reply.
+        // Deliberate independent compose with no guessed address or copied quote.
+        composeAccountId.value=email.accountId
+        selectedAccountId.value=email.accountId
+        compose.value=createEmptyCompose()
+        manualReplyNotice.value=true
+        initializedQueryKey.value=queryKey
+        return
+      }
       const prefix=forward?'Fwd:':'Re:'
       const subject = email.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? email.subject : `${prefix} ${email.subject}`
 
@@ -553,7 +564,7 @@ export function useCompose() {
 
   function resolvePendingRecoverySnapshot() {
     const snapshot = pendingRecoverySnapshot.value
-    if (!snapshot || route.query.draftId || route.query.replyTo || recoveryConflict.value) {
+    if (!snapshot || route.query.draftId || route.query.replyTo || route.query.forwardTo || manualReplyNotice.value || recoveryConflict.value) {
       return
     }
 
@@ -690,6 +701,7 @@ export function useCompose() {
     composeAccountId,
     selectedAccountId,
     operationNotice,
+    manualReplyNotice,
     isSending,
     isSavingDraft,
     draftSaveStatus,

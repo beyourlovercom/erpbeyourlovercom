@@ -18,6 +18,7 @@ import {
   Download,
   Eye,
   GripHorizontal,
+  Forward,
   HelpCircle,
   KeyRound,
   Languages,
@@ -483,14 +484,23 @@ let pendingSave: (()=>void)|null=null
 let draftLoaded=false
 const nativeRouter=useRouter()
 const nativeRoute=useRoute()
+const canUseMailActions=computed(()=>{const e=props.selectedEmail,a=props.selectedAccount;return !!(e&&a&&a.id===e.accountId&&a.access?.canSend===true&&e.id.endsWith('~inbox')&&'bodyText' in e&&!props.detailPending)})
+const currentReplyTarget=computed(()=>{const e=props.selectedEmail;return e&&'bylReplyTarget' in e?e.bylReplyTarget:null})
+const canForward=computed(()=>canUseMailActions.value&&!props.selectedAccount?.bylComposeCapabilities?.aliasOnly)
 async function openForward(){
   const source=props.selectedEmail
-  if(!source||props.selectedAccount?.access?.canSend!==true||props.selectedAccount?.bylComposeCapabilities?.aliasOnly||!source.id.endsWith('~inbox')||!('bodyText' in source))return
+  if(!source||!canForward.value)return
   await flushDraft()
-  if(props.selectedEmail?.id!==source.id)return
+  if(props.selectedEmail?.id!==source.id||!canForward.value)return
   void nativeRouter.push({name:'compose',query:{forwardTo:source.id,returnTo:nativeRoute.fullPath}})
 }
-const currentReplyTarget=computed(()=>{const e=props.selectedEmail;return e&&'bylReplyTarget' in e?e.bylReplyTarget:null})
+async function openManualReply(){
+  const source=props.selectedEmail
+  if(!source||!canUseMailActions.value||currentReplyTarget.value)return
+  await flushDraft()
+  if(props.selectedEmail?.id!==source.id||!canUseMailActions.value||currentReplyTarget.value)return
+  void nativeRouter.push({name:'compose',query:{accountId:source.accountId,manualReply:'1',returnTo:nativeRoute.fullPath}})
+}
 function flushDraft(){
   if(draftTimer)clearTimeout(draftTimer)
   pendingSave?.();pendingSave=null
@@ -513,7 +523,7 @@ async function loadNativeDraft(){
     draftLoaded=true
   }catch{if(epoch===draftEpoch)draftNotice.value='草稿服务不可用，请勿在未保存时切换页面。'}
 }
-watch(()=>[props.selectedEmail?.id,currentReplyTarget.value,props.selectedAccount?.access?.canSend],()=>{void flushDraft();void loadNativeDraft()})
+watch(()=>[props.selectedEmail?.id,currentReplyTarget.value,props.selectedAccount?.access?.canSend],()=>{void flushDraft();void loadNativeDraft();if(!props.detailPending&&!currentReplyTarget.value)replyExpanded.value=false})
 watch(quickReplyText,(text)=>{
   if(!draftLoaded||!text.trim()||props.selectedAccount?.access?.canSend!==true||!currentReplyTarget.value||nativeDraft.value?.sendState&&nativeDraft.value.sendState!=='draft'||isSendingQuickReply.value)return
   const source=props.selectedEmail!, target=currentReplyTarget.value, epoch=draftEpoch
@@ -707,7 +717,8 @@ watch(() => props.selectedEmail, (email,previous) => {
 }, { immediate: true })
 
 function expandQuickReply(prefill = '') {
-  if (!props.selectedEmail||props.selectedAccount?.access?.canSend!==true) return
+  if (!canUseMailActions.value) return
+  if (!currentReplyTarget.value) { void openManualReply(); return }
   replyExpanded.value = true
   if (prefill) {
     quickReplyText.value = prefill
@@ -719,7 +730,7 @@ function expandQuickReply(prefill = '') {
 
 async function submitQuickReply() {
   const text = quickReplyText.value.trim()
-  if (!text || isSendingQuickReply.value || !props.onQuickReply || props.detailPending || !props.selectedEmail?.id || !currentReplyTarget.value) return
+  if (!text || isSendingQuickReply.value || !props.onQuickReply || !canUseMailActions.value || !props.selectedEmail?.id || !currentReplyTarget.value) return
   const sourceId=props.selectedEmail.id, recipient=currentReplyTarget.value
   isSendingQuickReply.value = true
   try {
@@ -1387,15 +1398,20 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               <Star class="size-4" :class="props.selectedEmail?.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
             </button>
           </AppTooltip>
-          <AppTooltip content="快捷回复 (R)">
+          <AppTooltip :content="currentReplyTarget ? '快捷回复 (R)' : canUseMailActions ? '回复地址待核对，手动写新邮件 (R)' : '当前邮件不可回复'">
             <button
               type="button"
               class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               aria-label="回复"
-              :disabled="!props.selectedEmail"
+              :disabled="!canUseMailActions"
               @click="expandQuickReply()"
             >
               <Reply class="size-4" />
+            </button>
+          </AppTooltip>
+          <AppTooltip v-if="canForward" content="转发原邮件">
+            <button type="button" class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]" aria-label="转发原邮件" @click="openForward">
+              <Forward class="size-4" />
             </button>
           </AppTooltip>
           <AppTooltip v-if="props.selectedEmail" content="导出 .eml 原文">
@@ -2023,8 +2039,9 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <div class="min-w-0"><MailBody :html="bilingualBodyHtml" /></div>
         </BylConversation>
         <div v-else class="min-w-0"><MailBody :html="bilingualBodyHtml" /></div>
-        <div v-if="props.selectedAccount?.access?.canSend===true && !props.selectedAccount?.bylComposeCapabilities?.aliasOnly && props.selectedEmail.id.endsWith('~inbox') && detailMeta" class="mt-3">
-          <button type="button" class="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-black/[0.045]" @click="openForward">转发原邮件</button>
+        <div v-if="canUseMailActions && !currentReplyTarget" class="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground">
+          <span>原件回复地址无法核实或为本方邮箱，不能自动回复。</span>
+          <button type="button" class="font-medium text-primary hover:underline" @click="openManualReply">手动写新邮件</button>
         </div>
         <!-- Sleek Attachments Strip -->
         <div v-if="props.selectedEmail.attachments?.length" class="mt-7 border-t border-border/60 pt-5">
@@ -2252,10 +2269,17 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <button
           type="button"
           class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06] dark:active:bg-white/[0.08]"
+          :disabled="!canUseMailActions"
+          :class="{ 'opacity-40': !canUseMailActions }"
+          aria-label="回复"
           @click="expandQuickReply()"
         >
           <Reply class="size-[18px]" />
           <span>回复</span>
+        </button>
+        <button v-if="canForward" type="button" class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06]" aria-label="转发原邮件" @click="openForward">
+          <Forward class="size-[18px]" />
+          <span>转发</span>
         </button>
         <button
           type="button"
@@ -2311,7 +2335,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
     <!-- Whisper Floating Inline Reply Dock (Desktop floating, Mobile flex split half-screen so original mail is never covered) -->
     <div
-      v-if="props.selectedEmail && props.selectedAccount?.access?.canSend===true && currentReplyTarget && !props.detailPending"
+      v-if="canUseMailActions && currentReplyTarget"
       class="z-20 justify-center lg:pointer-events-none lg:absolute lg:inset-x-8 lg:bottom-4"
       :class="replyExpanded ? 'flex shrink-0' : 'hidden lg:flex'"
     >
