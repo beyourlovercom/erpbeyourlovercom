@@ -695,6 +695,11 @@ class VitaSupportOutboxTest extends TestCase
             }
             if(str_ends_with($x->url(),'/settings'))return Http::response(['mailboxes'=>[['id'=>self::BOX,'enabled'=>true,'read'=>true,'address'=>'support@beyourlover.com']]]);
             if(str_ends_with($x->url(),'/messages/'.$sent))return Http::response(['id'=>$sent,'folder'=>'sent','subject'=>'Canonical archive fixture','from'=>'vita@beyourlover.com']);
+            if(str_ends_with($x->url(),'/folders/sent/search')){
+                self::assertSame('POST',$x->method());
+                self::assertSame([$sent],$x['include_ids']);
+                return Http::response(['items'=>[['id'=>$sent,'folder'=>'sent']],'total'=>1,'next'=>null]);
+            }
             if(!str_ends_with($x->url(),'/folders/all_mail/search'))return Http::response([],503);
             $last=$x['customer_context'];
             if(!isset($last['address']))return Http::response(['customer_choices'=>$last['kind']==='receipt'?['Buyer@example.test','Second@example.test']:['Buyer@example.test'],
