@@ -25,10 +25,10 @@ const LazySettingsPanel = defineAsyncComponent({
 })
 const router = useRouter()
 
-const mobilePane = ref<'list' | 'detail'>('list')
+const route = useRoute()
+const mobilePane = ref<'list' | 'detail'>(typeof route.query.emailId==='string' ? 'detail':'list')
 const mobileDrawerOpen = ref(false)
 const sidebarCollapsed = ref(false)
-const route = useRoute()
 const showSettingsModal = ref(false)
 const activeWorkspace = ref<'mail' | 'today' | 'attachments' | 'contacts'>(
   route.query.label || route.query.emailId || (route.query.view && route.query.view !== 'new')
@@ -118,6 +118,7 @@ const {
   resetAdvancedFilters,
 } = useMailbox()
 
+const activeMailAccount=computed(()=>accounts.value.find(a=>a.id===selectedEmail.value?.accountId)??null)
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
   try {
@@ -413,35 +414,32 @@ function stepEmail(delta: number) {
   }
 }
 
-async function handleQuickReply(bodyText: string): Promise<boolean> {
-  const email = selectedEmail.value
-  if (!email || !bodyText.trim()) return false
-  if (selectedAccount.value?.access?.canSend === false) {showToast('只读试点：发件尚未启用。');return false}
-  const accountId = email.accountId || selectedAccount.value?.id
-  if (!accountId) {
-    showToast('未找到可用的发件邮箱')
-    return false
-  }
-  const target = 'bylReplyTarget' in email ? email.bylReplyTarget : null
-  if (!target) { showToast('原件回复地址无法核实，请人工核对。'); return false }
-  const subject = /^re:/i.test(email.subject || '') ? email.subject : `Re: ${email.subject || '(无主题)'}`
-  try {
-    await $fetch('/api/send', {
-      method: 'POST',
-      body: {
-        accountId,
-        to: target,
-        subject,
-        bodyText: bodyText.trim(),
-        inReplyTo: email.messageId || undefined,
-      },
-    })
-    showToast('回复已发送')
-    return true
-  } catch (error) {
-    showToast(getErrorMessage(error) || '回复发送失败')
-    return false
-  }
+async function handleQuickReply(bodyText: string,sourceId:string,confirmedRecipient:string): Promise<boolean> {
+  const email=selectedEmail.value
+  if(!email||email.id!==sourceId||selectedEmailId.value!==sourceId||detailPending.value||!bodyText.trim()||activeMailAccount.value?.access?.canSend!==true)return false
+  const target='bylReplyTarget' in email?email.bylReplyTarget:null
+  if(!target||target!==confirmedRecipient){showToast('原件回复地址无法核实，请人工核对。');return false}
+  const stillCurrent=()=>selectedEmailId.value===sourceId&&selectedEmail.value?.id===sourceId&&activeMailAccount.value?.id===email.accountId&&activeMailAccount.value?.access?.canSend===true
+  const subject=/^re:/i.test(email.subject||'')?email.subject:`Re: ${email.subject||'(无主题)'}`
+  type Draft={id:string,revision:number,sendState:string,bodyText?:string,sourceNativeId?:string}
+  try{
+    const existing=await $fetch<{drafts:Draft[]}>('/api/drafts')
+    let draft=existing.drafts.find(d=>d.sourceNativeId===email.id)
+    if(!stillCurrent())return false
+    if(draft&&draft.sendState!=='draft'){
+      const res=await $fetch<{draft:Draft}>('/api/drafts/'+draft.id+'/recover',{method:'POST',body:{}})
+      showToast(res.draft.sendState==='accepted'?'SMTP 已受理（不代表已送达）':'原发送结果待核实，没有重复提交。')
+      return res.draft.sendState==='accepted'
+    }
+    const payload={accountId:email.accountId,sourceNativeId:email.id,to:target,subject,bodyText:bodyText.trim(),bodyHtml:'',revision:draft?.revision}
+    const saved=await $fetch<{draft:Draft}>(draft?'/api/drafts/'+draft.id:'/api/drafts',{method:draft?'PATCH':'POST',body:payload})
+    draft=saved.draft
+    if(draft.bodyText!==bodyText.trim()){showToast('已存在另一份草稿，请打开完整编辑器核对。');return false}
+    if(!stillCurrent()){showToast('原件已切换，仅保留草稿，未发送。');return false}
+    const res=await $fetch<{draft:Draft}>('/api/drafts/'+draft.id+'/send',{method:'POST',body:{revision:draft.revision}})
+    showToast(res.draft.sendState==='accepted'?'SMTP 已受理（不代表已送达）':res.draft.sendState==='failed'?'原发送明确失败，草稿已保留。':'发送结果待核实，禁止重复提交。')
+    return res.draft.sendState==='accepted'
+  }catch(error){showToast('发送结果待核实：'+getErrorMessage(error));return false}
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -641,7 +639,7 @@ onBeforeUnmount(() => {
           ref="mailDetailRef"
           :selected-email="selectedEmail"
           :ticket-history="selectedTicketHistory"
-          :selected-account="selectedAccount"
+          :selected-account="activeMailAccount"
           :detail-pending="detailPending"
           :email-body-html="emailBodyHtml"
           :has-remote-images="selectedEmailHasRemoteImages"

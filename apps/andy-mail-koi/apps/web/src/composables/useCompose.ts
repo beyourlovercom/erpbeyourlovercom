@@ -1,5 +1,6 @@
 import { useDebounceFn } from '@vueuse/core'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { formatEmailDate, getErrorMessage } from '~/composables/useMailFormatters'
 import {
   classifyAttachmentRisk,
@@ -72,22 +73,13 @@ export function useCompose() {
   const initializedQueryKey = ref('')
   const appliedDefaultSignatureKey = ref('')
   const compose = ref<ComposeState>(createEmptyCompose())
+  let lastSavedContent = ''
+  const fingerprint = () => JSON.stringify([composeAccountId.value,compose.value.sourceNativeId,compose.value.to,compose.value.subject,compose.value.bodyText,compose.value.bodyHtml,compose.value.includeSignature])
   const pendingRecoverySnapshot = ref<ComposeRecoverySnapshot | null>(null)
   const recoveryConflict = ref<ComposeRecoveryConflict | null>(null)
   const retryableAttachmentFiles = new Map<string, File>()
   const restoredRecoverySnapshot = readComposeRecoverySnapshot()
-  if (route.query.aiDraft === '1' && import.meta.client) {
-    try {
-      const rawAiDraft = sessionStorage.getItem('koi-ai-draft')
-      if (rawAiDraft) {
-        const parsed = JSON.parse(rawAiDraft) as { subject?: string; bodyText?: string }
-        compose.value.subject = parsed.subject || ''
-        compose.value.bodyText = parsed.bodyText || ''
-        compose.value.bodyHtml = textToHtml(parsed.bodyText || '')
-        sessionStorage.removeItem('koi-ai-draft')
-        appliedDefaultSignatureKey.value = 'ai-draft'
-      }
-    } catch {}
+  if (false) {
   } else if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo) {
     composeAccountId.value = restoredRecoverySnapshot.composeAccountId
     selectedAccountId.value = restoredRecoverySnapshot.selectedAccountId
@@ -139,7 +131,7 @@ export function useCompose() {
   const accounts = computed(() => accountsData.value?.accounts ?? [])
   const composeAccount = computed(() => accounts.value.find((account) => account.id === composeAccountId.value) ?? null)
   const sentMessages = computed(() => sentMessagesData.value?.messages ?? [])
-  const draftMessages = computed(() => draftMessagesData.value?.drafts.slice(0, 10) ?? [])
+  const draftMessages = computed(() => draftMessagesData.value?.drafts.filter(d=>d.sendState!=='accepted').slice(0,10)??[])
   const contacts = computed(() => contactsData.value?.contacts ?? [])
   const signatures = computed(() => signaturesData.value?.signatures ?? [])
   const templates = computed(() => templatesData.value?.templates ?? [])
@@ -202,8 +194,8 @@ export function useCompose() {
     }
 
     if (draftId) {
-      const drafts = draftMessagesData.value?.drafts ?? []
-      const draft = drafts.find((message) => message.id === draftId)
+      let draft:DraftMessageItem|undefined
+      try{draft=(await $fetch<{draft:DraftMessageItem}>('/api/drafts/'+draftId)).draft}catch{draft=undefined}
       if (draft) {
         loadDraft(draft, false)
         initializedQueryKey.value = queryKey
@@ -219,18 +211,9 @@ export function useCompose() {
         : `Re: ${email.subject}`
 
       let initialReplyText = ''
-      if (typeof window !== 'undefined') {
-        try {
-          const rawDraft = sessionStorage.getItem('koi-reply-draft')
-          if (rawDraft) {
-            sessionStorage.removeItem('koi-reply-draft')
-            const parsed = JSON.parse(rawDraft) as { emailId?: string; bodyText?: string }
-            if (parsed.emailId === email.id && typeof parsed.bodyText === 'string') {
-              initialReplyText = parsed.bodyText.replace(/\r\n?/g, '\n').trim()
-            }
-          }
-        } catch {}
-      }
+      const freshDrafts=await $fetch<DraftMessagesResponse>('/api/drafts')
+      const serverDraft=(freshDrafts.drafts??[]).find(d=>d.sourceNativeId===email.id)
+      if(serverDraft){loadDraft(serverDraft,false);initializedQueryKey.value=queryKey;return}
 
       const rawOriginalText = email.bodyText?.trim()
         ? email.bodyText
@@ -260,6 +243,7 @@ export function useCompose() {
       selectedAccountId.value = email.accountId
       compose.value = {
         draftId: '',
+        sourceNativeId: email.id,
         to: email.bylReplyTarget || '',
         cc: '',
         bcc: '',
@@ -299,16 +283,21 @@ export function useCompose() {
     selectedAccountId.value = message.accountId
     compose.value = {
       draftId: message.id,
+      sourceNativeId: message.sourceNativeId,
+      revision: message.revision,
+      sendState: message.sendState,
+      includeSignature: message.includeSignature,
       to: message.to ?? '',
       cc: message.cc ?? '',
       bcc: message.bcc ?? '',
       subject: message.subject ?? '',
       bodyText: message.bodyText ?? '',
-      bodyHtml: message.bodyHtml ?? '',
+      bodyHtml: message.bodyHtml || textToHtml(message.bodyText||''),
       attachments: message.attachments?.map(mapStoredAttachmentToCompose) ?? [],
       inReplyTo: undefined,
       references: [],
     }
+    lastSavedContent=fingerprint()
     retryableAttachmentFiles.clear()
     operationNotice.value = '草稿已载入'
     appliedDefaultSignatureKey.value = ''
@@ -323,7 +312,9 @@ export function useCompose() {
 
   async function saveDraft(options: { silent?: boolean, updateRoute?: boolean } = {}) {
     const accountId = composeAccountId.value || selectedAccountId.value
-    if (!accountId) return
+    if (!accountId || composeAccount.value?.access?.canSend!==true) return
+    if(compose.value.sendState && compose.value.sendState!=='draft')return
+    if(compose.value.draftId && fingerprint()===lastSavedContent){draftSaveStatus.value='saved';return}
 
     if (hasPendingAttachments()) {
       draftSaveStatus.value = 'blocked'
@@ -352,6 +343,9 @@ export function useCompose() {
     try {
       const payload = {
         accountId,
+        sourceNativeId: compose.value.sourceNativeId || null,
+        revision: compose.value.revision,
+        includeSignature: compose.value.includeSignature===true,
         to: compose.value.to,
         cc: compose.value.cc,
         bcc: compose.value.bcc,
@@ -370,6 +364,7 @@ export function useCompose() {
             contentBase64: attachment.contentBase64,
           })),
       }
+      const savedFingerprint=fingerprint()
       const response = compose.value.draftId
         ? await $fetch<{ draft: DraftMessageItem }>(`/api/drafts/${compose.value.draftId}`, {
             method: 'PATCH',
@@ -381,6 +376,9 @@ export function useCompose() {
       })
 
       compose.value.draftId = response.draft.id
+      compose.value.revision = response.draft.revision
+      compose.value.sendState = response.draft.sendState
+      lastSavedContent=savedFingerprint
       compose.value.attachments = response.draft.attachments?.map(mapStoredAttachmentToCompose) ?? []
       if (!options.silent) {
         operationNotice.value = '草稿已保存'
@@ -408,60 +406,37 @@ export function useCompose() {
 
   async function sendMessage() {
     const accountId = composeAccountId.value || selectedAccountId.value
-    if (!accountId || !compose.value.to || !compose.value.subject || (!compose.value.bodyText && !compose.value.bodyHtml && !compose.value.attachments.length)) {
+    if (!accountId || !compose.value.to || !compose.value.subject || (!compose.value.bodyText && !compose.value.bodyHtml)) return
+    if (compose.value.cc || compose.value.bcc || compose.value.attachments.length || compose.value.scheduledAt || compose.value.followUpAt) {
+      operationNotice.value='该发件身份不允许抄送、密送、附件或计划发信。'
       return
     }
-    if (hasBlockingAttachments()) {
-      operationNotice.value = '请先移除读取失败或超出限制的附件'
-      return
-    }
-
-    isSending.value = true
+    if(isSending.value || draftSaveStatus.value==='saving') return
+    isSending.value=true
     try {
-      const response = await $fetch<{ messageId?: string, remoteAppend?: { ok: boolean, folder?: string, error?: string, skipped?: boolean } }>('/api/send', {
-        method: 'POST',
-        body: {
-          accountId,
-          to: compose.value.to,
-          cc: compose.value.cc || undefined,
-          bcc: compose.value.bcc || undefined,
-          subject: compose.value.subject,
-          bodyText: compose.value.bodyText,
-          bodyHtml: compose.value.bodyHtml,
-          inReplyTo: compose.value.inReplyTo || undefined,
-          references: compose.value.references?.length ? compose.value.references : undefined,
-          scheduledAt: compose.value.scheduledAt ? new Date(compose.value.scheduledAt).toISOString() : undefined,
-          followUpAt: compose.value.followUpAt ? new Date(compose.value.followUpAt).toISOString() : undefined,
-          draftId: compose.value.draftId || undefined,
-          draftAttachmentIds: compose.value.attachments
-            .filter((attachment) => attachment.id && !attachment.contentBase64 && attachment.status === 'saved')
-            .map((attachment) => attachment.id),
-          attachments: compose.value.attachments
-            .filter((attachment) => attachment.contentBase64)
-            .map((attachment) => ({
-              filename: attachment.filename,
-              contentType: attachment.contentType,
-              size: attachment.size,
-              contentBase64: attachment.contentBase64,
-            })),
-        },
-      })
-      operationNotice.value = (response as { scheduled?: boolean }).scheduled
-        ? '定时邮件已加入发送计划'
-        : response.remoteAppend?.ok
-          ? `邮件已发送并保存到 ${response.remoteAppend.folder ?? '已发送'}`
-          : `邮件已发送；本地已保存发送记录${response.remoteAppend?.error ? `（${response.remoteAppend.error}）` : ''}`
-      if (compose.value.draftId) {
-        await $fetch(`/api/drafts/${compose.value.draftId}`, { method: 'DELETE' }).catch(() => undefined)
+      if (compose.value.sendState==='draft'||!compose.value.sendState) {
+        await saveDraft({updateRoute:false})
+        if(draftSaveStatus.value!=='saved'||!compose.value.draftId||compose.value.revision===undefined)throw new Error('草稿尚未确认保存')
       }
-      clearCompose()
-      await Promise.all([refreshSentMessages(), refreshDraftMessages(), refreshAccounts()])
-    } catch (error) {
-      operationNotice.value = `发送失败：${getErrorMessage(error)}`
-      await refreshSentMessages()
-    } finally {
-      isSending.value = false
-    }
+      const id=compose.value.draftId
+      if(!id)throw new Error('未找到原发送草稿')
+      const state=compose.value.sendState
+      const response = state==='pending'||state==='uncertain'
+        ? await $fetch<{draft:DraftMessageItem}>('/api/drafts/'+id+'/recover',{method:'POST',body:{}})
+        : await $fetch<{draft:DraftMessageItem}>('/api/drafts/'+id+'/send',{method:'POST',body:{revision:compose.value.revision}})
+      compose.value.sendState=response.draft.sendState
+      compose.value.revision=response.draft.revision
+      if(response.draft.sendState==='accepted'){
+        operationNotice.value='SMTP 已受理（不代表已送达），无需重发。'
+        clearCompose()
+      }else if(response.draft.sendState==='failed'){
+        operationNotice.value='原操作明确失败。保留草稿；请明确确认后创建新发送操作。'
+      }else{
+        operationNotice.value='发送结果尚未确认。再次操作仅核对原编号，禁止重复提交。'
+      }
+      await refreshDraftMessages()
+    }catch(error){operationNotice.value='发送结果待核实，请保留原草稿并核对。'+getErrorMessage(error)}
+    finally{isSending.value=false}
   }
 
   async function deleteDraft(message: DraftMessageItem) {
@@ -474,7 +449,7 @@ export function useCompose() {
       }
     }
     try {
-      await $fetch(`/api/drafts/${message.id}`, { method: 'DELETE' })
+      await $fetch(`/api/drafts/${message.id}`, { method: 'DELETE', body:{ revision:message.revision } })
       if (compose.value.draftId === message.id) {
         clearCompose()
       }
@@ -533,7 +508,7 @@ export function useCompose() {
       bcc: message.bcc ?? '',
       subject: message.subject,
       bodyText: message.bodyText ?? '',
-      bodyHtml: message.bodyHtml ?? '',
+      bodyHtml: message.bodyHtml || textToHtml(message.bodyText||''),
       attachments: message.attachments?.map(mapStoredAttachmentToCompose) ?? [],
       inReplyTo: undefined,
       references: [],
@@ -545,80 +520,8 @@ export function useCompose() {
     void router.replace({ query: { accountId: message.accountId } })
   }
 
-  async function addAttachments(files: FileList | File[]) {
-    const list = Array.from(files)
-    if (!list.length) return
-    const accountId = composeAccountId.value || selectedAccountId.value
-    if (!accountId) {
-      operationNotice.value = '请先选择发件邮箱'
-      return
-    }
-
-    const accepted = compose.value.attachments.filter((attachment) => attachment.status !== 'error')
-    let nextCount = accepted.length
-    let nextTotal = accepted.reduce((total, attachment) => total + (attachment.size || 0), 0)
-    const pending: ComposeState['attachments'] = list.map((file) => {
-      const error = validateAttachmentFile(file, nextCount, nextTotal)
-      if (!error) {
-        nextCount += 1
-        nextTotal += file.size
-      }
-      return {
-        clientId: createAttachmentClientId(),
-        filename: file.name || 'attachment',
-        contentType: file.type || 'application/octet-stream',
-        size: file.size,
-        status: error ? 'error' as const : 'queued' as const,
-        error,
-        canRetry: Boolean(error),
-        progress: error ? 0 : 0,
-        ...classifyAttachmentRisk(file.name || 'attachment', file.type || 'application/octet-stream'),
-      }
-    })
-
-    const startIndex = compose.value.attachments.length
-    compose.value.attachments = [...compose.value.attachments, ...pending]
-    const uploadPendingAttachment = async (index: number) => {
-      const attachment = pending[index]
-      const file = list[index]
-      if (attachment.error) {
-        retryableAttachmentFiles.set(getAttachmentRetryKey(attachment), file)
-        return
-      }
-      try {
-        compose.value.attachments[startIndex + index] = {
-          ...attachment,
-          status: 'uploading',
-          progress: 1,
-          uploadSpeedText: '',
-          uploadEtaText: '',
-        }
-        const uploaded = await uploadAttachmentFile(accountId, file, (progress) => updateAttachmentUploadProgress(startIndex + index, progress))
-        compose.value.attachments[startIndex + index] = mapStoredAttachmentToCompose(uploaded)
-      } catch (error) {
-        compose.value.attachments[startIndex + index] = {
-          ...attachment,
-          status: 'error',
-          error: getErrorMessage(error),
-          canRetry: true,
-          uploadSpeedText: '',
-          uploadEtaText: '',
-        }
-        retryableAttachmentFiles.set(getAttachmentRetryKey(compose.value.attachments[startIndex + index]), file)
-      }
-    }
-    await runLimitedAttachmentUploads(pending.length, uploadPendingAttachment)
-
-    const completedAttachments = compose.value.attachments.slice(startIndex, startIndex + pending.length)
-    const addedCount = completedAttachments.filter((attachment) => attachment.status === 'saved').length
-    const failedCount = completedAttachments.filter((attachment) => attachment.status === 'error').length
-    if (addedCount && failedCount) {
-      operationNotice.value = `已添加 ${addedCount} 个附件，${failedCount} 个附件未通过校验`
-    } else if (addedCount) {
-      operationNotice.value = `已添加 ${addedCount} 个附件`
-    } else {
-      operationNotice.value = '附件未通过校验'
-    }
+  async function addAttachments(_files: FileList | File[]) {
+    operationNotice.value='当前 Vita 发件身份不允许附件。'
   }
 
   function removeAttachment(index: number) {
@@ -759,29 +662,12 @@ export function useCompose() {
   }
 
   function applyDefaultSignature() {
-    if (pendingRecoverySnapshot.value || recoveryConflict.value) {
-      return
-    }
-
-    const signature = defaultSignature.value
-    if (!signature || compose.value.draftId || compose.value.bodyText.trim()) {
-      return
-    }
-
-    const key = `${composeAccountId.value ?? 'global'}:${signature.id}`
-    if (appliedDefaultSignatureKey.value === key) return
-
-    compose.value.bodyText = signature.contentText
-    compose.value.bodyHtml = signature.contentHtml || textToHtml(signature.contentText)
-    appliedDefaultSignatureKey.value = key
+    if(defaultSignature.value && !compose.value.draftId)compose.value.includeSignature=true
   }
-
   function insertSignature(signature: MailSignatureItem) {
-    if (!signature.contentText.trim() && !signature.contentHtml?.trim()) {
-      operationNotice.value = '签名内容为空'
-      return
-    }
-    operationNotice.value = '签名已插入'
+    if(signature.accountId!==composeAccountId.value)return
+    compose.value.includeSignature=true
+    operationNotice.value='已选择当前发件签名；发送时由原邮件服务内嵌经校验的签名图。'
   }
 
   function insertTemplate(template: MailTemplateItem) {
@@ -904,7 +790,7 @@ export function useCompose() {
   }, 250)
 
   const saveServerDraft = useDebounceFn(() => {
-    if (isSending.value || isSavingDraft.value || !hasComposeContent(compose.value)) {
+    if (isSending.value || isSavingDraft.value || (compose.value.sendState && compose.value.sendState!=='draft') || !hasComposeContent(compose.value)) {
       return
     }
     if (hasPendingAttachments()) {
@@ -913,7 +799,7 @@ export function useCompose() {
       return
     }
     void saveDraft({ silent: true, updateRoute: false })
-  }, 2000)
+  }, 500)
 
   watch(
     [compose, composeAccountId, selectedAccountId],
@@ -938,6 +824,16 @@ export function useCompose() {
     },
     { deep: true },
   )
+
+  const unsaved=()=>hasComposeContent(compose.value)&&(!compose.value.sendState||compose.value.sendState==='draft')&&fingerprint()!==lastSavedContent
+  const protectUnsaved=(e:BeforeUnloadEvent)=>{if(unsaved()){e.preventDefault();e.returnValue=''}}
+  onMounted(()=>window.addEventListener('beforeunload',protectUnsaved))
+  onBeforeUnmount(()=>window.removeEventListener('beforeunload',protectUnsaved))
+  onBeforeRouteLeave(async()=>{
+    if(!unsaved())return true
+    await saveDraft({silent:true,updateRoute:false})
+    return !unsaved()
+  })
 
   return {
     accounts,

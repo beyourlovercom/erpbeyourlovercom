@@ -405,6 +405,7 @@ const shouldConfirmSend = computed(() => {
 })
 const canSubmit = computed(() => {
   return !props.isSending
+    && props.composeAccount?.access?.canSend === true
     && !hasBlockingAttachments.value
     && !hasInvalidRecipients.value
     && Boolean(composeAccountId.value)
@@ -612,7 +613,7 @@ function getTemplateVariables(mode: 'html' | 'text') {
   const signatureHtml = signature?.contentHtml?.trim() || textToHtml(signatureText)
   const firstRecipient = splitAddressList(compose.value.to)[0] ?? recipientDrafts.to.trim()
   const customerName = getRecipientDisplayName(firstRecipient)
-  const accountEmail = props.composeAccount?.email ?? ''
+  const accountEmail = (props.composeAccount?.bylSenderAddress || props.composeAccount?.email) ?? ''
   const accountName = props.composeAccount?.displayName || accountEmail
   const date = new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric',
@@ -802,14 +803,14 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             <SelectTrigger class="h-8 border-0 bg-transparent px-1 text-[13px] shadow-none focus:ring-0">
               <div class="flex min-w-0 items-center gap-2">
                 <Mail class="size-3.5 shrink-0 text-muted-foreground" />
-                <span class="truncate font-medium text-foreground">{{ props.composeAccount?.email ?? '选择发件邮箱' }}</span>
+                <span class="truncate font-medium text-foreground">{{ (props.composeAccount?.bylSenderAddress || props.composeAccount?.email) ?? '选择发件邮箱' }}</span>
               </div>
             </SelectTrigger>
             <SelectContent class="rounded-xl">
               <SelectGroup>
                 <SelectItem v-for="account in props.accounts" :key="account.id" :value="account.id" class="cursor-pointer rounded-lg">
                   <div class="min-w-0">
-                    <div class="truncate text-xs font-medium">{{ account.email }}</div>
+                    <div class="truncate text-xs font-medium">{{ account.bylSenderAddress || account.email }}</div>
                     <div class="truncate text-[11px] text-muted-foreground">{{ account.provider }} · {{ formatAccountStatus(account.status) }}</div>
                   </div>
                 </SelectItem>
@@ -819,7 +820,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         </div>
         <div class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
           <button
-            v-if="!showCcField && !compose.cc?.trim()"
+            v-if="false"
             type="button"
             class="rounded px-1.5 py-0.5 transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
             @click="showCcField = true; focusedRecipientField = 'cc'"
@@ -827,7 +828,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             抄送
           </button>
           <button
-            v-if="!showBccField && !compose.bcc?.trim()"
+            v-if="false"
             type="button"
             class="rounded px-1.5 py-0.5 transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
             @click="showBccField = true; focusedRecipientField = 'bcc'"
@@ -1081,7 +1082,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             <span class="text-muted-foreground">{{ compose.attachments.length }} 个</span>
             <span v-if="!compose.attachments.length" class="hidden text-[11px] font-normal text-muted-foreground/80 sm:inline">· 支持直接拖拽文件到页面任意位置</span>
           </div>
-          <label title="最多 20 个，单个不超过 100MB，总大小不超过 200MB" class="inline-flex h-7 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted">
+          <label v-if="false" title="当前发件身份不允许附件" class="inline-flex h-7 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted">
             添加附件
             <input class="hidden" type="file" multiple @change="event => {
               const input = event.target as HTMLInputElement
@@ -1209,12 +1210,16 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
       </div>
     </div>
 
+    <div v-if="props.signatures.some(s=>s.accountId===composeAccountId)" class="px-4 py-2 text-xs text-muted-foreground">
+      <label><input v-model="compose.includeSignature" type="checkbox"> 使用当前 ERP 发件签名（发送端内嵌图片）</label>
+      <p v-if="compose.includeSignature" class="whitespace-pre-wrap">{{props.signatures.find(s=>s.accountId===composeAccountId)?.contentText}}</p>
+    </div>
     <!-- Pinned Action Footer -->
     <div class="sticky bottom-0 z-10 flex shrink-0 flex-col gap-2.5 rounded-b-2xl border-t border-border/60 bg-[var(--koi-sheet)]/95 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur-md sm:px-5 sm:py-3">
       <!-- Schedule Send & Follow-up Options Bar (Custom Popover Pills, No Native Controls) -->
       <div class="flex flex-wrap items-center gap-2 text-xs">
         <!-- Custom Scheduled Send Popover -->
-        <div ref="schedulePopoverRef" class="relative">
+        <div v-if="false" ref="schedulePopoverRef" class="relative">
           <button
             type="button"
             class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium transition-colors"
@@ -1295,7 +1300,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         </div>
 
         <!-- Custom Follow-up Reminder Popover -->
-        <div ref="followUpPopoverRef" class="relative">
+        <div v-if="false" ref="followUpPopoverRef" class="relative">
           <button
             type="button"
             class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium transition-colors"
@@ -1465,7 +1470,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         <DialogHeader>
           <DialogTitle>确认发送邮件</DialogTitle>
           <DialogDescription>
-            {{ props.composeAccount?.email ?? '当前邮箱' }} 将发送给 {{ sendSummary.to.length }} 个收件人。
+            {{ (props.composeAccount?.bylSenderAddress || props.composeAccount?.email) ?? '当前邮箱' }} 将发送给 {{ sendSummary.to.length }} 个收件人。
           </DialogDescription>
         </DialogHeader>
         <div class="grid gap-3">

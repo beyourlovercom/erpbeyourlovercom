@@ -1,0 +1,140 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use App\Modules\Identity\Application\MailNativeCanonicalSender;
+use App\Modules\Identity\Application\MailNativeDrafts;
+use App\Modules\Identity\Application\MailNativeSession;
+use App\Modules\Identity\Application\SupportTriageAccess;
+use App\Modules\Identity\Experience\Controllers\MailNativeGatewayController;
+use App\Modules\Identity\Infrastructure\Models\User as Actor;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+final class MailNativeDraftTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_actor_bound_encrypted_draft_and_one_canonical_submission_with_exact_recovery(): void
+    {
+        $vita = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
+        $other = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
+        $box = str_repeat('a', 32);
+        $msg = str_repeat('b', 32);
+        $source = $box.'~'.$msg.'~inbox';
+        config(['session.driver' => 'database', 'session.domain' => null, 'mail-native.enabled' => true, 'mail-native.transport_verified' => true, 'mail-native.cache_store' => 'array',
+            'mail-native.public_origin' => 'https://mail.beyourlover.com', 'mail-native.send_enabled' => true,
+            'mail-native.bindings' => ['vita' => ['erp_user_id' => $vita->id, 'password_hash' => password_hash('password', PASSWORD_DEFAULT)], 'other' => ['erp_user_id' => $other->id, 'password_hash' => password_hash('password', PASSWORD_DEFAULT)]],
+            'support_triage.enabled' => true, 'support_triage.mailbox' => $box, 'support_triage.vita_actor_id' => $vita->id,
+            'byl_mail_center.pilot' => true, 'byl_mail_center.workspace_pilot' => true, 'byl_mail_center.support_workspace' => true,
+            'byl_mail_center.endpoint' => 'http://127.0.0.1:19876', 'byl_mail_center.signing_key' => base64_encode(str_repeat('x', 32))]);
+        Http::preventStrayRequests();
+        Http::fake(function ($r) use ($box, $msg, $vita) {
+            if (! $r->hasHeader('X-BYL-Actor', 'erp-'.$vita->id)) {
+                return Http::response([], 403);
+            }
+            if (str_ends_with($r->url(), '/settings')) {
+                return Http::response(['mailboxes' => [['id' => $box, 'address' => 'support@beyourlover.com', 'enabled' => true, 'read' => true]]]);
+            }
+            if (str_ends_with($r->url(), '/messages/'.$msg)) {
+                return Http::response(['id' => $msg, 'subject' => 'Shipping #58241', 'from' => 'relay@example.invalid', 'reply_target' => 'buyer@example.invalid', 'reply_target_error' => null, 'text' => 'Synthetic']);
+            }
+
+            return Http::response([], 403);
+        });
+        // Synthetic canonical transport only: no provider URL, credentials, SMTP, or live delivery.
+        $fake = new class extends MailNativeCanonicalSender
+        {
+            public array $submits = [];
+
+            public array $recoveries = [];
+
+            public string $mode = 'uncertain';
+
+            public function __construct() {}
+
+            public function allowed(Actor $actor, string $mailbox): bool
+            {
+                return config('mail-native.send_enabled') === true && SupportTriageAccess::allows($actor) && SupportTriageAccess::mailbox() === $mailbox;
+            }
+
+            public function signature(Actor $actor, string $mailbox): array
+            {
+                return ['html' => '<div>Fixture signature<img src="https://www.beyourlover.com/wp-content/uploads/2025/08/email-icon01.png"><img src="https://tracker.example.invalid/pixel"><script>bad()</script></div>', 'text' => 'Fixture signature'];
+            }
+
+            public function submit(Actor $actor, string $mailbox, array $data): array
+            {
+                $this->submits[] = $data;
+                throw new \RuntimeException('Simulated response loss after acceptance');
+            }
+
+            public function recover(Actor $actor, string $mailbox, array $data): array
+            {
+                $this->recoveries[] = $data;
+
+                return ['status' => 200, 'data' => ['state' => $this->mode, 'id' => str_repeat('c', 32), 'accepted_at' => 1766400000]];
+            }
+        };
+        app()->instance(MailNativeCanonicalSender::class, $fake);
+        $session = app(MailNativeSession::class);
+        $tokens = ['vita' => $session->login('vita', 'password'), 'other' => $session->login('other', 'password')];
+        $g = app(MailNativeGatewayController::class);
+        $call = function ($uri, $method = 'GET', $body = [], $user = 'vita') use ($g, $tokens) {
+            $request = Request::create('https://mail.beyourlover.com/internal/mail-native/gateway', $method, $body, [MailNativeSession::COOKIE => $tokens[$user]], [], ['ANDY_MAIL_ORIGINAL_URI' => $uri, 'HTTP_ORIGIN' => 'https://mail.beyourlover.com']);
+            $res = $g->gateway($request);
+
+            return [$res->getStatusCode(), json_decode($res->getContent(), true)];
+        };
+        $input = ['accountId' => $box, 'sourceNativeId' => $source, 'to' => 'buyer@example.invalid', 'subject' => 'Re: Shipping #58241', 'bodyText' => 'Synthetic draft private text', 'includeSignature' => true];
+        $this->assertSame(422, $call('/api/drafts', 'POST', array_replace($input, ['to' => 'relay@example.invalid']))[0]);
+        $this->assertSame(422, $call('/api/drafts', 'POST', $input + ['attachments' => [['filename' => 'unsafe.sh']]])[0]);
+        [$status,$res] = $call('/api/drafts', 'POST', $input);
+        $this->assertSame(200, $status);
+        $draft = $res['draft'];
+        $id = $draft['id'];
+        $this->assertStringNotContainsString('Synthetic draft private text', DB::table('mail_native_drafts')->where('id', $id)->value('sealed'));
+        $this->assertSame('Synthetic draft private text', $call('/api/drafts/'.$id)[1]['draft']['bodyText']);
+        $this->assertSame(404, $call('/api/drafts/'.$id, 'GET', [], 'other')[0]);
+        $this->assertSame([], $call('/api/drafts', 'GET', [], 'other')[1]['drafts']);
+        $this->assertSame(409, $call('/api/drafts/'.$id, 'PATCH', $input + ['revision' => 999])[0]);
+        $this->assertSame(200, $call('/api/drafts/'.$id, 'PATCH', array_replace($input, ['revision' => 0, 'bodyText' => 'Saved final reply']))[0]);
+        [$status,$res] = $call('/api/drafts/'.$id.'/send', 'POST', ['revision' => 1]);
+        $this->assertSame(200, $status);
+        $this->assertSame('uncertain', $res['draft']['sendState']);
+        $this->assertCount(1, $fake->submits);
+        $this->assertSame($msg, $fake->submits[0]['reply_to']);
+        $this->assertSame(['buyer@example.invalid'], $fake->submits[0]['message']['to']);
+        $this->assertStringContainsString('data-byl-signature="v1"', $fake->submits[0]['message']['body_html']);
+        $this->assertStringContainsString('email-icon01.png', $fake->submits[0]['message']['body_html']);
+        $this->assertStringNotContainsString('tracker.example.invalid', $fake->submits[0]['message']['body_html']);
+        $this->assertStringNotContainsString('<script>', $fake->submits[0]['message']['body_html']);
+        $key = $fake->submits[0]['idempotency_key'];
+        $this->assertSame($key, $fake->recoveries[0]['idempotency_key']);
+        $this->assertSame('uncertain', $call('/api/drafts/'.$id.'/send', 'POST', ['revision' => 1])[1]['draft']['sendState']);
+        $this->assertSame(409, $call('/api/drafts/'.$id, 'DELETE', ['revision' => 2])[0]);
+        // Different application service object (process restart equivalent) retains original DB operation.
+        app()->forgetInstance(MailNativeDrafts::class);
+        $fake->mode = 'accepted';
+        $this->assertSame('accepted', $call('/api/drafts/'.$id.'/recover', 'POST')[1]['draft']['sendState']);
+        $this->assertCount(1, $fake->submits);
+        $this->assertSame($key, $fake->recoveries[1]['idempotency_key']);
+        $this->assertSame('', $call('/api/drafts/'.$id)[1]['draft']['bodyText']);
+        $this->assertSame('accepted', $call('/api/drafts/'.$id.'/send', 'POST', ['revision' => 1])[1]['draft']['sendState']);
+        $this->assertCount(1, $fake->submits);
+        $this->assertSame('accepted', $call('/api/drafts', 'POST', $input)[1]['draft']['sendState']);
+        $this->assertSame(422, $call('/api/drafts/'.$id.'/new', 'POST', ['revision' => 2, 'confirmed' => false])[0]);
+        $new = $call('/api/drafts/'.$id.'/new', 'POST', ['revision' => 2, 'confirmed' => true]);
+        $this->assertSame(200, $new[0]);
+        $this->assertNotSame($id, $new[1]['draft']['id']);
+        $this->assertSame('draft', $new[1]['draft']['sendState']);
+        $this->assertCount(1, $fake->submits);
+        config(['mail-native.send_enabled' => false]);
+        $this->assertSame(403, $call('/api/drafts', 'GET')[0]);
+        $this->assertSame(403, $call('/api/send', 'POST', [])[0]);
+    }
+}

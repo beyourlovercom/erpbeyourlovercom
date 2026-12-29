@@ -1,4 +1,5 @@
 export type AccountSummary = {
+  bylSenderAddress?: string | null
   adminVisible?: boolean
   id: string
   email: string
@@ -126,6 +127,7 @@ export type EmailDetail = EmailListItem & {
   bylReplyError?: string | null
   bylReplyAll?: string[]
   bylConversationAvailable?: boolean
+  bylCustomerAvailable?: boolean
   bylCanManageBusiness?: boolean
 
   bylOrders?: Array<{id:number,number:string,status:string,date?:string,customer?:string,url?:string,shipping?: Array<{tracking_number:string,label:string,status:string,updated_at?:string|null,description?:string|null}>}>
@@ -339,6 +341,10 @@ export type SentMessagesResponse = {
 }
 
 export type DraftMessageItem = {
+  revision?: number
+  sourceNativeId?: string | null
+  sendState?: string
+  includeSignature?: boolean
   id: string
   accountId: string
   to?: string | null
@@ -370,6 +376,10 @@ export type DraftMessagesResponse = {
 }
 
 export type ComposeState = {
+  revision?: number
+  sourceNativeId?: string | null
+  sendState?: string
+  includeSignature?: boolean
   draftId: string
   to: string
   cc: string

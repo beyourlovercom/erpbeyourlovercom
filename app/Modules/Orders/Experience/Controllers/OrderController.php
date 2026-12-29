@@ -497,6 +497,7 @@ final class OrderController
                 && $order->archived_at === null && $authority->archived_at === null
                 && ! $authority->isOperationallyArchived(),
             'orderNavigation' => $this->adjacentOrderNavigation($request, $order),
+            'nativeMailLinks' => config('mail-native.business_enabled')===true?app(\App\Modules\Identity\Application\MailNativeBusiness::class)->orderBacklinks($request->user(),(int)$order->id):[],
             'ticketWorkbenchUrl' => \App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess::orderAllowed($request->user(), $order) ? route('ticket-os.index', ['order' => $order->id]) : null,
             'wooAdminEditUrl' => $isDerived ? null : $this->wooAdminLink->forOrder($order),
             'inventoryAvailability' => $inventoryAvailability,

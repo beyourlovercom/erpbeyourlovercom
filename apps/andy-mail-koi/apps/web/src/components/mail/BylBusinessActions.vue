@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { EmailDetail } from '~/types/mail'
-const props=defineProps<{source:EmailDetail}>()
+const props=defineProps<{source:EmailDetail,disabled?:boolean}>()
 const emit=defineEmits<{changed:[]}>()
 type Order={id:number,number:string,customer?:string,status?:string,openTickets?:number}
 type Ticket={id:number,number?:string,subject?:string,status?:string}
 const candidates=ref<Order[]>([]), result=ref<Order[]>([]), linked=ref<Order[]>([]), tickets=ref<Ticket[]>([]), ticketResults=ref<Ticket[]>([])
 const selected=ref<number[]>([]), query=ref(''), ticketQuery=ref(''), revision=ref(0), notice=ref(''), busy=ref(false), open=ref(false), valid=ref(false)
-const create=ref(false), allowExisting=ref(false), noOrder=ref(false), createOrder=ref<number|null>(null), subject=ref(''), issue=ref('logistics'), priority=ref('normal'), note=ref('')
+const create=ref(false), allowExisting=ref(false), noOrder=ref(false), createOrder=ref<number|null>(null), subject=ref(props.source.subject?.slice(0,120)||'客服咨询'), issue=ref('logistics'), priority=ref('normal'), note=ref('')
 let epoch=0
 async function call<T>(object:'orders'|'tickets',body:Record<string,unknown>) {
   return $fetch<T>('/api/emails/'+props.source.id+'/byl-'+object,{method:'POST',body})
@@ -42,7 +42,7 @@ async function searchTicket(){
   catch{if(token===epoch)notice.value='工单搜索失败。'}
 }
 async function mutate(object:'orders'|'tickets',body:Record<string,unknown>){
-  if(busy.value)return
+  if(busy.value||props.disabled)return
   const token=epoch;busy.value=true
   try{
     await call(object,{...body,revision:revision.value})
@@ -59,7 +59,7 @@ function createTicket(){
 }
 </script>
 <template>
-  <section class="mt-3 rounded-[11px] border border-border/70 bg-[var(--koi-sheet-subtle)] p-3" data-testid="byl-business-actions">
+  <section class="mt-3 rounded-[11px] border border-border/70 bg-[var(--koi-sheet-subtle)] p-3" data-testid="byl-business-actions" :aria-disabled="disabled" :class="disabled?'pointer-events-none opacity-70':''">
     <button class="text-sm font-medium text-blue-600 hover:underline" @click="show">{{ open?'收起关联操作':'关联订单 / 工单' }}</button>
     <div v-if="open" class="mt-3 grid gap-3 text-xs">
       <div class="font-medium">推荐订单（仅候选，勾选后确认）</div>
@@ -67,12 +67,12 @@ function createTicket(){
       <p v-if="!candidates.length" class="text-muted-foreground">暂无满足双条件的推荐，请手动查找。</p>
       <form class="flex flex-wrap gap-2" @submit.prevent="search"><input v-model="query" class="min-w-0 flex-1 rounded-md border border-border bg-background p-2" placeholder="订单号、邮箱、物流单号"><button class="rounded-md border border-border px-3" type="submit">手动搜索</button></form>
       <label v-for="order in result" :key="order.id" class="flex items-center gap-2"><input v-model="selected" type="checkbox" :value="order.id"> #{{order.number}} · {{order.customer}}</label>
-      <button class="justify-self-start rounded-md bg-blue-600 px-3 py-2 text-white disabled:opacity-40" :disabled="!selected.length||busy" @click="mutate('orders',{op:'add',ids:selected})">确认关联所选订单</button>
-      <div v-for="order in linked" :key="order.id" class="flex items-center justify-between gap-2"><span>已关联 #{{order.number}}</span><button class="text-red-600" :disabled="busy" @click="mutate('orders',{op:'remove',ids:[order.id]})">解除</button></div>
+      <button class="justify-self-start rounded-md bg-blue-600 px-3 py-2 text-white disabled:opacity-40" :disabled="!selected.length||busy||disabled" @click="mutate('orders',{op:'add',ids:selected})">确认关联所选订单</button>
+      <div v-for="order in linked" :key="order.id" class="flex items-center justify-between gap-2"><span>已关联 #{{order.number}}</span><button class="text-red-600" :disabled="busy||disabled" @click="mutate('orders',{op:'remove',ids:[order.id]})">解除</button></div>
       <div class="border-t border-border pt-3 font-medium">客服工单</div>
-      <div v-for="ticket in tickets" :key="ticket.id" class="flex items-center justify-between gap-2"><span>已关联 #{{ticket.number||ticket.id}} · {{ticket.subject}}</span><button class="text-red-600" :disabled="busy" @click="mutate('tickets',{op:'remove',ids:[ticket.id]})">解除</button></div>
+      <div v-for="ticket in tickets" :key="ticket.id" class="flex items-center justify-between gap-2"><span>已关联 #{{String(ticket.number||ticket.id).replace(/^#/,'')}} · {{ticket.subject}}</span><button class="text-red-600" :disabled="busy||disabled" @click="mutate('tickets',{op:'remove',ids:[ticket.id]})">解除</button></div>
       <form class="flex flex-wrap gap-2" @submit.prevent="searchTicket"><input v-model="ticketQuery" class="min-w-0 flex-1 rounded-md border border-border bg-background p-2" placeholder="工单号或订单号"><button class="rounded-md border border-border px-3" type="submit">搜索已有工单</button></form>
-      <button v-for="ticket in ticketResults" :key="ticket.id" class="text-left text-blue-600 hover:underline" :disabled="busy" @click="mutate('tickets',{op:'add',ids:[ticket.id]})">关联 #{{ticket.number||ticket.id}} · {{ticket.subject}}</button>
+      <button v-for="ticket in ticketResults" :key="ticket.id" class="text-left text-blue-600 hover:underline" :disabled="busy||disabled" @click="mutate('tickets',{op:'add',ids:[ticket.id]})">关联 #{{String(ticket.number||ticket.id).replace(/^#/,'')}} · {{ticket.subject}}</button>
       <button v-if="valid&&!tickets.length" class="justify-self-start rounded-md border border-border px-3 py-2" @click="create=!create">新建工单</button>
       <form v-if="create&&valid" class="grid gap-2" @submit.prevent="createTicket">
         <label>关联订单<select v-model="createOrder" :disabled="noOrder" class="ml-2 rounded-md border border-border bg-background p-1"><option :value="null">请选择</option><option v-for="order in [...new Map([...linked,...candidates,...result].map(o=>[o.id,o])).values()]" :value="order.id" :key="order.id">#{{order.number}} {{order.openTickets? '已有未结工单 '+order.openTickets:''}}</option></select></label>
@@ -82,7 +82,7 @@ function createTicket(){
         <label>优先级<select v-model="priority" class="ml-2 rounded-md border border-border bg-background p-1"><option value="normal">普通</option><option value="high">高</option></select></label>
         <textarea v-model="note" maxlength="4000" class="rounded-md border border-border bg-background p-2" placeholder="备注"/>
         <label><input v-model="allowExisting" type="checkbox"> 已核对该订单已有未结工单，仍确认这是新问题</label>
-        <button class="justify-self-start rounded-md bg-blue-600 px-3 py-2 text-white disabled:opacity-40" type="submit" :disabled="busy">确认创建工单</button>
+        <button class="justify-self-start rounded-md bg-blue-600 px-3 py-2 text-white disabled:opacity-40" type="submit" :disabled="busy||disabled">确认创建工单</button>
       </form>
       <p v-if="notice" class="text-muted-foreground">{{notice}}</p>
     </div>

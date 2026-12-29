@@ -134,6 +134,13 @@ final class MailboxWorkspaceController
             $row['support_sync'] = $this->gateway->supportWorkspaceEnabled($request->user(), $mailbox)
                 && ($result['data']['support_sync'] ?? false) === true;
         }
+        $source=$request->query('message');
+        if(config('mail-native.business_enabled')===true&&$request->query('view')!=='legacy'&&is_string($source)
+            &&preg_match('/^[a-f0-9]{32}$/D',$source)
+            && \App\Modules\Identity\Application\MailNativeSession::origin()
+            && \App\Modules\Identity\Application\MailNativeSession::permits($request->user())){
+            return app(MailNativeGatewayController::class)->launch($request,$mailbox.'~'.$source.'~inbox');
+        }
         return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','support_sync','send_address'])),
             'canOrders' => $request->user()->can('orders.view'),

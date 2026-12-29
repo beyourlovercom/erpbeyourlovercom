@@ -65,13 +65,16 @@ final class MailNativeSession
         return $this->cache()->add($this->key('grant', $token), $record, 120 * 60) ? $token : null;
     }
 
-    public function issue(User $actor, string $session): ?string
+    public function issue(User $actor, string $session, ?string $target = null): ?string
     {
         if (! self::origin() || ! self::permits($actor) || ! preg_match('/\A[A-Za-z0-9]{40}\z/D', $session)) {
             return null;
         }
+        if ($target !== null && ! preg_match('/\A[a-f0-9]{32}~[a-f0-9]{32}~inbox\z/D', $target)) {
+            return null;
+        }
         try {
-            $record = ['mode' => 'erp', 'uid' => (int) $actor->getKey(), 'sid' => $session];
+            $record = ['mode' => 'erp', 'uid' => (int) $actor->getKey(), 'sid' => $session, 'target' => $target];
             if (! $this->live($record)) {
                 return null;
             }
@@ -137,6 +140,20 @@ final class MailNativeSession
         } catch (Throwable) {
             return null;
         }
+    }
+
+    public function destination(string $token): string
+    {
+        if (! $this->verified($token)) {
+            return '/';
+        }
+        $record = $this->cache()->get($this->key('grant', $token));
+        $target = $record['target'] ?? null;
+        if (! is_string($target) || ! preg_match('/\A([a-f0-9]{32})~([a-f0-9]{32})~inbox\z/D', $target, $m)) {
+            return '/';
+        }
+
+        return '/?view=history&accountId='.$m[1].'&emailId='.$target;
     }
 
     public function revoke(mixed $token): void

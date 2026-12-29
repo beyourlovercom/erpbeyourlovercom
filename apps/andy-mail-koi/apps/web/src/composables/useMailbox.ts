@@ -345,8 +345,12 @@ export function useMailbox() {
 
   const EMAIL_PAGE_SIZE = 50
   const MAX_LOADED_EMAILS = 600
+  const newUnreadToken=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
+  const unreadSession=ref(newUnreadToken())
+  watch(mailboxView,(view,previous)=>{if(view==='new'&&previous!=='new')unreadSession.value=newUnreadToken()},{flush:'sync'})
   const emailsBaseQuery = computed(() => ({
     view: mailboxView.value,
+    unreadSession: mailboxView.value==='new'?unreadSession.value:undefined,
     accountId: mailboxView.value === 'history'
       ? selectedAccountId.value ?? undefined
       : advancedFilters.value.accountId !== 'all'
@@ -617,12 +621,9 @@ export function useMailbox() {
     { immediate: true },
   )
 
-  // 详情按 id 加载完成后解除钉住，后续列表变化恢复正常的自动选中行为。
-  watch(selectedEmailData, (detail) => {
-    if (detail?.email?.id && detail.email.id === pinnedEmailId.value) {
-      pinnedEmailId.value = null
-    }
-  })
+  // Keep an explicit original pinned until an explicit selection or mailbox navigation.
+  // A slow list refresh must never silently replace a linked order/ticket's source.
+
 
   const selectedAccount = computed(() => accounts.value.find((account) => account.id === selectedAccountId.value) ?? null)
   const dedicatedAgentAccounts = computed(() => accounts.value.filter((account) => account.isAgentDedicated))
@@ -748,7 +749,7 @@ export function useMailbox() {
 
   function shouldKeepEmailInCurrentList(email: EmailListItem) {
     if (email.isDeleted) return false
-    if (mailboxView.value === 'new') return email.isNew
+    if (mailboxView.value === 'new') return true // exact server frozen membership, read mark updates in place
     if (mailboxView.value === 'starred') return email.isFlagged
     if (mailboxView.value === 'archive') return email.folder.toLowerCase().includes('archive') || email.folder.includes('归档') || email.folder.toLowerCase().includes('all mail')
     if (mailboxView.value === 'history' && selectedAccountId.value && email.accountId !== selectedAccountId.value) return false
@@ -841,10 +842,11 @@ export function useMailbox() {
       advancedFilters.value.accountId = 'all'
     }
     emailsData.value = { emails: [] }
+    pinnedEmailId.value = null
     selectedEmailId.value = null
     selectedEmailData.value = null
     selectedSenderAddress.value = null
-  })
+  }, {flush:'sync'})
 
   watch(folders, (list) => {
     if (selectedFolder.value !== 'all' && !list.some((folder) => folder.path === selectedFolder.value)) {
@@ -984,6 +986,7 @@ export function useMailbox() {
   }
 
   async function selectEmail(email: EmailListItem) {
+    pinnedEmailId.value=email.id
     const isSameId = selectedEmailId.value === email.id
     if (selectedEmailData.value?.email?.id !== email.id) {
       selectedEmailData.value = null
@@ -1034,9 +1037,7 @@ export function useMailbox() {
 
   async function runBatchOperation(action: 'mark-read' | 'mark-unread' | 'flag' | 'unflag' | 'archive' | 'delete') {
     const ids = [...selectedBatchEmailIds.value]
-    if (!ids.length) {
-      return
-    }
+    if (!ids.length || action==='archive'||action==='delete') { operationNotice.value='原邮件服务未授权归档/删除。';return }
 
     try {
       const response = await $fetch<{ successCount: number, failureCount: number }>('/api/emails/batch', {
@@ -1080,6 +1081,7 @@ export function useMailbox() {
   }
 
   async function runEmailOperation(email: EmailListItem, action: 'mark-read' | 'mark-unread' | 'flag' | 'unflag' | 'archive' | 'delete') {
+    if(action==='archive'||action==='delete'){operationNotice.value='原邮件服务未授权归档/删除。';return}
     const payload = {
       'mark-read': { isRead: true, isNew: false },
       'mark-unread': { isRead: false },
@@ -1169,12 +1171,7 @@ export function useMailbox() {
 
   const markUnread = async () => updateSelectedEmail({ isRead: false })
   const toggleFlag = async () => updateSelectedEmail({ isFlagged: !selectedEmail.value?.isFlagged })
-  const archiveEmail = async () => updateSelectedEmail({
-    folder: 'Archive',
-    isDeleted: false,
-    isNew: false,
-    labels: ['Archive'],
-  })
+  const archiveEmail = async () => {operationNotice.value='原邮件服务未授权归档。'}
 
   async function syncAllMailboxes() {
     isSyncing.value = true

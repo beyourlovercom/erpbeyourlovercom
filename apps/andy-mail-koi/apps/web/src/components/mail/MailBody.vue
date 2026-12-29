@@ -153,10 +153,24 @@ function enhanceImages(container: HTMLElement) {
 function renderEmailBody() {
   if (!host.value) return
   shadowRoot ||= host.value.attachShadow({ mode: 'open' })
-  const cleanHtml = DOMPurify.sanitize(props.html || '', {
+  const fragment = DOMPurify.sanitize(props.html || '', {
+    RETURN_DOM_FRAGMENT: true,
     ADD_ATTR: ['target', 'rel', 'data-koi-blocked-image'],
-    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
+    FORBID_TAGS: ['script','style','iframe','object','embed','form','svg','math','audio','video','source','link','meta','base'],
+    FORBID_ATTR: ['srcset','background','ping','srcdoc','poster'],
   })
+  // Never load resource URLs from received HTML, even same-origin paths. Only
+  // inert raster bytes already validated by canonical MIME parsing are displayed.
+  for(const element of fragment.querySelectorAll('*')){
+    if(element.hasAttribute('src')){
+      const src=element.getAttribute('src')||''
+      if(element.tagName!=='IMG'||!/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(src)||src.length>350000)element.removeAttribute('src')
+    }
+    const style=element.getAttribute('style')||''
+    if(/url\s*\(|@import|expression\s*\(|image-set\s*\(/i.test(style))element.removeAttribute('style')
+  }
+  const safe=document.createElement('div');safe.append(fragment)
+  const cleanHtml=safe.innerHTML
   shadowRoot.innerHTML = `<style>${getEmailBodyStyles(isDark.value, resolvedBodyFontFamily.value)}</style><div class="email-document">${cleanHtml}</div>`
   const docEl = shadowRoot.querySelector('.email-document')
   if (docEl instanceof HTMLElement) {

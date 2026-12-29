@@ -11,6 +11,7 @@ use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Support\Application\SupportMailTicketPreview;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
+use Illuminate\Support\Facades\Cache;
 use Symfony\Component\HttpFoundation\Response;
 
 /** No native mailbox database, no sync, no mutation. Uses exact canonical controller and its existing gates. */
@@ -33,8 +34,9 @@ final class MailNativeReadProjection
             if (($row['enabled'] ?? false) !== true || ! preg_match('/\A[a-f0-9]{32}\z/D', (string) ($row['id'] ?? ''))) {
                 continue;
             }
-            $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0,
-                'syncEnabled' => false, 'idleEnabled' => false, 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => false, 'canSend' => false, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
+            $send = app(MailNativeCanonicalSender::class)->allowed($actor, $row['id']);
+            $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'bylSenderAddress' => $send ? VitaSupportOutbox::ADDRESS : null, 'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0,
+                'syncEnabled' => false, 'idleEnabled' => false, 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => MailNativeBusiness::allowed($actor, $row['id']) && app(MailCenterStatus::class)->enabled($actor, $row['id']), 'canSend' => $send, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 
         return array_values($items);
@@ -124,15 +126,34 @@ final class MailNativeReadProjection
                 }
                 $data = $this->json($this->greta->folder($this->request($actor, $m), $folder));
             } else {
-                $req = $this->request($actor, $m, ['query' => (string) ($query['q'] ?? ''), 'page' => intdiv($offset, $limit), 'limit' => $limit, 'sort' => 'desc']);
-                $data = $this->json($this->workspace->folderSearch($req, $m, $folder));
+                $params = ['query' => (string) ($query['q'] ?? ''), 'page' => intdiv($offset, $limit), 'limit' => $limit, 'sort' => 'desc'];
+                if ($view === 'new' && ($account['access']['canWrite'] ?? false)) {
+                    $session = $query['unreadSession'] ?? null;
+                    $folder = 'inbox';
+                    if (is_string($session) && preg_match('/\A[a-f0-9]{32}\z/D', $session)) {
+                        $cache = Cache::store(config('mail-native.cache_store'));
+                        $key = 'andy-mail:unread:'.hash('sha256', $actor->id.'|'.$m.'|'.$session);
+                        $ids = $cache->get($key);
+                        if (! is_array($ids)) {
+                            $capture = $this->json($this->workspace->folderSearch($this->request($actor, $m, ['query' => '', 'page' => 0, 'limit' => $limit, 'sort' => 'desc', 'unread_only' => true, 'capture_unread_session' => true]), $m, 'all_mail'));
+                            $ids = $capture['unread_session_ids'];
+                            $cache->add($key, $ids, 7200);
+                        }
+                        $params['unread_session_ids'] = $ids;
+                    } else {
+                        $params['unread_only'] = true;
+                    }
+                    $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, 'all_mail'));
+                } else {
+                    $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, $folder));
+                }
             }
             foreach (($data['items'] ?? []) as $row) {
                 if (! is_array($row)) {
                     continue;
                 }
                 $item = $this->map($row, $account, $folder);
-                if ($view === 'new' && ! $item['isNew'] || $view === 'starred' && ! $item['isFlagged']) {
+                if ($view === 'new' && ! $item['isNew'] && ! (($account['access']['canWrite'] ?? false) && ! empty($query['unreadSession'])) || $view === 'starred' && ! $item['isFlagged']) {
                     continue;
                 }
                 $rows[] = $item;
@@ -161,9 +182,9 @@ final class MailNativeReadProjection
         // Canonical exact-message routes authenticate the requested key; raw detail itself omits the database ID.
         $data['id'] = $message;
         $email = $this->map($data, $account, $folder);
-        // R2 safe text rendering. Rich HTML/cid and external images remain off until T11 sanitizer verification.
+        // Use only the authoritative inert HTML projection; raw source never reaches this renderer.
         $email['bodyText'] = (string) ($data['text'] ?? '');
-        $email['bodyHtml'] = null;
+        $email['bodyHtml'] = ($data['html_not_rendered'] ?? null) === false && is_string($data['body_html'] ?? null) && strlen($data['body_html']) <= 500000 ? $data['body_html'] : null;
         $email['remoteImages'] = [];
         $email['relatedEmails'] = [];
         // Only the canonical parser may choose a reply address. Missing or conflicting
@@ -189,6 +210,7 @@ final class MailNativeReadProjection
             }
             $email['bylReplyAll'] = array_values($email['bylReplyAll']);
         }
+        $email['bylCustomerAvailable'] = config('byl_mail_center.customer_communication_enabled') === true && ! $this->isGreta($actor, $m);
         $email['bylConversationAvailable'] = config('byl_mail_center.conversation_enabled') === true && ! $this->isGreta($actor, $m);
 
         $email['bylCanManageBusiness'] = MailNativeBusiness::allowed($actor, $m) && $folder === 'inbox' && $actor->can('orders.view') && $actor->hasPermission('customers.operate');
@@ -250,6 +272,43 @@ final class MailNativeReadProjection
 
         return ['items' => $items, 'total' => $data['total'], 'next' => $data['next'], 'complete' => $data['complete'],
             'outgoing' => array_map(fn ($x) => ['jobId' => $x['job_id'], 'sourceMessageId' => $x['source_id'], 'date' => gmdate('c', $x['accepted_at']), 'state' => 'accepted'], $data['outgoing'])];
+    }
+
+    public function customer(User $actor, string $nativeId, array $query): array
+    {
+        [$account,$message] = $this->exact($actor, $nativeId);
+        $m = $account['id'];
+        abort_unless(! $this->isGreta($actor, $m), 403);
+        $this->detail($actor, $nativeId);
+        $data = $this->json($this->workspace->customerCommunication($this->request($actor, $m, [
+            'kind' => 'archive', 'page' => $query['page'] ?? 0, 'address' => $query['address'] ?? null,
+        ]), $m, $message));
+        $items = [];
+        foreach ($data['items'] as $row) {
+            $items[] = $this->map($row, $account, $row['folder']);
+        }
+
+        return ['items' => $items, 'choices' => $data['choices'], 'address' => $data['address'], 'next' => $data['next'],
+            'complete' => $data['complete'], 'total' => $data['total']];
+    }
+
+    public function state(User $actor, string $nativeId, array $patch): array
+    {
+        [$account,$message,$folder] = $this->exact($actor, $nativeId);
+        abort_unless(($account['access']['canWrite'] ?? false) && $folder === 'inbox', 403);
+        abort_unless($patch && array_diff(array_keys($patch), ['isRead', 'isNew', 'isFlagged']) === [], 403);
+        $m = $account['id'];
+        $this->detail($actor, $nativeId);
+        if (array_key_exists('isRead', $patch)) {
+            abort_unless(is_bool($patch['isRead']), 422);
+            $this->json($this->workspace->markRead($this->request($actor, $m, ['read' => $patch['isRead']]), $m, $message));
+        }
+        if (array_key_exists('isFlagged', $patch)) {
+            abort_unless(is_bool($patch['isFlagged']), 422);
+            $this->json($this->workspace->star($this->request($actor, $m, ['starred' => $patch['isFlagged']]), $m, $message));
+        }
+
+        return $this->detail($actor, $nativeId);
     }
 
     public function ticketDetail(User $actor, string $nativeId, int $ticket): array

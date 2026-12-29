@@ -3,6 +3,8 @@
 namespace App\Modules\Identity\Experience\Controllers;
 
 use App\Modules\Identity\Application\MailNativeBusiness;
+use App\Modules\Identity\Application\MailNativeCanonicalSender;
+use App\Modules\Identity\Application\MailNativeDrafts;
 use App\Modules\Identity\Application\MailNativeReadProjection;
 use App\Modules\Identity\Application\MailNativeSession;
 use Illuminate\Http\Request;
@@ -44,16 +46,20 @@ final class MailNativeGatewayController
         return ['id' => (string) $actor->getKey(), 'email' => (string) $actor->email, 'displayName' => (string) ($actor->name ?? ''), 'role' => 'user', 'status' => 'active'];
     }
 
-    public function launch(Request $request): Response
+    public function launch(Request $request, ?string $source = null): Response
     {
         $origin = MailNativeSession::origin();
         if (! $origin || ! MailNativeSession::permits($request->user())) {
             return $this->deny(403);
         }
-        if ($request->header('X-Inertia')) {
-            return response('', 409, $this->headers() + ['X-Inertia-Location' => '/mail']);
+        if ($source !== null) {
+            abort_unless(preg_match('/\A([a-f0-9]{32})~([a-f0-9]{32})~inbox\z/D', $source, $parts), 404);
+            $this->reader->detail($request->user(), $source);
         }
-        $code = $this->sessions->issue($request->user(), $request->session()->getId());
+        if ($request->header('X-Inertia')) {
+            return response('', 409, $this->headers() + ['X-Inertia-Location' => $source ? route('mail.workspace.show', ['mailbox' => $parts[1], 'message' => $parts[2]], false) : '/mail']);
+        }
+        $code = $this->sessions->issue($request->user(), $request->session()->getId(), $source);
         if (! $code) {
             return $this->deny(503);
         }
@@ -94,7 +100,7 @@ final class MailNativeGatewayController
                     $this->sessions->revoke($grant);
                 }
 
-                return response('', 303, $this->headers() + ['Location' => '/'])->withCookie($this->cookie($token, 7200));
+                return response('', 303, $this->headers() + ['Location' => $this->sessions->destination($token)])->withCookie($this->cookie($token, 7200));
             }
             if ($path === '/api/auth/login') {
                 if ($method !== 'POST' || $request->header('Origin') !== $origin || strlen($request->getContent()) > 1024) {
@@ -137,8 +143,94 @@ final class MailNativeGatewayController
 
                 return $response;
             }
+            if ($path === '/api/drafts' || preg_match('#\A/api/drafts/([a-f0-9]{32})(?:/(send|recover|new))?\z#D', $path, $draftMatch)) {
+                if (config('mail-native.send_enabled') !== true) {
+                    return $this->deny(403);
+                }
+                if ($method !== 'GET' && ($request->header('Origin') !== $origin || strlen($request->getContent()) > 550000)) {
+                    return $this->deny(403);
+                }
+                $drafts = app(MailNativeDrafts::class);
+                if ($path === '/api/drafts' && $method === 'GET') {
+                    return $this->json($drafts->listing($actor));
+                }
+                if ($path === '/api/drafts' && $method === 'POST') {
+                    return $this->json($drafts->save($actor, $request->all()));
+                }
+                if (isset($draftMatch[1])) {
+                    $id = $draftMatch[1];
+                    $op = $draftMatch[2] ?? null;
+                    if ($method === 'GET' && $op === null) {
+                        return $this->json($drafts->read($actor, $id));
+                    }
+                    if ($method === 'PATCH' && $op === null) {
+                        return $this->json($drafts->save($actor, $request->all(), $id));
+                    }
+                    if ($method === 'DELETE' && $op === null) {
+                        $rev = $request->validate(['revision' => 'required|integer|min:0']);
+
+                        return $this->json($drafts->remove($actor, $id, (int) $rev['revision']));
+                    }
+                    if ($method === 'POST' && $op === 'send') {
+                        $rev = $request->validate(['revision' => 'required|integer|min:0']);
+
+                        return $this->json($drafts->dispatch($actor, $id, (int) $rev['revision']));
+                    }
+                    if ($method === 'POST' && $op === 'new') {
+                        $rev = $request->validate(['revision' => 'required|integer|min:0', 'confirmed' => 'required|boolean']);
+
+                        return $this->json($drafts->startNew($actor, $id, (int) $rev['revision'], (bool) $rev['confirmed']));
+                    }
+                    if ($method === 'POST' && $op === 'recover') {
+                        return $this->json($drafts->recover($actor, $id));
+                    }
+                }
+
+                return $this->deny(403);
+            }
+            if ($method === 'PATCH' && preg_match('#\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)\z#D', $path, $m)) {
+                abort_unless($request->header('Origin') === $origin && strlen($request->getContent()) < 1024, 403);
+
+                return $this->json($this->reader->state($actor, $m[1], $request->all()));
+            }
+            if ($method === 'POST' && $path === '/api/emails/batch') {
+                abort_unless($request->header('Origin') === $origin && strlen($request->getContent()) < 16000, 403);
+                $data = $request->validate(['ids' => 'required|array|min:1|max:100', 'ids.*' => 'string|distinct|regex:/^[a-f0-9]{32}~[a-f0-9]{32}~inbox$/D', 'action' => 'required|in:mark-read,mark-unread,flag,unflag']);
+                $success = 0;
+                $failed = 0;
+                $patch = match ($data['action']) {
+                    'mark-read' => ['isRead' => true],'mark-unread' => ['isRead' => false],'flag' => ['isFlagged' => true],default => ['isFlagged' => false]
+                };
+                foreach ($data['ids'] as $id) {
+                    try {
+                        $this->reader->state($actor, $id, $patch);
+                        $success++;
+                    } catch (Throwable) {
+                        $failed++;
+                    }
+                }
+
+                return $this->json(['successCount' => $success, 'failureCount' => $failed]);
+            }
             if ($method !== 'GET') {
                 return $this->deny(403);
+            }
+            if ($path === '/api/signatures') {
+                $signatures = [];
+                foreach ($this->reader->accounts($actor) as $a) {
+                    if ($a['access']['canSend'] !== true) {
+                        continue;
+                    }
+                    try {
+                        $s = app(MailNativeCanonicalSender::class)->signature($actor, $a['id']);
+                        // Return a plain preview. Actual rich signature is canonical sender-side only.
+                        $signatures[] = ['id' => $s['key'], 'userId' => (string) $actor->id, 'accountId' => $a['id'], 'name' => '当前 ERP 发件签名',
+                            'contentText' => (string) $s['text'], 'contentHtml' => null, 'isDefault' => true, 'createdAt' => '', 'updatedAt' => ''];
+                    } catch (Throwable) {
+                    }
+                }
+
+                return $this->json(['signatures' => $signatures]);
             }
             if ($path === '/api/accounts') {
                 return $this->json(['accounts' => $this->reader->accounts($actor)]);
@@ -160,6 +252,11 @@ final class MailNativeGatewayController
                 abort_unless(is_string($page) && preg_match('/\\A(?:0|[1-9][0-9]?)\\z/D', $page), 422);
 
                 return $this->json($this->reader->conversation($actor, $m[1], (int) $page));
+            }
+            if (preg_match('#\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~(?:inbox|sent))/byl-customer\z#D', $path, $m)) {
+                parse_str(parse_url($uri, PHP_URL_QUERY) ?? '', $query);
+
+                return $this->json($this->reader->customer($actor, $m[1], $query));
             }
             if (preg_match('#\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)/byl-ticket/([1-9][0-9]{0,17})\z#D', $path, $m)) {
                 return $this->json($this->reader->ticketDetail($actor, $m[1], (int) $m[2]));

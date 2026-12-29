@@ -5,7 +5,9 @@ namespace App\Modules\Identity\Application;
 use App\Modules\Identity\Experience\Controllers\MailboxWorkspaceController;
 use App\Modules\Identity\Experience\Controllers\SupportMailTriageController;
 use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Application\MailOrderLinks;
+use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Support\Application\SupportMailTicketLinks;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
@@ -26,6 +28,28 @@ final class MailNativeBusiness
         return config('mail-native.business_enabled') === true
             && SupportTriageAccess::allows($actor)
             && $mailbox === SupportTriageAccess::mailbox();
+    }
+
+    /** Order-side link list only within the already-authorized Support mailbox; exact original is rechecked on open. */
+    public function orderBacklinks(User $actor, int $order): array
+    {
+        $mailbox = SupportTriageAccess::mailbox();
+        if (! $mailbox || ! self::allowed($actor, $mailbox) || ! MailNativeSession::origin() || ! MailNativeSession::permits($actor) || ! $actor->can('orders.view')) {
+            return [];
+        }
+        try {
+            $this->reader->account($actor, $mailbox);
+            $model = Order::query()->whereNull('archived_at')->whereNull('fulfillment_parent_id')->findOrFail($order);
+            KolOrderAccessScope::authorize($actor, $model);
+
+            return DB::table('mail_business_links as links')->join('support_mail_index as mail', 'mail.id', '=', 'links.message')
+                ->where(['links.mailbox' => $mailbox, 'links.object_type' => 'order', 'links.object_id' => $order, 'mail.direction' => 'inbox'])
+                ->whereNull('links.removed_at')->orderByDesc('mail.received_at')->limit(20)
+                ->get(['mail.id', 'mail.subject', 'mail.received_at'])->map(fn ($row) => ['id' => $row->id, 'subject' => $row->subject,
+                    'url' => route('mail.workspace.show', ['mailbox' => $mailbox, 'message' => $row->id], false)])->all();
+        } catch (\Throwable) {
+            return [];
+        }
     }
 
     public function perform(User $actor, string $nativeId, string $object, array $payload): Response
@@ -55,6 +79,6 @@ final class MailNativeBusiness
             abort_unless($actor->hasPermission('customers.operate'), 403);
         }
 
-        return $this->triage->ticket($this->reader->request($actor,$m,$payload),$message,$this->tickets);
+        return $this->triage->ticket($this->reader->request($actor, $m, $payload), $message, $this->tickets);
     }
 }

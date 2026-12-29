@@ -63,7 +63,7 @@ const props = defineProps<{
   emailBodyHtml: string
   hasRemoteImages: boolean
   loadsRemoteImages: boolean
-  onQuickReply?: (bodyText: string) => Promise<boolean>
+  onQuickReply?: (bodyText: string, sourceId:string, confirmedRecipient:string) => Promise<boolean>
   userLabels?: UserLabelItem[]
 }>()
 
@@ -105,26 +105,9 @@ const TRANSLATE_LANG_OPTIONS = [
 
 const SENDER_TRANSLATE_STORAGE_KEY = 'koi:sender-translate-langs'
 
-function readSenderTranslateLang(fromAddress?: string | null): string {
-  if (!fromAddress || typeof window === 'undefined') return ''
-  try {
-    const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
-    return map[fromAddress.toLowerCase()] || ''
-  } catch {
-    return ''
-  }
-}
+function readSenderTranslateLang(_fromAddress?: string | null): string { return '' }
+function saveSenderTranslateLang(_fromAddress: string | null | undefined, _lang: string) {}
 
-function saveSenderTranslateLang(fromAddress: string | null | undefined, lang: string) {
-  if (!fromAddress || typeof window === 'undefined') return
-  try {
-    const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
-    map[fromAddress.toLowerCase()] = lang
-    localStorage.setItem(SENDER_TRANSLATE_STORAGE_KEY, JSON.stringify(map))
-  } catch {
-    // ignore storage errors
-  }
-}
 
 const translateMenuRef = ref<HTMLElement | null>(null)
 const translateMenuOpen = ref(false)
@@ -485,6 +468,65 @@ function addAndApplyNewLabel() {
 
 const replyExpanded = ref(false)
 const quickReplyText = ref('')
+type NativeDraft = { id:string, revision:number, sourceNativeId?:string, bodyText?:string, sendState?:string }
+const nativeDraft=ref<NativeDraft|null>(null)
+const draftNotice=ref('')
+let draftEpoch=0
+let pendingDraftSave: Promise<void>=Promise.resolve()
+let draftTimer: ReturnType<typeof setTimeout>|undefined
+let pendingSave: (()=>void)|null=null
+let draftLoaded=false
+const currentReplyTarget=computed(()=>{const e=props.selectedEmail;return e&&'bylReplyTarget' in e?e.bylReplyTarget:null})
+function flushDraft(){
+  if(draftTimer)clearTimeout(draftTimer)
+  pendingSave?.();pendingSave=null
+  return pendingDraftSave
+}
+async function loadNativeDraft(){
+  const source=props.selectedEmail?.id, epoch=++draftEpoch
+  draftLoaded=false;nativeDraft.value=null;draftNotice.value=''
+  if(!source||!currentReplyTarget.value||props.selectedAccount?.access?.canSend!==true)return
+  try{
+    const res=await $fetch<{drafts:NativeDraft[]}>('/api/drafts')
+    if(epoch!==draftEpoch||source!==props.selectedEmail?.id)return
+    nativeDraft.value=res.drafts.find(d=>d.sourceNativeId===source)??null
+    quickReplyText.value=nativeDraft.value?.bodyText||''
+    if(quickReplyText.value)replyExpanded.value=true
+    if(nativeDraft.value?.sendState==='accepted')draftNotice.value='原回复已受理；再次回复需明确新建。'
+    if(nativeDraft.value?.sendState==='uncertain'||nativeDraft.value?.sendState==='pending')draftNotice.value='发送待核实，点击发送将仅查原编号。'
+    if(nativeDraft.value?.sendState==='failed')draftNotice.value='原回复明确失败，可以明确新建一次操作。'
+    await nextTick()
+    draftLoaded=true
+  }catch{if(epoch===draftEpoch)draftNotice.value='草稿服务不可用，请勿在未保存时切换页面。'}
+}
+watch(()=>[props.selectedEmail?.id,currentReplyTarget.value,props.selectedAccount?.access?.canSend],()=>{void flushDraft();void loadNativeDraft()})
+watch(quickReplyText,(text)=>{
+  if(!draftLoaded||!text.trim()||props.selectedAccount?.access?.canSend!==true||!currentReplyTarget.value||nativeDraft.value?.sendState&&nativeDraft.value.sendState!=='draft'||isSendingQuickReply.value)return
+  const source=props.selectedEmail!, target=currentReplyTarget.value, epoch=draftEpoch
+  const subject=/^re:/i.test(source.subject||'')?source.subject:'Re: '+(source.subject||'(无主题)')
+  if(draftTimer)clearTimeout(draftTimer)
+  pendingSave=()=>{
+    pendingDraftSave=pendingDraftSave.then(async()=>{
+      try{
+        const draft=epoch===draftEpoch?nativeDraft.value:null
+        const res=await $fetch<{draft:NativeDraft}>(draft?'/api/drafts/'+draft.id:'/api/drafts',{method:draft?'PATCH':'POST',body:{
+          accountId:source.accountId,sourceNativeId:source.id,to:target,subject,bodyText:text,bodyHtml:'',revision:draft?.revision,
+        }})
+        if(epoch===draftEpoch){nativeDraft.value=res.draft;draftNotice.value=res.draft.bodyText===text?'草稿已保存':'已有另一份草稿，请核对完整编辑器。'}
+      }catch{if(epoch===draftEpoch)draftNotice.value='草稿尚未保存，请核对后再切换。'}
+    })
+  }
+  draftTimer=setTimeout(()=>void flushDraft(),350)
+})
+async function newNativeReply(){
+  const draft=nativeDraft.value
+  if(!draft||!['accepted','failed'].includes(draft.sendState||''))return
+  try{
+    const res=await $fetch<{draft:NativeDraft}>('/api/drafts/'+draft.id+'/new',{method:'POST',body:{revision:draft.revision,confirmed:true}})
+    nativeDraft.value=res.draft;quickReplyText.value=res.draft.bodyText||'';replyExpanded.value=true;draftNotice.value='新草稿已创建，尚未发送。'
+  }catch{draftNotice.value='无法新建，请刷新核对。'}
+}
+
 const isSendingQuickReply = ref(false)
 const quickReplyInputRef = ref<HTMLTextAreaElement | null>(null)
 const isMobileViewport = ref(typeof window !== 'undefined' ? window.innerWidth < 1024 : false)
@@ -637,14 +679,13 @@ const isAgentTicketEmail = computed(() => {
   )
 })
 
-watch(() => props.selectedEmail, (email) => {
+watch(() => props.selectedEmail, (email,previous) => {
   ticketStatus.value = normalizeTicketStatus(email?.agentTicketStatus)
   ticketAssignee.value = email?.agentTicketAssignee ?? ''
   ticketNote.value = email?.agentTicketNote ?? ''
   ticketClosedReason.value = email?.agentTicketClosedReason ?? ''
   ticketSlaAt.value = toDateTimeLocalValue(email?.agentTicketSlaAt)
-  replyExpanded.value = false
-  quickReplyText.value = ''
+  if(previous?.id!==email?.id){replyExpanded.value = false;quickReplyText.value = ''}
   nextTick(() => {
     const viewport = getDetailViewport()
     if (viewport) viewport.scrollTop = 0
@@ -652,7 +693,7 @@ watch(() => props.selectedEmail, (email) => {
 }, { immediate: true })
 
 function expandQuickReply(prefill = '') {
-  if (!props.selectedEmail) return
+  if (!props.selectedEmail||props.selectedAccount?.access?.canSend!==true) return
   replyExpanded.value = true
   if (prefill) {
     quickReplyText.value = prefill
@@ -664,10 +705,15 @@ function expandQuickReply(prefill = '') {
 
 async function submitQuickReply() {
   const text = quickReplyText.value.trim()
-  if (!text || isSendingQuickReply.value || !props.onQuickReply) return
+  if (!text || isSendingQuickReply.value || !props.onQuickReply || props.detailPending || !props.selectedEmail?.id || !currentReplyTarget.value) return
+  const sourceId=props.selectedEmail.id, recipient=currentReplyTarget.value
   isSendingQuickReply.value = true
   try {
-    const ok = await props.onQuickReply(text)
+    await flushDraft()
+    if(props.selectedEmail?.id!==sourceId||currentReplyTarget.value!==recipient)return
+    const ok = await props.onQuickReply(text,sourceId,recipient)
+    if(props.selectedEmail?.id!==sourceId)return
+    await loadNativeDraft()
     if (ok) {
       quickReplyText.value = ''
       replyExpanded.value = false
@@ -1974,7 +2020,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
         <BylConversation v-if="detailMeta?.bylConversationAvailable" :source="detailMeta" @open="emit('selectRelatedEmail',$event)" />
         <section v-if="detailMeta?.bylOrders?.length || detailMeta?.bylTicket?.tickets?.length || detailMeta?.bylBusinessUnavailable" class="mt-7 rounded-[11px] border border-border/70 bg-[var(--koi-sheet-subtle)] p-4">
-          <div class="mb-3 text-xs font-medium text-muted-foreground">ERP 关联业务 · 只读试点</div>
+          <div class="mb-3 text-xs font-medium text-muted-foreground">ERP 关联业务<span v-if="!detailMeta?.bylCanManageBusiness"> · 只读</span></div>
           <p v-if="detailMeta?.bylBusinessUnavailable" class="text-xs text-muted-foreground">部分业务详情暂不可用，邮件仍可阅读。</p>
           <div v-for="order in detailMeta?.bylOrders || []" :key="order.id" class="py-2 text-sm">
             <a v-if="order.url?.startsWith('https://erp.beyourlover.com/')" :href="order.url" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 hover:underline">订单 #{{ order.number }}</a><span v-else class="font-medium">订单 #{{ order.number }}</span> · {{ order.status }} <span class="text-xs text-muted-foreground">{{ order.date }}</span>
@@ -1984,7 +2030,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <div v-if="!order.shipping?.length" class="mt-1 text-xs text-muted-foreground">暂无可显示的物流轨迹</div>
           </div>
           <div v-for="ticket in detailMeta?.bylTicket?.tickets || []" :key="ticket.id" class="py-2 text-sm">
-            <a v-if="ticket.url?.startsWith('https://erp.beyourlover.com/')" :href="ticket.url" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 hover:underline">工单 #{{ ticket.number || ticket.id }}</a><span v-else class="font-medium">工单 #{{ ticket.number || ticket.id }}</span> · {{ ticket.subject || ticket.status }}
+            <a v-if="ticket.url?.startsWith('https://erp.beyourlover.com/')" :href="ticket.url" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 hover:underline">工单 #{{ String(ticket.number || ticket.id).replace(/^#/,'') }}</a><span v-else class="font-medium">工单 #{{ String(ticket.number || ticket.id).replace(/^#/,'') }}</span> · {{ ticket.subject || ticket.status }}
             <button type="button" class="ml-2 text-xs text-blue-600 hover:underline" @click="loadBylTicket(ticket.id)">{{ bylTicketPreview?.id===ticket.id ? '收起' : '查看详情' }}</button>
             <div v-if="bylTicketPreview?.id===ticket.id" class="mt-2 rounded-lg border border-border/60 p-2 text-xs leading-relaxed">
               <p>状态：{{ bylTicketPreview.status }}　优先级：{{ bylTicketPreview.priority || '—' }}</p>
@@ -1994,7 +2040,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           </div>
           <p v-if="bylTicketNotice" class="text-xs text-muted-foreground">{{ bylTicketNotice }}</p>
         </section>
-        <BylBusinessActions v-if="detailMeta?.bylCanManageBusiness" :source="detailMeta" @changed="emit('refreshBusiness')" />
+        <BylBusinessActions v-if="detailMeta?.bylCanManageBusiness" :source="detailMeta" :disabled="props.detailPending" @changed="emit('refreshBusiness')" />
         <!-- Sleek Attachments Strip -->
         <div v-if="props.selectedEmail.attachments?.length" class="mt-7 border-t border-border/60 pt-5">
           <div class="mb-3 flex items-center justify-between gap-3">
@@ -2280,7 +2326,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
     <!-- Whisper Floating Inline Reply Dock (Desktop floating, Mobile flex split half-screen so original mail is never covered) -->
     <div
-      v-if="props.selectedEmail"
+      v-if="props.selectedEmail && props.selectedAccount?.access?.canSend===true && currentReplyTarget && !props.detailPending"
       class="z-20 justify-center lg:pointer-events-none lg:absolute lg:inset-x-8 lg:bottom-4"
       :class="replyExpanded ? 'flex shrink-0' : 'hidden lg:flex'"
     >
@@ -2299,7 +2345,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           @click="expandQuickReply()"
         >
           <span class="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
-            回复 {{ props.selectedEmail.fromName || props.selectedEmail.fromAddress }}...
+            回复 {{ currentReplyTarget || '地址待核对' }}...
           </span>
           <div class="hidden shrink-0 items-center gap-1.5 sm:flex" @click.stop>
             <button
@@ -2322,13 +2368,13 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <div v-else class="flex min-h-0 flex-1 flex-col gap-2 px-3.5 py-2.5 lg:gap-2.5 lg:p-3">
           <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 pb-1.5 lg:hidden">
             <span class="min-w-0 truncate text-xs font-medium text-foreground">
-              回复 {{ props.selectedEmail.fromName || props.selectedEmail.fromAddress }}
+              回复 {{ currentReplyTarget || '地址待核对' }}
             </span>
             <div class="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 class="rounded-md border border-border/80 bg-[var(--koi-sheet-subtle)] px-2 py-0.5 text-[11px] font-medium text-foreground"
-                @click="emit('reply', quickReplyText)"
+                @click="flushDraft().then(()=>emit('reply', quickReplyText))"
               >
                 完整编辑器
               </button>
@@ -2343,7 +2389,11 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             </div>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5 overflow-x-auto px-0.5">
+          <div v-if="draftNotice" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {{ draftNotice }}
+            <button v-if="nativeDraft?.sendState==='accepted'||nativeDraft?.sendState==='failed'" type="button" class="text-blue-600 hover:underline" @click="newNativeReply">{{nativeDraft.sendState==='accepted'?'新建下一封回复':'确认新建一次发送操作'}}</button>
+          </div>
+          <div v-if="false" class="flex shrink-0 items-center gap-1.5 overflow-x-auto px-0.5">
             <span class="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
               <Sparkles class="size-3 text-amber-600 dark:text-amber-400" />
               AI 帮我回
@@ -2397,7 +2447,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               <button
                 type="button"
                 class="hidden h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex lg:items-center"
-                @click="emit('reply', quickReplyText)"
+                @click="flushDraft().then(()=>emit('reply', quickReplyText))"
               >
                 完整编辑器
               </button>

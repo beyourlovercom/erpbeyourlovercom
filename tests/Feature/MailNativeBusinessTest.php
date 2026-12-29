@@ -58,6 +58,14 @@ final class MailNativeBusinessTest extends TestCase
                 return Http::response(['mailboxes' => [['id' => $a, 'address' => 'support@beyourlover.com', 'enabled' => true, 'read' => true]]]);
             }
             if (str_ends_with($req->url(), '/folders/all_mail/search')) {
+                $params = $req->data();
+                if (! isset($params['conversation_anchor'])) {
+                    $found = array_values(array_filter($rows, fn ($r) => $r['folder'] === 'inbox'
+                        && (! isset($params['include_ids']) || in_array($r['id'], $params['include_ids'], true))
+                        && (! isset($params['read_ids']) || ! in_array($r['id'], $params['read_ids'], true))));
+
+                    return Http::response(['items' => $found, 'total' => count($found), 'next' => null]);
+                }
                 $anchor = $req->data()['conversation_anchor'];
                 $ids = $anchor === $e ? [$e] : [$d, $c, $b];
 
@@ -108,8 +116,18 @@ final class MailNativeBusinessTest extends TestCase
         $without = ['op' => 'create_ticket', 'revision' => 0, 'without_order' => true, 'subject' => 'No order', 'issue' => 'other', 'priority' => 'normal', 'allow_existing' => false];
         $this->assertSame(200, $call($id($e).'/byl-tickets', 'POST', $without)[0]);
         $this->assertDatabaseCount('support_tickets', 2);
+        $view = '/api/emails?accountId='.$a.'&view=new&unreadSession='.str_repeat('a', 32);
+        [$status,$body] = $call($view);
+        $this->assertSame(200, $status);
+        $this->assertCount(3, $body['emails']);
+        $this->assertSame(200, $call($id($b), 'PATCH', ['isRead' => true, 'isNew' => false])[0]);
+        $this->assertSame(200, $call($id($b), 'PATCH', ['isFlagged' => true])[0]);
+        $this->assertCount(3, $call($view)[1]['emails']); // exact unread snapshot retains now-read mail.
+        $fresh = '/api/emails?accountId='.$a.'&view=new&unreadSession='.str_repeat('c', 32);
+        $this->assertCount(2, $call($fresh)[1]['emails']);
+        $this->assertSame(403, $call($id($b), 'PATCH', ['folder' => 'Archive'])[0]); // canonical archive mutation is not authorized.
         config(['mail-native.business_enabled' => false]);
-        $this->assertSame(403,$call($id($b).'/byl-orders','POST',['op' => 'recommend'])[0]);
-        $this->assertSame(403,$call('/api/send','POST',[])[0]);
+        $this->assertSame(403, $call($id($b).'/byl-orders', 'POST', ['op' => 'recommend'])[0]);
+        $this->assertSame(403, $call('/api/send', 'POST', [])[0]);
     }
 }
