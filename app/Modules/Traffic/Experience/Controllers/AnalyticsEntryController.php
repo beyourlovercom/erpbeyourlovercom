@@ -57,7 +57,7 @@ final class AnalyticsEntryController
         $url = self::nativeEntryUrl();
         abort_if($url === null, 404);
 
-        if (config('analytics-native.auto_login_enabled') === true) {
+        if (config('analytics-native.auto_login_enabled') === true && (string) $request->user()->getKey() === '1') {
             if ($request->header('X-Inertia')) {
                 return response('', 409, ['X-Inertia-Location' => '/ana/native', 'Cache-Control' => 'private, no-store']);
             }

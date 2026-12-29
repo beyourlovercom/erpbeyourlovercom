@@ -184,6 +184,8 @@ final class AndyAnalyticsEntryTest extends TestCase
             $this->withHeader('X-Inertia', 'true')->get('/ana')->assertStatus(409)->assertHeader('X-Inertia-Location', '/ana/native');
             $this->withHeader('X-Inertia', '')->actingAs($other)->get('/ana')->assertOk()->assertDontSee('name="ticket"', false);
             $this->get('/ana/native')->assertForbidden();
+            config(['andy-app-access.apps.analytics.allowed_erp_ids' => ['1', (string) $other->getKey()]]);
+            $this->get('/ana/native')->assertRedirect($origin.'/');
             config(['analytics-native.auto_login_key_path' => '/not/available']);
             $this->actingAs($owner)->get('/ana')->assertStatus(503);
         } finally {
