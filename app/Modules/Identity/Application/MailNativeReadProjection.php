@@ -411,6 +411,9 @@ final class MailNativeReadProjection
                     }
                     abort_unless(is_array($ids), 503);
                 }
+                if ($m === SupportTriageAccess::mailbox() && $ids === ['omitted_support_v1' => true]) {
+                    throw new MailNativeArchiveBusy;
+                }
                 $params['unread_session_ids'] = $ids;
             } else {
                 $params['unread_only'] = true;
@@ -474,24 +477,23 @@ final class MailNativeReadProjection
         abort_unless(is_string($needle) && mb_strlen($needle) <= 200, 422);
         $session = $view === 'new' ? ($query['unreadSession'] ?? null) : null;
         abort_unless($session === null || is_string($session) && preg_match('/\A[a-f0-9]{32}\z/D', $session), 422);
-        $omittedKey = $accountId === '' && $view === 'new' && $session !== null
-            ? 'andy-mail:unread:'.hash('sha256', $actor->id.'|support-omitted|'.$session) : null;
-        $supportMembershipKey = $omittedKey !== null
+        // A missing first capture is a terminal sentinel in the SAME atomic
+        // per-source membership key, not an independent competing cache flag.
+        $supportMembershipKey = $accountId === '' && $view === 'new' && $session !== null
             ? 'andy-mail:unread:'.hash('sha256', $actor->id.'|'.SupportTriageAccess::mailbox().'|'.$session) : null;
-        $omitted = $omittedKey !== null && Cache::store(config('mail-native.cache_store'))->get($omittedKey) === true;
-        $omitUncaptured = function () use ($omittedKey, $supportMembershipKey): void {
-            if ($omittedKey === null) {
+        $omitUncaptured = function () use ($supportMembershipKey): void {
+            if ($supportMembershipKey === null) {
                 return;
             }
             $cache = Cache::store(config('mail-native.cache_store'));
-            if (! is_array($cache->get($supportMembershipKey))) {
-                $cache->add($omittedKey, true, 7200);
-                abort_unless($cache->get($omittedKey) === true, 503);
-            }
+            $cache->add($supportMembershipKey, ['omitted_support_v1' => true], 7200);
+            abort_unless(is_array($cache->get($supportMembershipKey)), 503);
         };
         if ($partial) {
             $omitUncaptured();
         }
+        $omitted = $supportMembershipKey !== null
+            && Cache::store(config('mail-native.cache_store'))->get($supportMembershipKey) === ['omitted_support_v1' => true];
         if ($omitted) {
             $accounts = array_values(array_filter($accounts, fn ($a) => $a['id'] !== SupportTriageAccess::mailbox()));
             $partial = true;
@@ -499,7 +501,7 @@ final class MailNativeReadProjection
         // An incomplete aggregate has no trustworthy cross-mailbox page offset.
         abort_if($partial && ($offset !== 0 || ! $accounts), 503);
         if ($view === 'archive' || ! $accounts) {
-            return ['emails' => [], 'hasMore' => false, 'nextOffset' => 0] + ($partial ? ['bylPartialSupport' => true] : []);
+            return ['emails' => [], 'hasMore' => false, 'nextOffset' => 0] + ($partial ? ['bylPartialSupport' => true, 'bylPartialSupportAccountId' => SupportTriageAccess::mailbox()] : []);
         }
         if (count($accounts) === 1) {
             $result = $this->accountPage($actor, $accounts[0], $folder, $view, $offset, $needle, $session, $refresh);
@@ -510,6 +512,7 @@ final class MailNativeReadProjection
 
             if ($partial) {
                 $result['bylPartialSupport'] = true;
+                $result['bylPartialSupportAccountId'] = SupportTriageAccess::mailbox();
                 $result['hasMore'] = false;
             }
 
@@ -565,6 +568,7 @@ final class MailNativeReadProjection
         }
         if ($partial) {
             $result['bylPartialSupport'] = true;
+            $result['bylPartialSupportAccountId'] = SupportTriageAccess::mailbox();
             $result['hasMore'] = false;
         }
 

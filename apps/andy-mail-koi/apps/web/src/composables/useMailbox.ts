@@ -572,6 +572,7 @@ export function useMailbox() {
   const unreadIncomplete = ref(false)
   const supportArchiveBusy = computed(() => accountsData.value?.bylSupportArchiveBusy === true && !accountsError.value)
   const partialSupportList = computed(() => emailsData.value?.bylPartialSupport === true)
+  const partialSupportAccountId = computed(() => partialSupportList.value ? emailsData.value?.bylPartialSupportAccountId ?? null : null)
   watch(currentAuthUserId, () => { unreadCounts.value = {}; unreadIncomplete.value = false })
   const accounts = computed(() => accountsError.value ? [] : (accountsData.value?.accounts ?? []).map(account => ({
     ...account, unreadCount: account.bylUnreadAvailable === false ? null : unreadCounts.value[account.id] ?? null,
@@ -579,7 +580,7 @@ export function useMailbox() {
 
   const detailVerified=computed(()=>{
     const key=verifiedSource.value,id=selectedEmailId.value
-    return !!(key&&id&&key.id===id&&key.actor===currentAuthUserId()&&key.epoch===cacheEpoch&&pageVisible.value&&!detailPending.value&&!detailError.value&&selectedEmailData.value?.email?.id===id&&accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true))
+    return !!(key&&id&&key.id===id&&key.actor===currentAuthUserId()&&key.epoch===cacheEpoch&&pageVisible.value&&!detailPending.value&&!detailError.value&&selectedEmailData.value?.email?.id===id&&id.split('~')[0]!==partialSupportAccountId.value&&accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true))
   })
   const cachedBodyPreview=computed(()=>!detailVerified.value&&!detailError.value&&pageVisible.value?bodyPreview.value?.html??'':'')
   function invalidateBodyScope(clearDetail=true){
@@ -615,13 +616,23 @@ export function useMailbox() {
     }
     // Wait for the existing authoritative directory/detail requests to settle.
     // Never reveal invalidated content or issue duplicate exact reads.
-    if(accountsPending.value||detailPending.value||accountsError.value)return
+    if(accountsPending.value||detailPending.value||accountsError.value||id.split('~')[0]===partialSupportAccountId.value)return
     if(!accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true)||detailVerified.value){
       detailRecovery=null;return
     }
     detailRecovery=null
     void refreshDetail().catch(()=>undefined)
   }
+  watch(partialSupportAccountId,(unavailable,previous)=>{
+    const id=selectedEmailId.value,actor=currentAuthUserId()
+    if(!id||!actor)return
+    if(unavailable&&id.split('~')[0]===unavailable){
+      invalidateBodyScope()
+      queueExactDetailRecovery(id,actor)
+    }else if(previous&&id.split('~')[0]===previous&&!detailError.value){
+      queueExactDetailRecovery(id,actor)
+    }
+  },{flush:'sync'})
   watch([accountsPending,detailPending,accountsError,detailVerified],()=>{
     if(detailRecovery)void nextTick().then(recoverExactDetail)
   },{flush:'post'})
@@ -703,13 +714,20 @@ export function useMailbox() {
       const signature = emailsQuerySignature.value
       // A silent first-page refresh must not remove later unread pages that
       // belong to the same frozen visit. Changing view/search/account resets.
-      const preserveUnreadPages = !payload?.bylPartialSupport && mailboxView.value === 'new' && lastLoadedSignature === signature && extraEmails.value.length > 0
+      const preserveUnreadPages = mailboxView.value === 'new' && lastLoadedSignature === signature && extraEmails.value.length > 0
       lastLoadedSignature = signature
       if (!preserveUnreadPages) {
         extraEmails.value = []
         const pageItems = payload?.emails ?? []
-        hasMoreEmails.value = Boolean(payload?.hasMore)
+        hasMoreEmails.value = !payload?.bylPartialSupport && Boolean(payload?.hasMore)
         nextEmailsOffset.value = typeof payload?.nextOffset === 'number' ? payload.nextOffset : pageItems.length
+      }
+      if(payload?.bylPartialSupport){
+        // Keep already loaded frozen personal rows, never unavailable source
+        // rows or a cross-account page offset that falsely looks complete.
+        const unavailable=payload.bylPartialSupportAccountId
+        extraEmails.value=extraEmails.value.filter(e=>e.accountId!==unavailable)
+        hasMoreEmails.value=false
       }
     },
     { immediate: true },
@@ -765,7 +783,7 @@ export function useMailbox() {
   }
 
   const emails = computed(() => {
-    const allowed=new Set(accounts.value.filter(a=>a.access?.canRead===true).map(a=>a.id))
+    const allowed=new Set(accounts.value.filter(a=>a.access?.canRead===true&&a.id!==partialSupportAccountId.value).map(a=>a.id))
     const firstPage = (emailsData.value?.emails ?? []).filter(e=>allowed.has(e.accountId))
     if (!extraEmails.value.length) return firstPage
     const seen = new Set(firstPage.map((item) => item.id))

@@ -223,6 +223,7 @@ export type AccountSettingsForm = {
 export type EmailsResponse = {
   emails: EmailListItem[]
   bylPartialSupport?: boolean
+  bylPartialSupportAccountId?: string
   hasMore?: boolean
   nextOffset?: number
   bylUnreadCounts?: Record<string, number>

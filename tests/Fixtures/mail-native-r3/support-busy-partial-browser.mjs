@@ -9,7 +9,7 @@ const until=async(predicate,label)=>{for(let i=0;i<140;i++){if(await predicate()
 try{
  for(const mode of ['desktop','mobile']){
   const p=await browser.newPage(mode==='desktop'?{viewport:{width:1440,height:900}}:devices['iPhone 13'])
-  let busy=false,deny=false,accountGets=0,detailGets=0
+  let busy=false,deny=false,extraPage=false,accountGets=0,detailGets=0
   const omitted=new Set(),unsafe=[],external=[],errors=[]
   p.on('pageerror',e=>errors.push(e.message))
   await p.clock.install()
@@ -29,10 +29,12 @@ try{
     const raw=await route.fetch(),data=await raw.json(),first=data.emails?.[0]
     const a={...first,id:A,accountId:personal,originalMessageId:'b'.repeat(32),subject:'Personal stable synthetic A',isRead:true,isNew:false}
     const b={...a,id:B,accountId:support,originalMessageId:'c'.repeat(32),subject:'Support synthetic B'}
+    const extra={...a,id:personal+'~'+'d'.repeat(32)+'~inbox',subject:'Personal frozen extra C'}
     const source=u.searchParams.get('accountId'),session=u.searchParams.get('unreadSession')
     if(busy&&session&&!source)omitted.add(session)
     const partial=!source&&(busy||!!session&&omitted.has(session))
-    return route.fulfill({response:raw,json:{emails:source===personal||partial?[a]:source===support?[b]:[a,b],hasMore:false,nextOffset:2,bylUnreadCounts:partial?{[personal]:4}:{[personal]:4,[support]:3},bylPartialSupport:partial}})
+    const later=extraPage&&!partial&&!source&&Number(u.searchParams.get('offset')||0)>0
+    return route.fulfill({response:raw,json:{emails:later?[extra]:source===personal||partial?[a]:source===support?[b]:[a,b],hasMore:extraPage&&!partial&&!source&&!later,nextOffset:later?3:2,bylUnreadCounts:partial?{[personal]:4}:{[personal]:4,[support]:3},bylPartialSupport:partial,bylPartialSupportAccountId:partial?support:undefined}})
    }
    if(u.pathname==='/api/emails/'+A){
     detailGets++
@@ -74,12 +76,23 @@ try{
   await p.goto(base+'?view=new&emailId='+A)
   await until(async()=>await p.getByText('Support synthetic B',{exact:true}).count()>0,'fresh visit includes authorized recovered source')
   assert.equal(await p.getByTestId('byl-partial-support-list').count(),0)
+  extraPage=true
+  await p.goto(base+'?view=new')
+  const loadMore=p.getByRole('button',{name:'加载更多邮件',exact:true})
+  await until(async()=>await loadMore.count()>0||await p.getByText('Personal frozen extra C',{exact:true}).count()>0,'load-more available')
+  if(await loadMore.count())await loadMore.first().click({timeout:3000}).catch(()=>undefined)
+  await until(async()=>await p.getByText('Personal frozen extra C',{exact:true}).count()>0,'later frozen personal page')
+  busy=true
+  await tick()
+  await p.getByTestId('byl-partial-support-list').waitFor({state:'attached',timeout:15000})
+  assert.equal(await p.getByText('Personal frozen extra C',{exact:true}).count(),1,'busy source must not hide already loaded disjoint frozen row')
+  assert.equal(await p.getByText('Support synthetic B',{exact:true}).count(),0)
   deny=true
   await tick()
   await until(async()=>await body.count()===0,'unknown/denied directory clears original')
   assert.equal(await p.getByTestId('byl-inert-body-preview').count(),0)
   assert(!unsafe.length,JSON.stringify(unsafe));assert(!external.length);assert(!errors.length,errors.join(';'))
-  console.log(JSON.stringify({mode,personalReadableDuringSupportBusy:true,disjointNoRefetch:true,incompleteCount:true,partialNoFalseComplete:true,bulkDisabled:true,omittedSourceFrozen:true,sourceRecoveredOnNewVisit:true,unknownDenies:true,apiWrites:0,external:0,errors:0}))
+  console.log(JSON.stringify({mode,personalReadableDuringSupportBusy:true,disjointNoRefetch:true,incompleteCount:true,partialNoFalseComplete:true,bulkDisabled:true,omittedSourceFrozen:true,sourceRecoveredOnNewVisit:true,previouslyLoadedPersonalPagePreserved:true,unknownDenies:true,apiWrites:0,external:0,errors:0}))
   await p.unrouteAll({behavior:'wait'});await p.close()
  }
 }finally{await browser.close()}

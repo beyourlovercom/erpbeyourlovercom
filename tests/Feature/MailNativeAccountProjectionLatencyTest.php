@@ -194,11 +194,27 @@ final class MailNativeAccountProjectionLatencyTest extends TestCase
         $this->assertTrue($same['bylPartialSupport']);
         $this->assertSame([$m1], array_column($same['emails'], 'originalMessageId'));
         $this->assertSame(0, $supportReadCalls, 'recovering provider must not expand frozen visit');
+        try {
+            $request(fn () => $reader->list($actor, [...$visit, 'accountId' => $support]));
+            $this->fail('a filtered request must not circumvent the omitted shared membership sentinel');
+        } catch (HttpExceptionInterface $e) {
+            $this->assertSame(503, $e->getStatusCode());
+        }
+        $this->assertSame(0, $supportReadCalls);
         $fresh = $request(fn () => $reader->list($actor, [...$visit, 'unreadSession' => str_repeat('d', 32)]));
         $this->assertArrayNotHasKey('bylPartialSupport', $fresh);
         $this->assertCount(2, $fresh['emails']);
         $this->assertSame([$personal => 1, $support => 1], $fresh['bylUnreadCounts']);
         $this->assertGreaterThan(0, $supportReadCalls);
+        $alreadyCaptured = [...$visit, 'unreadSession' => str_repeat('d', 32)];
+        $busy = 'archive_busy';
+        $temporarilyPartial = $request(fn () => $reader->list($actor, $alreadyCaptured));
+        $this->assertTrue($temporarilyPartial['bylPartialSupport']);
+        $this->assertSame([$m1], array_column($temporarilyPartial['emails'], 'originalMessageId'));
+        $busy = '';
+        $recoveredCaptured = $request(fn () => $reader->list($actor, $alreadyCaptured));
+        $this->assertArrayNotHasKey('bylPartialSupport', $recoveredCaptured);
+        $this->assertSame(array_column($fresh['emails'], 'id'), array_column($recoveredCaptured['emails'], 'id'));
         $busySearch = true;
         $mid = $request(fn () => $reader->list($actor, ['view' => 'new']));
         $this->assertTrue($mid['bylPartialSupport']);
