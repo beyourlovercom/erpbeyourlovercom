@@ -161,6 +161,7 @@ function accountTooltip(account: AccountSummary) {
 }
 
 async function logout() {
+  clearMailboxClientCache()
   try {
     await $fetch('/api/auth/logout', { method: 'POST' })
   } catch {

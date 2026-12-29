@@ -97,7 +97,7 @@ const {
   refreshMailboxState,
   restartUnreadSession,
   refreshDetail,
-  detailPending,
+  detailPending, detailVerified, detailError, cachedBodyPreview,
   isRefreshingBootCache,
   accounts,
   selectedAccount,
@@ -134,12 +134,12 @@ const {
   resetAdvancedFilters,
 } = useMailbox()
 const businessCache = shallowRef<EmailDetail|null>(null)
-watch([selectedEmail,selectedEmailId,detailPending],()=>{
+watch([selectedEmail,selectedEmailId,detailVerified],()=>{
   const e=selectedEmail.value as EmailDetail|null
-  if(businessCache.value?.id!==selectedEmailId.value)businessCache.value=null
-  if(e?.id===selectedEmailId.value && !detailPending.value && (e?.bylCanManageBusiness||e?.bylOrders?.length||e?.bylTicket?.tickets?.length||e?.bylBusinessUnavailable)) businessCache.value=e
+  if(!detailVerified.value||businessCache.value?.id!==selectedEmailId.value)businessCache.value=null
+  if(e?.id===selectedEmailId.value && detailVerified.value && (e?.bylCanManageBusiness||e?.bylOrders?.length||e?.bylTicket?.tickets?.length||e?.bylBusinessUnavailable)) businessCache.value=e
 },{immediate:true,flush:'sync'})
-const businessSource = computed(()=>businessCache.value?.id===selectedEmailId.value?businessCache.value:null)
+const businessSource = computed(()=>detailVerified.value&&businessCache.value?.id===selectedEmailId.value?businessCache.value:null)
 
 watch(selectedEmailId, () => { businessDrawer.value=false }, {flush:'sync'})
 
@@ -370,7 +370,7 @@ function backToList() {
 
 async function handleDeleteSelectedEmail() {
   const email = selectedEmail.value
-  if (!email) return
+  if (!detailVerified.value || !email) return
   const confirmed = await confirmDialog({
     title: '删除邮件',
     description: `确定删除「${email.subject || '(无主题)'}」吗？`,
@@ -378,7 +378,7 @@ async function handleDeleteSelectedEmail() {
     cancelText: '取消',
     variant: 'destructive',
   })
-  if (!confirmed) return
+  if (!confirmed || !detailVerified.value || selectedEmail.value?.id!==email.id) return
   await updateSelectedEmail({ isDeleted: true })
   showToast('邮件已删除')
   if (mobilePane.value === 'detail') {
@@ -448,10 +448,10 @@ function stepEmail(delta: number) {
 
 async function handleQuickReply(bodyText: string,sourceId:string,confirmedRecipient:string): Promise<boolean> {
   const email=selectedEmail.value
-  if(!email||email.id!==sourceId||selectedEmailId.value!==sourceId||detailPending.value||!bodyText.trim()||activeMailAccount.value?.access?.canSend!==true)return false
+  if(!email||email.id!==sourceId||selectedEmailId.value!==sourceId||!detailVerified.value||detailPending.value||!bodyText.trim()||activeMailAccount.value?.access?.canSend!==true)return false
   const target='bylReplyTarget' in email?email.bylReplyTarget:null
   if(!target||target!==confirmedRecipient){showToast('原件回复地址无法核实，请人工核对。');return false}
-  const stillCurrent=()=>selectedEmailId.value===sourceId&&selectedEmail.value?.id===sourceId&&activeMailAccount.value?.id===email.accountId&&activeMailAccount.value?.access?.canSend===true
+  const stillCurrent=()=>selectedEmailId.value===sourceId&&selectedEmail.value?.id===sourceId&&detailVerified.value&&activeMailAccount.value?.id===email.accountId&&activeMailAccount.value?.access?.canSend===true
   const subject=/^re:/i.test(email.subject||'')?email.subject:`Re: ${email.subject||'(无主题)'}`
   type Draft={id:string,revision:number,sendState:string,to?:string,cc?:string,bcc?:string,bodyText?:string,bodyHtml?:string,quoteHtml?:string,quoteText?:string,includeSignature?:boolean,kind?:'compose'|'reply'|'forward',sourceNativeId?:string}
   try{
@@ -523,11 +523,11 @@ function handleKeydown(event: KeyboardEvent) {
     event.preventDefault()
     mailDetailRef.value?.focusReply?.()
   } else if (event.key === 's' || event.key === 'S') {
-    void toggleFlag()
+    if(detailVerified.value)void toggleFlag()
   } else if (event.key === 'u' || event.key === 'U') {
-    void markUnread()
+    if(detailVerified.value)void markUnread()
   } else if (event.key === 'e' || event.key === 'E') {
-    void archiveEmail()
+    if(detailVerified.value)void archiveEmail()
   } else if (event.key === '/') {
     event.preventDefault()
     mailListRef.value?.focusSearch?.()
@@ -676,7 +676,7 @@ onBeforeUnmount(() => {
           :selected-email="selectedEmail"
           :ticket-history="selectedTicketHistory"
           :selected-account="activeMailAccount"
-          :detail-pending="detailPending"
+          :detail-pending="detailPending" :detail-verified="detailVerified" :detail-error="!!detailError" :cached-body-preview="cachedBodyPreview"
           :business-available="!!businessSource"
           :business-expanded="showBusinessPanel"
           @toggle-business="showBusinessPanel ? collapseBusiness() : expandBusiness()"
@@ -708,7 +708,7 @@ onBeforeUnmount(() => {
           ERP 关联业务 <button v-if="!businessDesktop" class="rounded-lg border border-border px-3 py-1.5 text-xs" type="button" aria-label="返回邮件" @click="collapseBusiness">返回邮件</button>
         </header>
         <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3">
-          <BylBusinessPanel :key="businessSource.id" :source="businessSource" :disabled="detailPending" @changed="refreshDetail()" />
+          <BylBusinessPanel :key="businessSource.id" :source="businessSource"  :disabled="!detailVerified || detailPending" @changed="refreshDetail()" />
         </div>
       </aside>
     </div>

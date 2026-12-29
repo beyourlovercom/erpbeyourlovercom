@@ -1,5 +1,7 @@
 import { useDebounceFn, useIntervalFn } from '@vueuse/core'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import DOMPurify from 'dompurify'
+import { bodyPreviewScope, InertBodyPreviewCache, type BodyPreview } from '~/lib/inert-body-preview-cache'
 import { getErrorMessage } from '~/composables/useMailFormatters'
 import { textToHtml } from '~/composables/compose-utils'
 import { failedSyncPoll, requestFolderSync, successfulSyncPoll, summarizeSyncAttempts, type SyncReceipt, type SyncStatus } from '~/lib/sync-receipts'
@@ -149,7 +151,9 @@ function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' 
   }
 }
 
+const activeBodyPreviewClearers=new Set<()=>void>()
 export function clearMailboxClientCache() {
+  for(const clear of activeBodyPreviewClearers)clear()
   if (!import.meta.client) return
   try {
     // 缓存里含主题/发件人/摘要，登出必须清除，否则共享浏览器上下一用户会看到上一用户的邮件。
@@ -440,18 +444,63 @@ export function useMailbox() {
   const senderGroups = computed(() => senderGroupsFetch.data.value?.senders ?? [])
   const senderGroupsPending = senderGroupsFetch.pending
 
+  // Separate bounded body-only cache. No cached detail or permission data enters the live API model.
+  const bodyCache=new InertBodyPreviewCache()
+  const bodyPreview=shallowRef<BodyPreview|null>(null)
+  const verifiedSource=shallowRef<{id:string,actor:string,epoch:number}|null>(null)
+  const pageVisible=ref(typeof document==='undefined'||document.visibilityState==='visible')
+  let previewTimer:ReturnType<typeof setTimeout>|undefined
+  let bodyScope=bodyPreviewScope(currentAuthUserId(),selectedEmailId.value)
+  let cacheEpoch=0, detailRun=0
+  let pendingDetailRequest:Promise<EmailDetailResponse>|null=null
+  function clearActivePreview(){
+    if(previewTimer)clearTimeout(previewTimer)
+    bodyPreview.value=null
+  }
+  function clearBodyCache(){
+    cacheEpoch++;bodyCache.clear();clearActivePreview();verifiedSource.value=null
+  }
+  function showCachedBody(id:string){
+    clearActivePreview()
+    const scope=bodyPreviewScope(currentAuthUserId(),id)
+    if(!pageVisible.value||!scope||scope!==bodyScope)return
+    const cached=bodyCache.get(scope+':'+id)
+    if(!cached)return
+    bodyPreview.value=cached
+    previewTimer=setTimeout(()=>{if(bodyPreview.value===cached)clearActivePreview()},Math.max(0,cached.expiresAt-Date.now()))
+  }
+  function inertMarkup(email:EmailDetail){
+    const html=email.bodyHtml?.trim()||textToHtml(email.bodyText??'')
+    if(!html||html.length>1024*1024)return ''
+    // Static structural markup only: absolutely no attributes, URLs, media, style or links.
+    return DOMPurify.sanitize(html,{
+      ALLOWED_TAGS:['p','div','span','br','hr','table','thead','tbody','tfoot','tr','td','th','strong','b','em','i','u','s','blockquote','ul','ol','li','pre','code','h1','h2','h3','h4','h5','h6'],
+      ALLOWED_ATTR:[],ALLOW_DATA_ATTR:false,ALLOW_ARIA_ATTR:false,
+      FORBID_TAGS:['script','style','svg','math','iframe','form','object','embed','img','video','audio','link','meta','input','button'],
+    })
+  }
   const selectedEmailFetch = useAsyncData<EmailDetailResponse | null>(
     'selected-email',
     async () => {
-      if (!selectedEmailId.value) {
-        return null
-      }
-
-      return await $fetch<EmailDetailResponse>(`/api/emails/${selectedEmailId.value}`, {
-        query: remoteImagesEnabledEmailIds.value.has(selectedEmailId.value)
-          ? { loadImages: 'true' }
-          : undefined,
+      const id=selectedEmailId.value,actor=currentAuthUserId(),epoch=cacheEpoch,run=++detailRun
+      verifiedSource.value=null
+      if (!id) { clearActivePreview();return null }
+      if(!pageVisible.value)return null
+      showCachedBody(id)
+      const work=$fetch<EmailDetailResponse>(`/api/emails/${id}`, {
+        query: remoteImagesEnabledEmailIds.value.has(id) ? { loadImages:'true' } : undefined,
       })
+      pendingDetailRequest=work
+      const result=await work
+      // The compatibility layer independently rejects stale request results.
+      // Never let a stale response repopulate even the separate preview cache.
+      if(run!==detailRun||id!==selectedEmailId.value||actor!==currentAuthUserId()||epoch!==cacheEpoch||!pageVisible.value)return null
+      if(!actor||result.email?.id!==id||result.email.accountId!==id.split('~')[0])throw new Error('邮件原件校验失败')
+      verifiedSource.value={id,actor,epoch}
+      clearActivePreview()
+      const scope=bodyPreviewScope(actor,id)
+      if(scope&&scope===bodyScope){try{bodyCache.put(scope+':'+id,inertMarkup(result.email))}catch{/* no preview on sanitizer failure */}}
+      return result
     },
     {
       watch: [selectedEmailId, remoteImagesRefreshKey],
@@ -495,7 +544,7 @@ export function useMailbox() {
   const [
     { data: accountsData, pending: accountsPending, error: accountsError, refresh: refreshAccounts },
     { data: emailsData, pending: emailsPending, refresh: refreshEmails },
-    { data: selectedEmailData, pending: detailPending, refresh: refreshDetail },
+    { data: selectedEmailData, pending: detailPending, error: detailError, refresh: refreshDetail },
     { data: ticketHistoryData, refresh: refreshTicketHistory },
     { data: foldersData, refresh: refreshFolders },
   ] = [accountsFetch, emailsFetch, selectedEmailFetch, ticketHistoryFetch, foldersFetch]
@@ -523,6 +572,60 @@ export function useMailbox() {
   const accounts = computed(() => accountsError.value ? [] : (accountsData.value?.accounts ?? []).map(account => ({
     ...account, unreadCount: account.bylUnreadAvailable === false ? null : unreadCounts.value[account.id] ?? null,
   })))
+
+  const detailVerified=computed(()=>{
+    const key=verifiedSource.value,id=selectedEmailId.value
+    return !!(key&&id&&key.id===id&&key.actor===currentAuthUserId()&&key.epoch===cacheEpoch&&pageVisible.value&&!detailPending.value&&!detailError.value&&selectedEmailData.value?.email?.id===id&&accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true))
+  })
+  const cachedBodyPreview=computed(()=>!detailVerified.value&&!detailError.value&&pageVisible.value?bodyPreview.value?.html??'':'')
+  function invalidateBodyScope(clearDetail=true){
+    clearBodyCache()
+    if(clearDetail)selectedEmailData.value=null
+  }
+  watch(selectedEmailId,(id)=>{
+    detailRun++
+    const scope=bodyPreviewScope(currentAuthUserId(),id)
+    verifiedSource.value=null
+    clearActivePreview()
+    if(scope!==bodyScope||!scope){clearBodyCache();bodyScope=scope}
+    if(id&&scope&&accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true))showCachedBody(id)
+  },{flush:'sync'})
+  watch(detailError,(error)=>{if(error)invalidateBodyScope()},{flush:'sync'})
+  watch(currentAuthUserId,(actor,previous)=>{
+    if(actor===previous)return
+    invalidateBodyScope()
+    bodyScope=bodyPreviewScope(actor,selectedEmailId.value)
+    if(actor&&selectedEmailId.value&&pageVisible.value)void refreshDetail().catch(()=>undefined)
+  },{flush:'sync'})
+  watch(selectedAccountId,(id,previous)=>{
+    if(!previous||id===previous)return
+    // A mailbox switch cannot retain previously opened body markup.
+    invalidateBodyScope()
+    bodyScope=bodyPreviewScope(currentAuthUserId(),selectedEmailId.value)
+  },{flush:'sync'})
+  watch(accounts,(list)=>{
+    const id=selectedEmailId.value
+    if(id&&!list.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true)&&!accountsPending.value)invalidateBodyScope()
+  },{flush:'sync'})
+  function onBodyVisibility(){
+    pageVisible.value=document.visibilityState==='visible'
+    if(!pageVisible.value){
+      // Keep current-source identity/recipient for an active draft, not its body or attachments.
+      clearBodyCache()
+      const current=selectedEmailData.value
+      if(current?.email)selectedEmailData.value={...current,email:{...current.email,bodyHtml:null,bodyText:'',attachments:[],remoteImages:[]}}
+    }else if(selectedEmailId.value)void refreshDetail().catch(()=>undefined)
+  }
+  const purgeOnLogout=()=>invalidateBodyScope()
+  activeBodyPreviewClearers.add(purgeOnLogout)
+  if(import.meta.client){
+    document.addEventListener('visibilitychange',onBodyVisibility)
+    window.addEventListener('pagehide',purgeOnLogout)
+  }
+  onScopeDispose(()=>{
+    clearBodyCache();activeBodyPreviewClearers.delete(purgeOnLogout)
+    if(import.meta.client){document.removeEventListener('visibilitychange',onBodyVisibility);window.removeEventListener('pagehide',purgeOnLogout)}
+  })
 
   watch(
     [accounts, accountsPending, accountsError],
@@ -677,7 +780,7 @@ export function useMailbox() {
   ))
   const emailBodyHtml = computed(() => {
     const email = selectedEmail.value
-    if (!email) {
+    if (!email || !detailVerified.value) {
       return ''
     }
 
@@ -917,7 +1020,7 @@ export function useMailbox() {
     folder?: string
     labels?: string[]
   }) {
-    if (!selectedEmail.value) {
+    if (!detailVerified.value || !selectedEmail.value) {
       return
     }
 
@@ -990,9 +1093,11 @@ export function useMailbox() {
       ticketHistoryData.value = { history: [] }
     }
     selectedEmailId.value = email.id
-    if (isSameId && (!selectedEmailData.value || selectedEmailData.value.email?.id !== email.id)) {
-      void refreshDetail().catch(() => undefined)
-    }
+    if (isSameId && !detailPending.value)void refreshDetail().catch(()=>undefined)
+    await nextTick()
+    try{if(pendingDetailRequest)await pendingDetailRequest}catch{return}
+    await nextTick()
+    if(selectedEmailId.value!==email.id||!detailVerified.value)return
 
     const account = accounts.value.find(item => item.id === email.accountId)
     if (account?.access?.canWrite === false) return
@@ -1004,7 +1109,7 @@ export function useMailbox() {
         method: 'PATCH',
         body: { isRead: true, isNew: false },
       }).catch((error) => {
-        restoreMailboxSnapshot(snapshot)
+        if(selectedEmailId.value===email.id&&detailVerified.value)restoreMailboxSnapshot(snapshot)
         operationNotice.value = `已读状态更新失败：${getErrorMessage(error)}`
         return null
       })
@@ -1133,7 +1238,7 @@ export function useMailbox() {
   }
 
   async function loadRemoteImagesForSelectedEmail() {
-    if (!selectedEmail.value) {
+    if (!detailVerified.value || !selectedEmail.value) {
       return
     }
 
@@ -1143,7 +1248,7 @@ export function useMailbox() {
   }
 
   async function alwaysLoadRemoteImagesForSelectedEmail(scope: 'sender' | 'account') {
-    if (!selectedEmail.value) {
+    if (!detailVerified.value || !selectedEmail.value) {
       return
     }
 
@@ -1168,7 +1273,7 @@ export function useMailbox() {
 
   const markUnread = async () => updateSelectedEmail({ isRead: false })
   const toggleFlag = async () => updateSelectedEmail({ isFlagged: !selectedEmail.value?.isFlagged })
-  const archiveEmail = async () => {operationNotice.value='原邮件服务未授权归档。'}
+  const archiveEmail = async () => {if(detailVerified.value)operationNotice.value='原邮件服务未授权归档。'}
 
   const syncStatus=ref<Record<string,SyncStatus>>({})
   let syncGeneration=0
@@ -1272,7 +1377,7 @@ export function useMailbox() {
 
   function replyToSelectedEmail(initialBodyText?: string) {
     const email = selectedEmail.value
-    if (!email) {
+    if (!detailVerified.value || !email) {
       return
     }
 
@@ -1359,7 +1464,7 @@ export function useMailbox() {
     refreshMailboxState,
     restartUnreadSession,
     refreshDetail,
-    detailPending,
+    detailPending, detailVerified, detailError, cachedBodyPreview,
     isRefreshingBootCache,
     accounts,
     selectedAccount,
