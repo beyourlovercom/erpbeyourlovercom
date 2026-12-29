@@ -1,0 +1,38 @@
+name: Analytics native Windows artifact (isolated)
+on:
+  push:
+    branches: [andy/analytics-native-windows-artifact]
+    paths:
+      - '.github/workflows/analytics-native-windows-artifact.yml'
+      - 'ops/analytics-native-windows-artifact/**'
+permissions:
+  contents: read
+concurrency:
+  group: analytics-native-windows-artifact
+  cancel-in-progress: true
+jobs:
+  native-windows-build:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+      - name: Build pinned upstream and test extracted self-contained artifact
+        shell: pwsh
+        run: ./ops/analytics-native-windows-artifact/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: umami-3.5.1-native-launch-windows-x64
+          path: |
+            artifact-out/umami-native-windows-x64.tar.gz
+            artifact-out/manifest.json
+            artifact-out/file-sha256.txt
+            artifact-out/native-evidence.json
+            artifact-out/native-mfa-evidence.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
