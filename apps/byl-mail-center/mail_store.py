@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS audit_event (
  id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, mailbox_id TEXT NOT NULL,
  action TEXT NOT NULL, object_id TEXT NOT NULL, at INTEGER NOT NULL
 );
+-- Exact lookup of a terminal outbox event, including existing v2 databases.
+CREATE INDEX IF NOT EXISTS audit_outbox_receipt_idx
+ ON audit_event(actor,mailbox_id,action,object_id);
 """
 
 def canonical(value):
@@ -461,6 +464,57 @@ class Store:
             if not row:
                 raise KeyError("not found")
             return row[0]
+
+    def operation_receipt_capability(self, actor, mailbox):
+        # A new native sender must negotiate this capability before posting.
+        # Existing settings and legacy outbox projections stay unchanged.
+        checked_id(actor)
+        checked_id(mailbox)
+        with self.tx() as c:
+            self.require(c, actor, mailbox, "can_read")
+            self.require(c, actor, mailbox, "can_send")
+            # Latest bounded receipts are metadata-only and scoped to this actor.
+            rows = c.execute(
+                "SELECT id,state FROM outbox WHERE mailbox_id=? AND actor=? ORDER BY rowid DESC LIMIT 20",
+                (mailbox, actor)
+            ).fetchall()
+            return {"operation_receipt": True, "version": 1,
+                    "items": [self._operation_projection(c, actor, mailbox, job, state)
+                              for job, state in rows]}
+
+    @staticmethod
+    def _operation_projection(c, actor, mailbox, job, state):
+        accepted_at = None
+        if state == "accepted":
+            # Store.finish() writes the state and exact accepted audit event
+            # in the same transaction. Historical rows with missing or
+            # ambiguous audit evidence do not acquire an invented date.
+            evidence = c.execute(
+                "SELECT at FROM audit_event WHERE actor=? AND mailbox_id=? "
+                "AND action='accepted' AND object_id=? LIMIT 2",
+                (actor, mailbox, job)
+            ).fetchall()
+            if len(evidence) == 1 and valid_arrival(evidence[0][0]):
+                accepted_at = evidence[0][0]
+        return {"id": job, "state": state, "accepted_at": accepted_at}
+
+    def operation_receipt(self, actor, mailbox, operation):
+        # The native adapter records a cryptographically random operation key
+        # before its single submit. This is a read-back only, never an enqueue.
+        checked_id(actor)
+        checked_id(mailbox)
+        if not isinstance(operation, str) or not re.fullmatch(r"[a-f0-9]{64}", operation):
+            raise ValueError("invalid operation key")
+        with self.tx() as c:
+            self.require(c, actor, mailbox, "can_read")
+            self.require(c, actor, mailbox, "can_send")
+            row = c.execute(
+                "SELECT id,state FROM outbox WHERE mailbox_id=? AND actor=? AND idem=?",
+                (mailbox, actor, operation)
+            ).fetchone()
+            if not row:
+                raise KeyError("not found")
+            return self._operation_projection(c, actor, mailbox, *row)
 
     def observe_epoch(self, mailbox, folder, epoch, since_date):
         if not isinstance(folder, str) or not folder or len(folder) > 255 or type(epoch) is not int or epoch <= 0:

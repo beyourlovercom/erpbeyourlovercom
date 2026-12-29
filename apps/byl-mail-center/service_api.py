@@ -142,8 +142,12 @@ class Service:
                 payload = prepare(data["message"], parent)
                 job = self.store.enqueue(actor, mailbox, data["idempotency_key"], payload, configured_only=True)
                 return 202, {"id": job, "status": self._safe_enqueue_status(actor, mailbox, job)}
+            if len(parts) == 6 and method == "GET" and action == "outbox" and parts[5] == "operations":
+                return 200, self.store.operation_receipt_capability(actor, mailbox)
             if len(parts) == 6 and method == "GET" and action == "outbox":
                 return 200, {"id": checked_id(parts[5]), "status": self.store.state(actor, mailbox, parts[5])}
+            if len(parts) == 7 and method == "GET" and action == "outbox" and parts[5] == "operations":
+                return 200, self.store.operation_receipt(actor, mailbox, parts[6])
             if len(parts) == 5 and method == "GET" and action == "messages":
                 return 200, {"messages": self.store.list_messages(actor, mailbox)}
             if len(parts) == 6 and method == "GET" and action == "messages":
