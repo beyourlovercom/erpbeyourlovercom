@@ -57,6 +57,13 @@ final class AnalyticsEntryController
         $url = self::nativeEntryUrl();
         abort_if($url === null, 404);
 
+        if (config('analytics-native.auto_login_enabled') === true && (string) $request->user()->getKey() === '1') {
+            if ($request->header('X-Inertia')) {
+                return response('', 409, ['X-Inertia-Location' => '/ana/native', 'Cache-Control' => 'private, no-store']);
+            }
+            return $this->launch($request, $url);
+        }
+
         // The verified private host requires its own identity gate and native
         // Umami login; this launch endpoint never issues a token or bypasses it.
         $headers = ['Cache-Control' => 'private, no-store, max-age=0', 'Referrer-Policy' => 'no-referrer', 'X-Robots-Tag' => 'noindex, nofollow'];
@@ -64,6 +71,44 @@ final class AnalyticsEntryController
             return response('', 409, $headers + ['X-Inertia-Location' => $url]);
         }
         return redirect()->away($url, 302, $headers);
+    }
+
+    private function launch(Request $request, string $url): Response
+    {
+        $user = $request->user();
+        $nativeId = config('analytics-native.auto_login_native_id');
+        $keyPath = config('analytics-native.auto_login_key_path');
+        abort_unless((string) $user->getKey() === '1' && is_string($nativeId)
+            && preg_match('/^[a-f0-9-]{36}$/D', $nativeId) === 1
+            && is_string($keyPath) && is_file($keyPath) && is_readable($keyPath), 503);
+        $key = file_get_contents($keyPath);
+        abort_unless(is_string($key) && strlen($key) === SODIUM_CRYPTO_SIGN_SECRETKEYBYTES, 503);
+        $b64 = static fn (string $bytes): string => rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
+        $now = (int) floor(microtime(true) * 1000);
+        $origin = rtrim($url, '/');
+        $claims = [
+            'v' => 1, 'aud' => 'andy-analytics-native', 'actor' => 1,
+            'nativeId' => $nativeId, 'host' => $origin, 'iat' => $now,
+            'exp' => $now + 30000, 'jti' => (string) \Illuminate\Support\Str::uuid(),
+        ];
+        $raw = $b64(json_encode($claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+        $ticket = $raw.'.'.$b64(sodium_crypto_sign_detached($raw, $key));
+        sodium_memzero($key);
+        $nonce = base64_encode(random_bytes(18));
+        $action = htmlspecialchars($origin.'/andy-native-launch', ENT_QUOTES, 'UTF-8');
+        $value = htmlspecialchars($ticket, ENT_QUOTES, 'UTF-8');
+        $html = '<!doctype html><meta charset="utf-8"><title>Andy Analytics OS</title>'
+            .'<form id="launch" method="post" action="'.$action.'"><input type="hidden" name="ticket" value="'.$value.'">'
+            .'<noscript><button type="submit">打开分析系统</button></noscript></form>'
+            .'<script nonce="'.$nonce.'">document.getElementById("launch").submit();</script>';
+        return response($html, 200, [
+            'Content-Type' => 'text/html; charset=UTF-8',
+            'Cache-Control' => 'private, no-store, max-age=0',
+            'Referrer-Policy' => 'strict-origin-when-cross-origin',
+            'X-Robots-Tag' => 'noindex, nofollow',
+            'X-Content-Type-Options' => 'nosniff',
+            'Content-Security-Policy' => "default-src 'none'; script-src 'nonce-{$nonce}'; form-action {$origin}; frame-ancestors 'none'; base-uri 'none'",
+        ]);
     }
 
     public function __invoke(Request $request): Response
