@@ -96,6 +96,16 @@ final class GlobalSearchV1Test extends TestCase
         $inventoryGroup = collect($inventory->json('groups'))->firstWhere('key', 'inventory');
         self::assertStringContainsString('/inventory/products?search=VA617A', $inventoryGroup['items'][0]['href']);
         self::assertStringContainsString('供应商可用 4', $inventoryGroup['items'][0]['subtitle']);
+        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)
+            ->update(['provider_stock_state'=>'read_failed']);
+        $failed = $this->actingAs($user)->getJson('/search/global?q=VA617A')->assertOk();
+        $failedLabel = collect($failed->json('groups'))->firstWhere('key', 'inventory')['items'][0]['subtitle'];
+        self::assertStringContainsString('供应商可用 4 · 最近同步失败', $failedLabel);
+        WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)
+            ->update(['provider_stock_state'=>'identity_invalidated']);
+        $invalid = $this->actingAs($user)->getJson('/search/global?q=VA617A')->assertOk();
+        self::assertStringContainsString('供应商可用 未核实',
+            collect($invalid->json('groups'))->firstWhere('key', 'inventory')['items'][0]['subtitle']);
 
         $dbid = $this->actingAs($user)->getJson('/search/global?q=dbid:'.$order->id)->assertOk();
         self::assertSame('/orders/'.$order->id, collect($dbid->json('groups'))->firstWhere('key', 'orders')['items'][0]['href']);
