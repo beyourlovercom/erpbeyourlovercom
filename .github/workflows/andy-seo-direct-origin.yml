@@ -38,10 +38,11 @@ jobs:
           vendor/bin/pint --test app/Modules/Marketing/Application/SeoDirectAuthority.php app/Modules/Marketing/Experience/Controllers/SeoDirectControlController.php app/Modules/Marketing/Experience/Controllers/SeoNativeEntryController.php app/Modules/Marketing/Experience/Controllers/SeoSsoGatewayController.php app/Modules/Marketing/Experience/Routes/web.php config/seo-sso.php tests/Feature/AndySeoDirectAuthorityTest.php
       - name: Local auth and proof, heartbeat, PHP contract, isolated real Chromium
         run: |
-          node --test ops/seo-sso/direct/direct-auth.test.mjs ops/seo-sso/direct/test-gateway.mjs
+          node --test ops/seo-sso/direct/direct-auth.test.mjs ops/seo-sso/direct/test-gateway.mjs ops/seo-sso/direct/static-cache.test.mjs
           node ops/seo-sso/r9/test-bridge.mjs
           python3 ops/seo-sso/r9/run-dispatcher-fixture.py
           node ops/seo-sso/direct/test-browser.mjs
+          node ops/seo-sso/direct/test-private-static-browser.mjs
       - name: Parse Windows task registration, no execution
         shell: pwsh
         run: |

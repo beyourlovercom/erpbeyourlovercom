@@ -2,6 +2,7 @@ import http from 'node:http';
 import {readFileSync} from 'node:fs';
 import {createPublicKey} from 'node:crypto';
 import {DirectAuth} from './direct-auth.mjs';
+import {versionedStaticCode,privateStaticHeaders} from './static-cache.mjs';
 
 const HOST='seo.beyourlover.com', ORIGIN='https://'+HOST, ERP='https://erp.beyourlover.com';
 const CONTROL=ERP+'/internal/seo-direct/projection';
@@ -90,6 +91,17 @@ export function createHandler({auth,upstream,proof,controlStatus=()=>({})}){
     if(cookies.length===1)h['set-cookie']=cookies;
     const len=r.headers['content-length'];if(len&&(!/^\d+$/.test(len)||Number(len)>12*1024*1024)){r.resume();return deny(res,502)}
     if(len)h['content-length']=len;
+    // Only a trusted, authorized GET to an exact versioned static code file may
+    // be privately cached. Hash the delivered bytes, not merely the URL.
+    const version=versionedStaticCode(raw,method,status,r.headers);
+    if(version){
+     let size=0;const chunks=[];
+     r.on('data',b=>{size+=b.length;if(size>2*1024*1024){r.destroy();deny(res,502)}else chunks.push(b)});
+     r.on('error',()=>{if(!res.writableEnded)deny(res,502)});
+     r.on('end',()=>{if(res.writableEnded)return;const bytes=Buffer.concat(chunks);
+      res.writeHead(status,{...BASE,...h,...privateStaticHeaders(version,bytes)});res.end(bytes)});
+     return;
+    }
     res.writeHead(status,{...BASE,...h});
     let size=0;r.on('data',b=>{size+=b.length;if(size>12*1024*1024){r.destroy();res.destroy()}});
     r.on('error',()=>res.destroy());r.pipe(res);
