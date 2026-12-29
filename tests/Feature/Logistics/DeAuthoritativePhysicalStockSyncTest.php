@@ -72,6 +72,35 @@ final class DeAuthoritativePhysicalStockSyncTest extends TestCase
             ->where('warehouse_id', $de->id)->where('product_id', $product->id)->count());
     }
 
+    public function test_unchanged_verified_de_stock_refreshes_absolute_clock_not_quantity_ledger(): void
+    {
+        $mysql = DB::connection()->getDriverName() === 'mysql';
+        $original = $mysql ? DB::scalar('SELECT @@session.time_zone') : null;
+        if ($mysql) DB::statement("SET time_zone = '-08:00'");
+        try {
+            config()->set('xlwms.de_authoritative_auto_apply_enabled', true);
+            $de = Warehouse::query()->where('code','DE')->firstOrFail();
+            $p = Product::query()->create(['sku'=>'DE-CLOCK-UNCHANGED','name'=>'Owned']);
+            $stock = WarehouseInventory::query()->create(['warehouse_id'=>$de->id, 'product_id'=>$p->id,
+                'quantity_on_hand'=>8,'quantity_reserved'=>0,'provider_available_quantity'=>7,'provider_stock_synced_at'=>now()->subHours(5)]);
+            $updatedAt = $stock->fresh()->getRawOriginal('updated_at');
+            $this->freezeSecond();
+            $snapshot = $this->snapshot($de, [['sku'=>$p->sku,'product_id'=>$p->id,'status'=>'matched','qoh'=>8,'available'=>7,'locked'=>1]],1);
+            $r = app(DeAuthoritativePhysicalStockSyncService::class)->reconcileSnapshot($snapshot->id,true);
+            self::assertSame(0,$r['changed_skus']);
+            $row = \App\Modules\Inventory\Infrastructure\UsNyStockClock::withEpoch(WarehouseInventory::query())->whereKey($stock->id)->firstOrFail();
+            self::assertTrue(\App\Modules\Inventory\Infrastructure\UsNyStockClock::fresh($row,'DE'));
+            self::assertSame(now()->getTimestamp(),$mysql ? (int)$row->ny_stock_epoch : $row->provider_stock_synced_at->getTimestamp());
+            self::assertSame($updatedAt,$row->getRawOriginal('updated_at'));
+            self::assertSame(0,DB::table('inventory_adjustments')->where('warehouse_id',$de->id)->count());
+            self::assertSame(7,app(\App\Modules\Inventory\Application\InventoryAvailabilityProjection::class)->forRows(collect([$row]))[$row->id]);
+            if ($mysql) self::assertSame('-08:00',DB::scalar('SELECT @@session.time_zone'));
+        } finally {
+            $this->travelBack();
+            if ($mysql) DB::statement('SET time_zone = ?',[$original]);
+        }
+    }
+
     public function test_default_off_gate_rejects_all_physical_stock_writes(): void
     {
         config()->set('xlwms.de_authoritative_auto_apply_enabled', false);

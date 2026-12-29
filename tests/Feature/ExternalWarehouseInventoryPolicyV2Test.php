@@ -89,6 +89,48 @@ final class ExternalWarehouseInventoryPolicyV2Test extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_all_five_warehouses_decouple_known_numbers_from_every_timestamp(): void
+    {
+        config(['inventory_sku_gate.enabled'=>true]);
+        $actor=$this->actor();
+        foreach(Policy::CODES as $code) {
+            [$w,$p,$stock]=$this->fixture($code,7,8,0);
+            $o=$this->order($w,$p,$actor);
+            $read=fn()=>collect(app(InventoryAvailabilityReader::class)->forProductIds([$p->id])[$p->id])->firstWhere('warehouse_id',$w->id);
+            foreach([now()->subDays(90),now()->addHours(8),null] as $clock) {
+                $stock->forceFill(['provider_stock_synced_at'=>$clock,'provider_stock_state'=>'verified'])->save();
+                $row=$read();
+                self::assertSame(7,$row['quantity_available'],$code);
+                self::assertTrue($row['can_auto_allocate'],$code);
+                self::assertNotNull($row['provider_stock_warning'],$code);
+                self::assertSame([],Policy::advisory($o),$code);
+                self::assertSame([],app(UsNyAllocationReservation::class)->dispatchBlockers($o,$code),$code);
+            }
+            // A failed refresh retains the last actual quantity; explicit identity invalidation does not.
+            Policy::markReadFailure($w->id);
+            self::assertSame(7,$read()['quantity_available'],$code);
+            self::assertTrue($read()['can_auto_allocate'],$code);
+            self::assertStringContainsString('同步失败',$read()['provider_stock_warning']);
+            $stock->refresh()->forceFill(['provider_stock_state'=>'identity_invalidated'])->save();
+            self::assertNull($read()['quantity_available'],$code);
+            self::assertSame(7,$read()['provider_raw_available'],$code);
+            self::assertFalse($read()['can_auto_allocate'],$code);
+            self::assertSame('PROVIDER_STOCK_UNKNOWN',Policy::advisory($o)[0]['code'],$code);
+            self::assertSame([],app(UsNyAllocationReservation::class)->dispatchBlockers($o,$code),$code);
+            $stock->refresh()->forceFill(['provider_stock_state'=>'verified','provider_available_quantity'=>0])->save();
+            self::assertSame(0,$read()['quantity_available'],$code);
+            self::assertSame('PROVIDER_STOCK_LOW',Policy::advisory($o)[0]['code'],$code);
+            self::assertSame([],app(UsNyAllocationReservation::class)->dispatchBlockers($o,$code),$code);
+            $stock->refresh()->forceFill(['provider_stock_state'=>null,'provider_available_quantity'=>null])->save();
+            self::assertNull($read()['quantity_available'],$code);
+            self::assertSame('PROVIDER_STOCK_UNKNOWN',Policy::advisory($o)[0]['code'],$code);
+            self::assertSame([],app(UsNyAllocationReservation::class)->dispatchBlockers($o,$code),$code);
+            self::assertSame(8,$stock->fresh()->quantity_on_hand);
+            self::assertSame(0,$stock->fresh()->quantity_reserved);
+        }
+        Http::assertNothingSent();
+    }
+
     public function test_retirement_migration_keeps_original_holds_raw_stock_and_domestic_history():void
     {
         $actor=$this->actor();

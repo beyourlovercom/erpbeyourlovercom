@@ -53,7 +53,7 @@ final class CanadaPhysicalStockSync
             return UsNyStockClock::utc(fn () => DB::transaction(fn () => $this->reconcile($warehouse, $rows, $apply, $catalog), 3));
         } catch (\Throwable $e) {
             if ($apply && $warehouse) {
-                WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->update(['provider_stock_synced_at' => null]);
+                \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::markReadFailure((int) $warehouse->id);
             }
             throw $e;
         } finally {
@@ -207,7 +207,7 @@ final class CanadaPhysicalStockSync
             $stock ??= new WarehouseInventory(['warehouse_id' => $warehouse->id, 'product_id' => $pid, 'quantity_reserved' => 0]);
             $changed = ! $stock->exists || $before !== $physical || $stock->provider_available_quantity !== $available;
             $stock->forceFill(['quantity_on_hand' => $physical, 'provider_available_quantity' => $available,
-                'provider_stock_synced_at' => now()])->save();
+                'provider_stock_synced_at' => now(), 'provider_stock_state' => 'verified'])->save();
             if ($changed) {
                 DB::table('inventory_adjustments')->insert([
                     'warehouse_id' => $warehouse->id, 'product_id' => $pid, 'warehouse_inventory_id' => $stock->id,
@@ -219,7 +219,7 @@ final class CanadaPhysicalStockSync
         }
         if ($apply) {
             WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
-                ->whereNotIn('product_id', array_keys($plan))->update(['provider_stock_synced_at' => null]);
+                ->whereNotIn('product_id', array_keys($plan))->toBase()->update(['provider_stock_state' => 'identity_invalidated']);
         }
 
         return ['warehouse' => 'CA02', 'mode' => $apply ? 'apply' : 'dry_run', 'rows' => count($rows),

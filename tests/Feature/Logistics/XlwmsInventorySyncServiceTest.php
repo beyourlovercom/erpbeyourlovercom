@@ -463,7 +463,8 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         WarehouseInventory::query()->create(['warehouse_id' => $warehouse->id, 'product_id' => $products[0]->id, 'quantity_on_hand' => 10, 'quantity_reserved' => 0]);
         WarehouseInventory::query()->create(['warehouse_id' => $warehouse->id, 'product_id' => $products[1]->id, 'quantity_on_hand' => 20, 'quantity_reserved' => 0]);
         $otherWarehouse = Warehouse::query()->where('code', 'US-LA')->firstOrFail();
-        WarehouseInventory::query()->create(['warehouse_id' => $otherWarehouse->id, 'product_id' => $products[1]->id, 'quantity_on_hand' => 7, 'quantity_reserved' => 2, 'provider_available_quantity'=>5, 'provider_stock_synced_at'=>now()]);
+        $otherStock = WarehouseInventory::query()->create(['warehouse_id' => $otherWarehouse->id, 'product_id' => $products[1]->id, 'quantity_on_hand' => 7, 'quantity_reserved' => 2, 'provider_available_quantity'=>5]);
+        \App\Modules\Inventory\Infrastructure\UsNyStockClock::stamp($otherStock, now());
         WarehouseInventoryLot::query()->create(['warehouse_id' => $warehouse->id, 'product_id' => $products[0]->id, 'stock_status' => 'sellable', 'putaway_date' => '2026-10-01', 'quantity' => 10]);
         $service = $this->service($products, ['SKU-A'], null, ['SKU-A'], 0, ['SKU-A' => 10]);
         config()->set('xlwms.lot_reconciliation_v2_enabled', true);
@@ -527,13 +528,14 @@ final class XlwmsInventorySyncServiceTest extends TestCase
             self::assertSame($qty, $stock->quantity_on_hand);
             self::assertSame($qty, $this->usSmAvailable($warehouse->id, $products[$i]->id));
         }
-        // A malformed next source closes the proof without changing physical quantities.
+        // A malformed next source warns, preserving the last trustworthy quantity.
         $invalid = $this->service($products, ['Pillow-blue'], null, null, 5, ['Pillow-blue' => 4]);
         $this->app->instance(XlwmsInventorySyncService::class, $invalid);
         $this->artisan('xlwms:sync-inventory', ['--apply' => true])->assertFailed();
         $unverified=collect(app(EloquentInventoryAvailabilityReader::class)->forProductIds([$products[0]->id])[$products[0]->id])->firstWhere('warehouse_id',$warehouse->id);
-        self::assertNull($unverified['quantity_available']);
-        self::assertFalse($unverified['can_auto_allocate']);
+        self::assertSame(4,$unverified['quantity_available']);
+        self::assertTrue($unverified['can_auto_allocate']);
+        self::assertStringContainsString('同步失败',$unverified['provider_stock_warning']);
         self::assertSame(4, WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
             ->where('product_id', $products[0]->id)->value('quantity_on_hand'));
         // Fresh valid re-fetch reauthorizes stock, without a fictitious FIFO write.
@@ -541,7 +543,38 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         $this->artisan('xlwms:sync-inventory', ['--apply' => true])->assertSuccessful();
         self::assertSame(4, $this->usSmAvailable($warehouse->id, $products[0]->id));
         $this->travel(2)->hours();
-        self::assertSame(0, $this->usSmAvailable($warehouse->id, $products[0]->id));
+        self::assertSame(4, $this->usSmAvailable($warehouse->id, $products[0]->id));
+    }
+
+    public function test_us_sm_signed_observation_uses_absolute_clock_on_non_utc_mysql(): void
+    {
+        $mysql = DB::connection()->getDriverName() === 'mysql';
+        $original = $mysql ? DB::scalar('SELECT @@session.time_zone') : null;
+        if ($mysql) DB::statement("SET time_zone = '-08:00'");
+        try {
+            [$warehouse, , $products] = $this->fixture(['SM-CLOCK']);
+            config()->set('xlwms.lot_reconciliation_v2_enabled', true);
+            config()->set('xlwms.inventory_apply_enabled', true);
+            config()->set('inventory_sku_gate.enabled', true);
+            $source = $this->service($products, ['SM-CLOCK'], null, null, 0, ['SM-CLOCK'=>7]);
+            $this->app->instance(XlwmsInventorySyncService::class,$source);
+            $this->freezeSecond();
+            $this->artisan('xlwms:sync-inventory',['--apply'=>true])->assertSuccessful();
+            $row = \App\Modules\Inventory\Infrastructure\UsNyStockClock::withEpoch(WarehouseInventory::query())
+                ->where('warehouse_id',$warehouse->id)->where('product_id',$products[0]->id)->firstOrFail();
+            self::assertTrue(\App\Modules\Inventory\Infrastructure\UsNyStockClock::fresh($row,'US-SM'));
+            self::assertSame(now()->getTimestamp(),$mysql ? (int)$row->ny_stock_epoch : $row->provider_stock_synced_at->getTimestamp());
+            self::assertSame(7,$this->usSmAvailable($warehouse->id,$products[0]->id));
+            if ($mysql) self::assertSame('-08:00',DB::scalar('SELECT @@session.time_zone'));
+            $this->travel(10)->minutes();
+            $this->artisan('xlwms:sync-inventory',['--apply'=>true])->assertSuccessful();
+            $row = \App\Modules\Inventory\Infrastructure\UsNyStockClock::withEpoch(WarehouseInventory::query())->whereKey($row->id)->firstOrFail();
+            self::assertSame(now()->getTimestamp(),$mysql ? (int)$row->ny_stock_epoch : $row->provider_stock_synced_at->getTimestamp());
+            self::assertSame(7,$this->usSmAvailable($warehouse->id,$products[0]->id));
+        } finally {
+            $this->travelBack();
+            if ($mysql) DB::statement('SET time_zone = ?',[$original]);
+        }
     }
 
     public function test_v2_reduces_oldest_lot_and_quarantines_missing_dates(): void

@@ -4,6 +4,8 @@ namespace App\Modules\Inventory\Infrastructure;
 
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use Closure;
+use Carbon\CarbonImmutable;
+use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
@@ -24,6 +26,17 @@ final class UsNyStockClock
         }
     }
 
+    /** Stamp only the verified provider observation, never a quantity or historical updated_at.
+     * MySQL TIMESTAMP converts wall time using its session zone; pin that single
+     * write to UTC so absolute freshness remains valid even on PST hosts.
+     */
+    public static function stamp(WarehouseInventory $stock, ?DateTimeInterface $observedAt): void
+    {
+        self::utc(fn () => DB::table($stock->getTable())->where('id', $stock->getKey())
+            ->update(['provider_stock_synced_at' => $observedAt ? CarbonImmutable::instance($observedAt)->utc()->toDateTimeString() : null,
+                'provider_stock_state' => 'verified']));
+    }
+
     public static function withEpoch(Builder $query, array $columns = ['warehouse_inventory.*']): Builder
     {
         $query->select($columns);
@@ -34,6 +47,17 @@ final class UsNyStockClock
         return $query;
     }
 
+    /** UI dates use the same absolute observation as allocation, never the session wall time. */
+    public static function iso8601(WarehouseInventory $stock): ?string
+    {
+        if ($stock->getConnection()->getDriverName() !== 'mysql') {
+            return $stock->provider_stock_synced_at?->utc()->toIso8601String();
+        }
+        $epoch = $stock->getAttribute('ny_stock_epoch');
+        return is_numeric($epoch) ? CarbonImmutable::createFromTimestampUTC((int) $epoch)->toIso8601String() : null;
+    }
+
+    /** Informational only. Never use to decide allocation, recommendation or dispatch. */
     public static function fresh(?WarehouseInventory $stock, string $warehouseCode = 'US-NY'): bool
     {
         if (! $stock || $stock->provider_available_quantity === null) {

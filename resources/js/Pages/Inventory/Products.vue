@@ -25,6 +25,7 @@ type Row = {
   quantity_reserved:number
   quantity_available:number
   provider_managed?:boolean
+  provider_stock_warning?:string|null
   provider_raw_available?:number|null
   provider_current_known?:boolean
   provider_stock_synced_at?:string|null
@@ -163,7 +164,7 @@ const globalRows = computed<GridRow[]>(() => props.rows.data.map(r => ({
   quantity_reserved:r.quantity_reserved,
   quantity_available:r.provider_managed && r.provider_current_known===false?(r.provider_raw_available==null?'未核实':r.provider_raw_available+'（上次）'):r.quantity_available,
   provider_stock_synced_at:r.provider_stock_synced_at ? new Date(r.provider_stock_synced_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}) : "—",
-  stock_status_label:[r.stock_status_label,syncIssueLabel(r.provider_sync_status)].filter(Boolean).join(" · "),
+  stock_status_label:[r.stock_status_label,r.provider_stock_warning,syncIssueLabel(r.provider_sync_status)].filter(Boolean).join(" · "),
   shipped_90d_qty:r.replenishment.shipped_90d_qty,
   velocity:'月 '+r.replenishment.monthly_average+' / 日 '+r.replenishment.daily_average,
   days_of_cover:r.replenishment.days_of_cover===null?'—':r.replenishment.days_of_cover+' 天',
@@ -262,8 +263,8 @@ const breadcrumbs = [{label:'BYL ERP',href:'/dashboard'},{label:'库存',href:'/
               <td><Link :href="`/inventory/${r.warehouse.public_slug||r.warehouse.slug}`">{{r.warehouse.name}}</Link></td>
               <td><strong>{{r.product.sku||'—'}}</strong></td><td>{{r.product.name}}</td><td>{{r.inbound_at||'—'}}</td>
               <td>{{r.stay_days===null?'—':`${r.stay_days} 天`}}</td><td>{{r.location||'—'}}</td>
-              <td>{{r.quantity_on_hand}}</td><td>{{r.quantity_reserved}}</td><td><strong>{{r.provider_managed && r.provider_current_known===false?(r.provider_raw_available==null?'未核实':r.provider_raw_available+'（上次）'):r.quantity_available}}</strong></td>
-              <td><span class="stock-badge" :class="`stock-${r.stock_status}`">{{r.stock_status_label}}</span><small v-if="syncIssueLabel(r.provider_sync_status)" class="block text-amber-700">{{syncIssueLabel(r.provider_sync_status)}}</small></td>
+              <td>{{r.quantity_on_hand}}</td><td>{{r.quantity_reserved}}</td><td :title="r.provider_stock_warning||''"><strong>{{r.provider_managed && r.provider_current_known===false?(r.provider_raw_available==null?'未核实':r.provider_raw_available+'（上次）'):r.quantity_available}}</strong></td>
+              <td><span class="stock-badge" :class="`stock-${r.stock_status}`">{{r.stock_status_label}}</span><small v-if="r.provider_stock_warning" class="block text-amber-700">{{r.provider_stock_warning}}</small><small v-if="syncIssueLabel(r.provider_sync_status)" class="block text-amber-700">{{syncIssueLabel(r.provider_sync_status)}}</small></td>
               <td>{{r.replenishment.shipped_90d_qty}}</td><td>月 {{r.replenishment.monthly_average}} / 日 {{r.replenishment.daily_average}}</td>
               <td>{{r.replenishment.days_of_cover===null?'—':`${r.replenishment.days_of_cover} 天`}}</td><td>{{r.replenishment.safety_stock_qty??'—'}}</td>
               <td>{{r.replenishment.reorder_point_qty??'—'}}</td>

@@ -511,6 +511,10 @@ final class DeTianyunOutboundBatchTest extends TestCase
         WarehouseInventory::where('warehouse_id', $warehouseId)->update(['provider_stock_synced_at'=>null]);
         $result = $preview->forOrder($good, true, false, 'DE');
         self::assertSame([], $result['blockers']);
+        self::assertSame([], $result['stock_details'], 'A missing timestamp cannot invalidate a verified quantity');
+        WarehouseInventory::where('warehouse_id', $warehouseId)->update(['provider_stock_state'=>'identity_invalidated']);
+        $result = $preview->forOrder($good, true, false, 'DE');
+        self::assertSame([], $result['blockers']);
         self::assertSame('PROVIDER_STOCK_UNKNOWN', $result['stock_details'][0]['code']);
         Http::assertNothingSent();
     }

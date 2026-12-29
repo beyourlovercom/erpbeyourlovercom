@@ -101,6 +101,52 @@ final class MorePlusInventorySyncTest extends TestCase
         return $product;
     }
 
+    public function test_provider_clock_matches_absolute_observation_in_non_utc_mysql_session(): void
+    {
+        $mysql = DB::connection()->getDriverName() === 'mysql';
+        $original = $mysql ? DB::scalar('SELECT @@session.time_zone') : null;
+        if ($mysql) DB::statement("SET time_zone = '-08:00'");
+        try {
+            config()->set('inventory_sku_gate.enabled', true);
+            $changed = $this->product('MP-CLOCK-CHANGED', 1);
+            $unchanged = $this->product('MP-CLOCK-UNCHANGED', 8);
+            $absent = $this->product('MP-CLOCK-ABSENT', 3);
+            $new = Product::query()->create(['sku'=>'MP-CLOCK-NEW','name'=>'new']);
+            $inventory = WarehouseInventory::query()->where('product_id',$unchanged->id)->firstOrFail();
+            $inventory->update(['provider_available_quantity'=>7]);
+            $updatedAt = $inventory->fresh()->getRawOriginal('updated_at');
+            $this->provider = [$changed->sku=>[4,3], $unchanged->sku=>[8,7], $new->sku=>[2,2]];
+            $this->freezeSecond();
+            $service = app(MorePlusInventorySyncService::class);
+            $service->syncProvider($this->warehouse,null);
+            foreach ([$changed->id=>3,$unchanged->id=>7,$new->id=>2,$absent->id=>0] as $productId=>$available) {
+                $row = \App\Modules\Inventory\Infrastructure\UsNyStockClock::withEpoch(WarehouseInventory::query())
+                    ->where('warehouse_id',$this->warehouse->id)->where('product_id',$productId)->firstOrFail();
+                self::assertTrue(\App\Modules\Inventory\Infrastructure\UsNyStockClock::fresh($row,'US-LA'));
+                $epoch = $mysql ? (int) $row->ny_stock_epoch : $row->provider_stock_synced_at->getTimestamp();
+                self::assertSame(now()->getTimestamp(),$epoch);
+                $projection = app(InventoryAvailabilityReader::class)->forProductIds([$productId]);
+                self::assertSame($available,collect($projection[$productId])->firstWhere('warehouse_id',$this->warehouse->id)['quantity_available']);
+            }
+            self::assertSame($updatedAt,$inventory->fresh()->getRawOriginal('updated_at'));
+            if ($mysql) self::assertSame('-08:00',DB::scalar('SELECT @@session.time_zone'));
+            $this->travel(10)->minutes();
+            $service->syncProvider($this->warehouse,null);
+            $row = \App\Modules\Inventory\Infrastructure\UsNyStockClock::withEpoch(WarehouseInventory::query())->whereKey($inventory->id)->firstOrFail();
+            self::assertSame(now()->getTimestamp(), $mysql ? (int) $row->ny_stock_epoch : $row->provider_stock_synced_at->getTimestamp());
+            self::assertSame($updatedAt,$row->getRawOriginal('updated_at'));
+            if ($mysql) self::assertSame('-08:00',DB::scalar('SELECT @@session.time_zone'));
+            $operator = $this->userWith(['inventory.view']);
+            $this->actingAs($operator)->get('/inventory/products?search=MP-CLOCK-UNCHANGED')->assertOk()
+                ->assertInertia(fn (Assert $page) => $page->where('rows.data.0.provider_stock_synced_at',now()->utc()->toIso8601String())
+                    ->where('rows.data.0.quantity_available',7)->etc());
+            Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+        } finally {
+            $this->travelBack();
+            if ($mysql) DB::statement('SET time_zone = ?',[$original]);
+        }
+    }
+
     public function test_new_exact_sku_is_mapped_on_provider_sync_without_preview_write(): void
     {
         config(['warehouse_final_sku.require_verified_mapping' => true, 'warehouse_final_sku.auto_exact_mapping_enabled' => true]);
