@@ -21,10 +21,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.24.0'
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12.3.4
-          run_install: false
       - name: Build pinned upstream and test extracted self-contained artifact
         shell: pwsh
         run: ./ops/analytics-native-windows-artifact/build.ps1

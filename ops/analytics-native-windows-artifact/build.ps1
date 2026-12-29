@@ -6,7 +6,19 @@ $extract=Join-Path $env:RUNNER_TEMP 'analytics-native-extract'
 $out=Join-Path $root 'artifact-out'
 $pin='4ec811d74d063710dc8f1785b629e8f02fe2c92b'
 if($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64'){throw 'platform'}
-if((node --version).Trim() -ne 'v22.24.0' -or (pnpm --version).Trim() -ne '12.3.4'){throw 'toolchain'}
+if((node --version).Trim() -ne 'v22.24.0'){throw 'Node toolchain'}
+$pnpmTool=Join-Path $env:RUNNER_TEMP 'official-pnpm-tool'
+npm install --prefix $pnpmTool --ignore-scripts --save-exact pnpm@12.3.4 --registry https://registry.npmjs.org/
+if($LASTEXITCODE -ne 0){throw 'pnpm official install'}
+$pnpmEntry=Join-Path $pnpmTool 'node_modules\pnpm\bin\pnpm.mjs'
+$pnpmExe=Join-Path $pnpmTool 'node_modules\@pnpm\exe.win32-x64\pnpm.exe'
+if(!(Test-Path $pnpmEntry) -or !(Test-Path $pnpmExe)){throw 'official native pnpm dependency absent'}
+$env:COREPACK_ENABLE_NETWORK='0'
+if((node $pnpmEntry --version).Trim() -ne '12.3.4'){throw 'pnpm toolchain'}
+$shim=Join-Path $pnpmTool 'shim'
+New-Item -ItemType Directory $shim|Out-Null
+[IO.File]::WriteAllText((Join-Path $shim 'pnpm.cmd'),('@echo off'+[Environment]::NewLine+'node "'+$pnpmEntry+'" %*'+[Environment]::NewLine),[Text.Encoding]::ASCII)
+$env:Path=$shim+';'+$env:Path
 if(!(Test-Path "$env:PGBIN\pg_ctl.exe")){throw 'runner PostgreSQL absent'}
 git clone -c core.autocrlf=false --depth 1 --branch v3.5.1 https://github.com/umami-software/umami.git $repo
 if($LASTEXITCODE -ne 0){throw 'clone'}
@@ -23,7 +35,7 @@ try {
  New-Item -ItemType Directory src\app\api\auth\andy-launch | Out-Null
  Copy-Item "$fixture\native-launch-route.ts" src\app\api\auth\andy-launch\route.ts
  $n=Get-Content next.config.ts -Raw;$n=$n.Replace('    useTypeScriptCli: true,','    useTypeScriptCli: true,'+"`n"+'    cpus: 2,');[IO.File]::WriteAllText((Join-Path $repo 'next.config.ts'),$n,[Text.UTF8Encoding]::new($false))
- pnpm install --frozen-lockfile --ignore-scripts --registry https://registry.npmjs.org/
+ node $pnpmEntry install --frozen-lockfile --ignore-scripts --registry https://registry.npmjs.org/
  if($LASTEXITCODE -ne 0){throw 'dependency install'}
  if((Get-FileHash pnpm-lock.yaml).Hash -ne '4C20339AD7B773574DBEE36909A179B7F929917E59DD26AAC0C3577EDA0080CD'){throw 'lock changed'}
  $pgpw=Secret;$secret=Secret;$hmac=Secret
@@ -41,7 +53,7 @@ try {
  if($LASTEXITCODE -ne 0){throw 'pg db'}
  $env:DATABASE_URL="postgresql://native_uat:$pgpw@127.0.0.1:55446/umami_uat";$env:APP_SECRET=$secret
  $env:SKIP_BUILD_GEO='1';$env:NEXT_TELEMETRY_DISABLED='1';$env:NODE_OPTIONS='--max-old-space-size=5120';$env:CI='1'
- pnpm run build
+ node $pnpmEntry run build
  if($LASTEXITCODE -ne 0){throw 'native build'}
  node node_modules/typescript/bin/tsc --noEmit
  if($LASTEXITCODE -ne 0){throw 'typecheck'}
@@ -85,7 +97,7 @@ try {
  $manifest=Get-ChildItem $extract -Recurse -Force -File|Sort-Object FullName|ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(),($_.FullName.Substring($extract.Length+1).Replace('\','/')) }
  if(Compare-Object $fileManifestBefore $manifest){throw "runtime changed during UAT"}
  $manifest|Set-Content "$out\file-sha256.txt" -Encoding utf8
- [ordered]@{scope='public generic native code, no production data or credentials';upstream=$pin;lockSha256=(Get-FileHash pnpm-lock.yaml).Hash;platform='win32-x64';node=(node --version).Trim();pnpm=(pnpm --version).Trim();postgres=(& "$env:PGBIN\postgres.exe" --version);archiveBytes=(Get-Item $archive).Length;archiveSha256=(Get-FileHash $archive).Hash;fileManifestSha256=(Get-FileHash "$out\file-sha256.txt").Hash;buildAndExtractedUat='PASS'}|ConvertTo-Json|Set-Content "$out\manifest.json" -Encoding utf8
+ [ordered]@{scope='public generic native code, no production data or credentials';upstream=$pin;lockSha256=(Get-FileHash pnpm-lock.yaml).Hash;platform='win32-x64';node=(node --version).Trim();pnpm=(node $pnpmEntry --version).Trim();postgres=(& "$env:PGBIN\postgres.exe" --version);archiveBytes=(Get-Item $archive).Length;archiveSha256=(Get-FileHash $archive).Hash;fileManifestSha256=(Get-FileHash "$out\file-sha256.txt").Hash;buildAndExtractedUat='PASS'}|ConvertTo-Json|Set-Content "$out\manifest.json" -Encoding utf8
 }finally{
  if($pgStarted -and (Test-Path "$pgdata\postmaster.pid")){& "$env:PGBIN\pg_ctl.exe" stop -D $pgdata -m fast -w -t 30}
  foreach($n in 'PGPASSWORD','DATABASE_URL','APP_SECRET','ANDY_NATIVE_LAUNCH_HMAC','ANDY_NATIVE_LAUNCH_USER_ID','ANDY_TEST_SITE_ID','ANDY_TEST_OTHER_SITE_ID'){Remove-Item "Env:$n" -ErrorAction SilentlyContinue}
