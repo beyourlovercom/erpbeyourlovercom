@@ -25,7 +25,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 final class ManualRestockRecordController
 {
     private const DEPARTMENTS = ['007', 'b2b'];
-    private const PROGRESS = ['ordered'=>'已下单', 'communicating'=>'沟通中', 'production'=>'正生产', 'received'=>'已入库'];
+    private const PROGRESS = ['ordered'=>'已下单', 'communicating'=>'沟通中', 'production'=>'正生产', 'received'=>'已入库', 'cancelled'=>'已取消'];
     private const HEADERS = ['下单部门','下单时间','SKU','产品名','物料号','月均（含分销）','下单数量','备注','商务入库时间','备货进度'];
     private const FIELDS = ['department','ordered_on','sku','product_id','material_version_id','product_name','material_number','monthly_average','order_quantity','remark','business_received_on','progress','revision'];
 
