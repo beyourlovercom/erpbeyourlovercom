@@ -143,6 +143,29 @@ final class SpeedaApiCandidateTest extends TestCase
         $this->assertDatabaseCount('sync_outbox', 0);
     }
 
+    public function test_exact_recovery_receipt_hash_change_refuses_before_any_write(): void
+    {
+        $order = $this->order('4PX', 90001);
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.readback_poll_enabled' => true, 'speeda_outbound.readback_auto_enabled' => true,
+            'speeda_outbound.tracking_confirmation_enabled' => true]);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::response([
+            'success' => true, 'code' => 200, 'data' => [[
+                'status' => '200', 'order_customerinvoicecode' => 'C90001-007',
+                'order_id' => '1234', 'order_serveinvoicecode' => 'NEW-TRACK',
+            ]],
+        ])]);
+        $apply = app(SpeedaReadbackApply::class);
+        $before = $order->shipment()->firstOrFail()->getAttributes();
+        $this->assertSame('auto_receipt_changed', $apply->applyAutomatic($order->id, hash('sha256', 'OLD-TRACK'))['status']);
+        $this->assertSame($before, $order->shipment()->firstOrFail()->getAttributes());
+        $this->assertDatabaseMissing('order_operational_markers', ['order_id' => $order->id, 'marker' => 'speeda_auto_readback_applied']);
+        $this->assertDatabaseCount('sync_outbox', 0);
+        $this->assertSame('tracking_confirmed', $apply->applyAutomatic($order->id, hash('sha256', 'NEW-TRACK'))['status']);
+        $this->assertSame('NEW-TRACK', $order->shipment()->firstOrFail()->tracking_number);
+    }
+
     public function test_batch_empty_response_and_multi_parcel_remain_non_actionable(): void
     {
         config(['speeda_outbound.base_url' => 'https://speeda.example.test']);
