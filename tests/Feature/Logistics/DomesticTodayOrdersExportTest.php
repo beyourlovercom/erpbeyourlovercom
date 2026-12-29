@@ -262,9 +262,11 @@ final class DomesticTodayOrdersExportTest extends TestCase
             'unit_price'=>'8.00','line_revenue'=>'24.00']);
         $unreviewed=$this->domesticOrder('007-R47B-WES-UNREVIEWED','Weship',false);
         $oldShipped=$this->domesticOrder('007-R47B-WES-OLD-SHIPPED','Weship',false);
-        $oldShipped->update(['order_date'=>now()->subDays(60)->toDateString()]);
+        // Anchor the historical fixture to the fixed pending-order date, not wall clock.
+        $fixtureDate=\Carbon\CarbonImmutable::parse($pending->order_date);
+        $oldShipped->update(['order_date'=>$fixtureDate->subDays(60)->toDateString()]);
         $oldShipped->shipment()->update([
-            'shipment_status'=>'shipped','shipped_at'=>now()->subDays(45),
+            'shipment_status'=>'shipped','shipped_at'=>$fixtureDate->subDays(45),
             'tracking_number'=>'R47B-WES-OLDER-TRACK',
         ]);
         $exception=$this->domesticOrder('007-R47B-WES-EXCEPTION','Weship',true);
@@ -312,9 +314,11 @@ final class DomesticTodayOrdersExportTest extends TestCase
         $pending->items()->create(['sku'=>'MF414A','product_summary'=>'Two units','quantity'=>2,'unit_price'=>'9.00','line_revenue'=>'18.00']);
         $unreviewed=$this->domesticOrder('007-R47-4PX-UNREVIEWED','4PX',false);
         $oldShipped=$this->domesticOrder('007-R47-4PX-OLD-SHIPPED','4PX',false);
-        $oldShipped->update(['order_date'=>now()->subDays(60)->toDateString()]);
+        // Anchor the historical fixture to the fixed pending-order date, not wall clock.
+        $fixtureDate=\Carbon\CarbonImmutable::parse($pending->order_date);
+        $oldShipped->update(['order_date'=>$fixtureDate->subDays(60)->toDateString()]);
         $oldShipped->shipment()->update([
-            'shipment_status'=>'shipped','shipped_at'=>now()->subDays(45),'tracking_number'=>'TEST-OLD-TRACK',
+            'shipment_status'=>'shipped','shipped_at'=>$fixtureDate->subDays(45),'tracking_number'=>'TEST-OLD-TRACK',
         ]);
         $exception=$this->domesticOrder('007-R47-4PX-EXCEPTION','4PX',true);
         $exception->shipment()->update(['shipment_status'=>'exception']);

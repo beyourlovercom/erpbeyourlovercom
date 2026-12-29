@@ -60,6 +60,31 @@ final class ManualRestockRecordsTest extends TestCase
         } finally { @unlink($tmp); }
     }
 
+    public function test_cancelled_progress_can_be_saved_filtered_and_exported_without_deletion(): void
+    {
+        $user=$this->staff(['logistics.view','logistics.operate']);
+        $data=['department'=>'007','ordered_on'=>'2026-12-28','product_name'=>'Synthetic order','material_number'=>'001','order_quantity'=>7,'progress'=>'ordered'];
+        $this->actingAs($user)->post('/logistics/restock/records',$data)->assertRedirect();
+        $row=ManualRestockRecord::query()->sole();
+        $this->patch('/logistics/restock/records/'.$row->id,[...$data,'revision'=>1,'progress'=>'cancelled'])->assertRedirect();
+        $this->assertDatabaseCount('manual_restock_records',1);
+        $this->assertSame('cancelled',$row->fresh()->progress);
+        $this->assertSame(7,$row->fresh()->order_quantity);
+        $this->assertSame(2,$row->fresh()->revision);
+        $this->get('/logistics/restock/records?progress=cancelled')->assertOk()->assertInertia(fn(Assert $p)=>$p
+            ->where('records.total',1)->where('records.data.0.progress','cancelled')->where('progressLabels.cancelled','已取消'));
+        $this->get('/logistics/restock/records?progress=ordered')->assertOk()->assertInertia(fn(Assert $p)=>$p->where('records.total',0));
+        $response=$this->get('/logistics/restock/records/export?progress=cancelled')->assertOk();
+        $tmp=tempnam(sys_get_temp_dir(),'restock-cancelled-');
+        try {
+            file_put_contents($tmp,$response->streamedContent());
+            $book=IOFactory::load($tmp);
+            $this->assertSame('已取消',$book->getActiveSheet()->getCell('J2')->getValue());
+            $book->disconnectWorksheets();
+        } finally { @unlink($tmp); }
+        $this->assertDatabaseHas('audit_records',['action'=>'restock.manual_record_updated','entity_id'=>(string)$row->id]);
+    }
+
     public function test_permissions_and_input_validation(): void
     {
         $viewer=$this->staff(['logistics.view']);
