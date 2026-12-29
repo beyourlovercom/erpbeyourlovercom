@@ -61,14 +61,14 @@ final class MailNativeDrafts
             'revision' => (int) $row->revision, 'sendState' => $row->state, 'attachments' => [], 'createdAt' => $row->created_at, 'updatedAt' => $row->updated_at];
     }
 
-    private function validatePayload(array $input, bool $generic): array
+    private function validatePayload(array $input, bool $generic, bool $alias = false): array
     {
         $v = Validator::make($input, [
             'accountId' => 'required|string|regex:/^[a-f0-9]{32}$/D',
             'sourceNativeId' => 'nullable|string|regex:/^[a-f0-9]{32}~[a-f0-9]{32}~inbox$/D',
             'kind' => 'sometimes|in:compose,reply,forward',
             'revision' => 'nullable|integer|min:0',
-            'to' => $generic ? 'present|nullable|string|max:5200' : 'present|nullable|string|max:254',
+            'to' => ($generic || $alias) ? 'present|nullable|string|max:5200' : 'present|nullable|string|max:254',
             'subject' => 'present|nullable|string|max:250',
             'bodyText' => 'present|nullable|string|max:250000',
             'bodyHtml' => 'nullable|string|max:250000',
@@ -86,7 +86,7 @@ final class MailNativeDrafts
             'attachments.*.inline' => 'sometimes|boolean', 'draftAttachmentIds.*' => 'string|distinct|regex:/^[a-f0-9]{32}$/D',
             'scheduledAt' => 'prohibited', 'followUpAt' => 'prohibited', 'from' => 'prohibited', 'sender' => 'prohibited',
         ])->validate();
-        if ($generic) {
+        if ($generic || $alias) {
             $this->addresses($v);
         } elseif (! empty($v['to'])) {
             abort_unless(filter_var(trim($v['to']), FILTER_VALIDATE_EMAIL), 422);
@@ -192,13 +192,14 @@ final class MailNativeDrafts
         abort_unless(is_string($mailbox) && preg_match('/^[a-f0-9]{32}$/D', $mailbox), 422);
         $this->authorized($actor, $mailbox);
         $generic = $this->sender->genericProfile($actor, $mailbox);
-        $v = $this->validatePayload($input, $generic !== null);
+        $alias = $mailbox === MailNativeGretaAliasScope::mailbox();
+        $v = $this->validatePayload($input, $generic !== null, $alias);
         $native = $v['sourceNativeId'] ?? null;
         $source = null;
         $target = null;
         $replyAll = [];
         $kind = $v['kind'] ?? ($native ? 'reply' : 'compose');
-        abort_unless(($kind === 'compose') === ($native === null), 422);
+        abort_unless(($kind === 'compose') === ($native === null) && (! $alias || $kind !== 'forward'), 422);
         if ($native) {
             [$account,$source,$folder] = $this->reader->exact($actor, $native);
             abort_unless($account['id'] === $mailbox && $folder === 'inbox', 403);
@@ -310,10 +311,12 @@ final class MailNativeDrafts
             abort_unless((int) $row->revision === $revision, 409);
             $content = $this->payload($row);
             $generic = $this->sender->genericProfile($actor, $row->mailbox);
+            $alias = $row->mailbox === MailNativeGretaAliasScope::mailbox();
+            abort_if($alias && ($content['kind'] ?? '') === 'forward', 422);
             $address = $this->addresses($content);
             abort_unless($address['to'] && trim($content['subject']) !== '' && (trim($content['bodyText'].$content['bodyHtml'].($content['quoteText'] ?? '').($content['quoteHtml'] ?? '')) !== '' || ($generic !== null && ! empty($content['attachments']))), 422);
             if ($generic === null) {
-                abort_unless(count($address['to']) === 1 && ! $address['cc'] && ! $address['bcc'] && empty($content['attachments']), 403);
+                abort_unless(($alias && ! $row->source_id || count($address['to']) === 1) && ! $address['cc'] && ! $address['bcc'] && empty($content['attachments']), 403);
             }
             if ($row->source_id) {
                 $detail = $this->reader->detail($actor, $row->mailbox.'~'.$row->source_id.'~inbox')['email'];
@@ -328,10 +331,19 @@ final class MailNativeDrafts
                     }
                 }
             }
+            if ($alias) {
+                // Existing alias accepts plain body, with optional ERP canonical HTML signature only.
+                abort_unless(trim($content['bodyText']) !== '', 422);
+                $content['bodyHtml'] = '';
+                $content['quoteHtml'] = '';
+            }
             if (($content['includeSignature'] ?? false) === true) {
                 $signature = $this->sender->signature($actor, $row->mailbox);
                 $safe = app(MailSignatureMarkup::class)->canonical((string) ($signature['html'] ?? ''), (string) ($signature['text'] ?? ''));
                 $content['bodyText'] .= "\n\n".$safe['text'];
+                if ($alias && $safe['html'] !== '') {
+                    $content['erp_signature'] = true;
+                }
                 if ($safe['html'] !== '') {
                     $html = $content['bodyHtml'] !== '' ? $content['bodyHtml'] : '<div>'.nl2br(e($this->payload($row)['bodyText'])).'</div>';
                     $content['bodyHtml'] = $html.'<hr><div data-byl-signature="v1">'.$safe['html'].'</div>';
@@ -345,7 +357,10 @@ final class MailNativeDrafts
                 $content['bodyHtml'] = $base.'<blockquote>'.(($content['quoteHtml'] ?? '') !== '' ? $content['quoteHtml'] : nl2br(e($content['quoteText']))).'</blockquote>';
                 $content['bodyText'] .= "\n\n".($content['quoteText'] ?? '');
             }
-            abort_unless(strlen($content['bodyHtml']) <= 250000 && strlen($content['bodyText']) <= 250000, 422);
+            if ($alias && ! ($content['erp_signature'] ?? false)) {
+                $content['bodyHtml'] = '';
+            }
+            abort_unless(strlen($content['bodyHtml']) <= 250000 && strlen($content['bodyText']) <= ($alias ? 245000 : 250000), 422);
             if ($generic !== null) {
                 foreach ($content['attachments'] ?? [] as $a) {
                     if (isset($a['cid'])) {
@@ -377,6 +392,9 @@ final class MailNativeDrafts
         }
         if ($c['bodyHtml'] !== '') {
             $body['message']['body_html'] = $c['bodyHtml'];
+        }
+        if (($c['erp_signature'] ?? false) === true) {
+            $body['message']['erp_signature'] = true;
         }
         if ($row->source_id) {
             $body[($c['kind'] ?? 'reply') === 'forward' ? 'forward_source' : 'reply_to'] = $row->source_id;

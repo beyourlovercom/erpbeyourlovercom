@@ -16,6 +16,9 @@ class MailNativeCanonicalSender
         if (config('mail-native.send_enabled') !== true) {
             return false;
         }
+        if ($mailbox === MailNativeGretaAliasScope::mailbox()) {
+            return $this->aliasProfile($actor, $mailbox) !== null;
+        }
         if ($this->outbox->applies($actor, $mailbox)) {
             return $this->outbox->live($actor, $mailbox);
         }
@@ -25,14 +28,19 @@ class MailNativeCanonicalSender
 
     public function genericProfile(User $actor, string $mailbox): ?array
     {
-        return app(MailNativeGenericScope::class)->profile($actor, $mailbox);
+        return $mailbox === MailNativeGretaAliasScope::mailbox() ? null : app(MailNativeGenericScope::class)->profile($actor, $mailbox);
+    }
+
+    public function aliasProfile(User $actor, string $mailbox): ?array
+    {
+        return $mailbox === MailNativeGretaAliasScope::mailbox() ? app(MailNativeGretaAliasScope::class)->profile($actor) : null;
     }
 
     public function signature(User $actor, string $mailbox): array
     {
         abort_unless($this->allowed($actor, $mailbox), 403);
 
-        return app(MailSignatureService::class)->current($actor, $mailbox);
+        return app(MailSignatureService::class)->current($actor, $mailbox === MailNativeGretaAliasScope::mailbox() ? 'greta' : $mailbox);
     }
 
     private function result(Response $res): array
@@ -45,7 +53,11 @@ class MailNativeCanonicalSender
     {
         $this->reader->account($actor, $mailbox);
         abort_unless($this->allowed($actor, $mailbox), 403);
-        if ($this->outbox->applies($actor, $mailbox)) {
+        if ($mailbox === MailNativeGretaAliasScope::mailbox()) {
+            $alias = $this->aliasProfile($actor, $mailbox);
+            abort_unless($alias !== null, 403);
+            $rows = $alias['items'];
+        } elseif ($this->outbox->applies($actor, $mailbox)) {
             $result = $this->outbox->call($actor, $mailbox, 'GET');
             abort_unless($result['status'] === 200, 503);
             $rows = $result['data']['items'] ?? null;
@@ -107,6 +119,9 @@ class MailNativeCanonicalSender
     {
         abort_unless($this->allowed($actor, $mailbox), 403);
 
+        if ($mailbox === MailNativeGretaAliasScope::mailbox()) {
+            return app(MailNativeGretaAliasScope::class)->submit($actor, $data);
+        }
         if (! $this->outbox->applies($actor, $mailbox) && isset($data['forward_source'])) {
             $source = $data['forward_source'];
             abort_unless(is_string($source) && preg_match('/^[a-f0-9]{32}$/D', $source) && ! isset($data['reply_to']), 422);
@@ -121,6 +136,9 @@ class MailNativeCanonicalSender
     {
         abort_unless($this->allowed($actor, $mailbox), 403);
 
+        if ($mailbox === MailNativeGretaAliasScope::mailbox()) {
+            return app(MailNativeGretaAliasScope::class)->recover($actor, $data['idempotency_key'] ?? '');
+        }
         if (! $this->outbox->applies($actor, $mailbox)) {
             return app(MailNativeGenericScope::class)->recover($actor, $mailbox, $data['idempotency_key'] ?? '');
         }

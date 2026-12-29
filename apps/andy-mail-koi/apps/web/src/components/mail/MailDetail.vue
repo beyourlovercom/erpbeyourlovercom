@@ -485,7 +485,7 @@ const nativeRouter=useRouter()
 const nativeRoute=useRoute()
 async function openForward(){
   const source=props.selectedEmail
-  if(!source||props.selectedAccount?.access?.canSend!==true||!source.id.endsWith('~inbox')||!('bodyText' in source))return
+  if(!source||props.selectedAccount?.access?.canSend!==true||props.selectedAccount?.bylComposeCapabilities?.aliasOnly||!source.id.endsWith('~inbox')||!('bodyText' in source))return
   await flushDraft()
   if(props.selectedEmail?.id!==source.id)return
   void nativeRouter.push({name:'compose',query:{forwardTo:source.id,returnTo:nativeRoute.fullPath}})
@@ -2023,7 +2023,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <div class="min-w-0"><MailBody :html="bilingualBodyHtml" /></div>
         </BylConversation>
         <div v-else class="min-w-0"><MailBody :html="bilingualBodyHtml" /></div>
-        <div v-if="props.selectedAccount?.access?.canSend===true && props.selectedEmail.id.endsWith('~inbox') && detailMeta" class="mt-3">
+        <div v-if="props.selectedAccount?.access?.canSend===true && !props.selectedAccount?.bylComposeCapabilities?.aliasOnly && props.selectedEmail.id.endsWith('~inbox') && detailMeta" class="mt-3">
           <button type="button" class="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-black/[0.045]" @click="openForward">转发原邮件</button>
         </div>
         <!-- Sleek Attachments Strip -->
