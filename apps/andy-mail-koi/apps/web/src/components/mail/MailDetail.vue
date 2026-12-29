@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { PanelRightClose, PanelRightOpen } from "lucide-vue-next"
+
 import BylConversation from './BylConversation.vue'
 import BylBusinessActions from './BylBusinessActions.vue'
 import { notifyTaskChange } from '~/lib/mail-tasks'
@@ -65,6 +67,8 @@ const props = defineProps<{
   loadsRemoteImages: boolean
   onQuickReply?: (bodyText: string, sourceId:string, confirmedRecipient:string) => Promise<boolean>
   userLabels?: UserLabelItem[]
+  businessAvailable?: boolean
+  businessExpanded?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -77,6 +81,7 @@ const emit = defineEmits<{
   alwaysLoadRemoteImages: [scope: 'sender' | 'account']
   selectRelatedEmail: [email: EmailListItem]
   refreshBusiness: []
+  toggleBusiness: []
   updateTicket: [payload: {
     status: 'open' | 'in_progress' | 'waiting' | 'closed'
     assignee?: string | null
@@ -954,22 +959,6 @@ const isUnsubscribing = ref(false)
 const isBackTranslatingQuickReply = ref(false)
 
 const detailMeta = computed(() => props.selectedEmail as EmailDetail | null)
-const bylTicketPreview = ref<{ id:number, number?:string, subject?:string, status?:string, priority?:string, assignee?:string, orders?:Array<{id:number,number:string}> } | null>(null)
-const bylTicketNotice = ref('')
-watch(() => props.selectedEmail?.id, () => { bylTicketPreview.value = null; bylTicketNotice.value = '' })
-async function loadBylTicket(ticketId:number) {
-  const source = props.selectedEmail?.id
-  if (!source) return
-  if (bylTicketPreview.value?.id === ticketId) { bylTicketPreview.value = null; return }
-  bylTicketNotice.value = '加载中…'
-  try {
-    const detail = await $fetch<NonNullable<typeof bylTicketPreview.value>>('/api/emails/'+encodeURIComponent(source)+'/byl-ticket/'+ticketId)
-    if (props.selectedEmail?.id===source) { bylTicketPreview.value=detail; bylTicketNotice.value='' }
-  } catch {
-    if (props.selectedEmail?.id===source) { bylTicketPreview.value=null; bylTicketNotice.value='工单详情不可用或无权限。' }
-  }
-}
-
 
 async function runExtractTasksEvents(auto = false) {
   const email = props.selectedEmail
@@ -1326,13 +1315,13 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 </script>
 
 <template>
-  <main class="koi-sheet relative flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
+  <main class="byl-reading koi-sheet relative flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
     <!-- Minimalist Reading Topbar -->
-    <header class="z-10 flex h-[52px] shrink-0 items-center justify-between border-b border-border/60 px-3 lg:px-5">
-      <div class="flex items-center gap-1">
+    <header class="byl-toolbar z-10 flex h-[52px] shrink-0 items-center justify-between border-b border-border/60 px-3 lg:px-5">
+      <div class="byl-toolbar-group flex items-center gap-1">
         <button
           type="button"
-          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:hidden"
+          class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:hidden"
           aria-label="返回邮件列表"
           @click="emit('backToList')"
         >
@@ -1344,7 +1333,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <AppTooltip content="归档 (E)">
             <button
               type="button"
-              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               aria-label="归档"
               :disabled="!props.selectedEmail"
               @click="emit('archive')"
@@ -1355,7 +1344,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <AppTooltip content="删除">
             <button
               type="button"
-              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-600 disabled:opacity-40"
+              class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-600 disabled:opacity-40"
               aria-label="删除"
               :disabled="!props.selectedEmail"
               @click="emit('delete')"
@@ -1366,7 +1355,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <AppTooltip :content="props.selectedEmail?.isRead ? '标为未读 (U)' : '已标为未读'">
             <button
               type="button"
-              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               :aria-label="props.selectedEmail?.isRead ? '标为未读' : '已标为未读'"
               :disabled="!props.selectedEmail?.isRead"
               @click="emit('markUnread')"
@@ -1376,12 +1365,12 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             </button>
           </AppTooltip>
 
-          <span class="mx-1.5 h-4 w-px bg-border" />
+          <span class="byl-toolbar-divider mx-1.5 h-4 w-px bg-border" />
 
           <AppTooltip :content="props.selectedEmail?.isFlagged ? '取消星标 (S)' : '星标 (S)'">
             <button
               type="button"
-              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               :aria-label="props.selectedEmail?.isFlagged ? '取消星标' : '星标'"
               :disabled="!props.selectedEmail"
               @click="emit('toggleFlag')"
@@ -1392,7 +1381,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <AppTooltip content="快捷回复 (R)">
             <button
               type="button"
-              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               aria-label="回复"
               :disabled="!props.selectedEmail"
               @click="expandQuickReply()"
@@ -1404,38 +1393,38 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <a
               :href="`/api/emails/${props.selectedEmail.id}/eml`"
               download
-              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+              class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
               aria-label="导出 .eml"
             >
               <Download class="size-4" />
             </a>
           </AppTooltip>
 
-          <span class="mx-1 h-4 w-px bg-border" />
+          <span class="byl-toolbar-divider mx-1 h-4 w-px bg-border" />
         </div>
 
         <button
           type="button"
-          class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+          class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
           title="AI 总结邮件"
           :disabled="!props.selectedEmail || aiSummaryLoading"
           @click="runAiSummarize"
         >
           <Loader2 v-if="aiSummaryLoading" class="size-3.5 shrink-0 animate-spin" />
           <Sparkles v-else class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-          <span class="hidden sm:inline">AI 总结</span>
+          <span class="byl-toolbar-label hidden sm:inline">AI 总结</span>
         </button>
         <div ref="translateMenuRef" class="relative shrink-0">
           <button
             type="button"
-            class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+            class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
             :class="translateMenuOpen || aiTranslation ? 'bg-black/[0.05] text-foreground dark:bg-white/[0.08]' : ''"
             :disabled="!props.selectedEmail || aiTranslateLoading"
             @click="translateMenuOpen = !translateMenuOpen"
           >
             <Loader2 v-if="aiTranslateLoading" class="size-3.5 shrink-0 animate-spin" />
             <Languages v-else class="size-3.5 shrink-0" />
-            <span class="hidden sm:inline">翻译</span>
+            <span class="byl-toolbar-label hidden sm:inline">翻译</span>
             <ChevronDown class="size-3 shrink-0 opacity-70" />
           </button>
 
@@ -1475,13 +1464,13 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <AppTooltip content="提取待办与日程">
           <button
             type="button"
-            class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+            class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
             :disabled="!props.selectedEmail || isExtractingTasks"
-            @click="runExtractTasksEvents(false)"
+            aria-label="提取待办与日程" @click="runExtractTasksEvents(false)"
           >
             <Loader2 v-if="isExtractingTasks" class="size-3.5 shrink-0 animate-spin" />
             <CalendarPlus v-else class="size-3.5 shrink-0" />
-            <span class="hidden md:inline">提取事项</span>
+            <span class="byl-toolbar-label hidden md:inline">提取事项</span>
           </button>
         </AppTooltip>
 
@@ -1489,12 +1478,12 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <AppTooltip content="稍后提醒">
             <button
               type="button"
-              class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               :disabled="!props.selectedEmail"
-              @click="snoozeMenuOpen = !snoozeMenuOpen"
+              aria-label="稍后提醒" @click="snoozeMenuOpen = !snoozeMenuOpen"
             >
               <Clock class="size-3.5 shrink-0" />
-              <span class="hidden xl:inline">稍后</span>
+              <span class="byl-toolbar-label hidden xl:inline">稍后</span>
             </button>
           </AppTooltip>
           <div
@@ -1507,14 +1496,21 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <button v-if="detailMeta?.snoozedUntil" type="button" class="flex w-full rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-red-500/10" @click="applySnoozePreset('clear')">取消稍后提醒</button>
           </div>
         </div>
+        <AppTooltip v-if="props.businessAvailable" :content="props.businessExpanded ? '向右折叠业务面板' : '展开关联订单和工单'">
+          <button type="button" data-testid="byl-business-toggle" class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground" :aria-label="props.businessExpanded ? '向右折叠业务面板' : '展开关联订单和工单'" :aria-expanded="props.businessExpanded" @click="emit('toggleBusiness')">
+            <PanelRightClose v-if="props.businessExpanded" class="size-4 shrink-0" />
+            <PanelRightOpen v-else class="size-4 shrink-0" />
+            <span class="byl-toolbar-label">关联工单</span>
+          </button>
+        </AppTooltip>
       </div>
 
-      <div class="flex items-center gap-1">
+      <div class="byl-toolbar-group flex items-center gap-1">
         <Loader2 v-if="props.detailPending && props.selectedEmail && !props.emailBodyHtml && !('bodyText' in props.selectedEmail && props.selectedEmail.bodyText)" class="mr-2 size-3.5 animate-spin text-muted-foreground" />
         <AppTooltip content="上一封 (K)">
           <button
             type="button"
-            class="hidden size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex"
+            class="byl-toolbar-action hidden size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex"
             aria-label="上一封"
             @click="emit('stepPrev')"
           >
@@ -1524,7 +1520,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <AppTooltip content="下一封 (J)">
           <button
             type="button"
-            class="hidden size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex"
+            class="byl-toolbar-action hidden size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex"
             aria-label="下一封"
             @click="emit('stepNext')"
           >
@@ -2019,28 +2015,6 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         </div>
 
         <BylConversation v-if="detailMeta?.bylConversationAvailable" :source="detailMeta" @open="emit('selectRelatedEmail',$event)" />
-        <section v-if="detailMeta?.bylOrders?.length || detailMeta?.bylTicket?.tickets?.length || detailMeta?.bylBusinessUnavailable" class="mt-7 rounded-[11px] border border-border/70 bg-[var(--koi-sheet-subtle)] p-4">
-          <div class="mb-3 text-xs font-medium text-muted-foreground">ERP 关联业务<span v-if="!detailMeta?.bylCanManageBusiness"> · 只读</span></div>
-          <p v-if="detailMeta?.bylBusinessUnavailable" class="text-xs text-muted-foreground">部分业务详情暂不可用，邮件仍可阅读。</p>
-          <div v-for="order in detailMeta?.bylOrders || []" :key="order.id" class="py-2 text-sm">
-            <a v-if="order.url?.startsWith('https://erp.beyourlover.com/')" :href="order.url" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 hover:underline">订单 #{{ order.number }}</a><span v-else class="font-medium">订单 #{{ order.number }}</span> · {{ order.status }} <span class="text-xs text-muted-foreground">{{ order.date }}</span>
-            <div v-for="part in order.shipping || []" :key="part.tracking_number" class="mt-1 text-xs text-muted-foreground break-all">
-              {{ part.label }} · {{ part.tracking_number }} · {{ part.status }} <span v-if="part.description">{{ part.description }}</span>
-            </div>
-            <div v-if="!order.shipping?.length" class="mt-1 text-xs text-muted-foreground">暂无可显示的物流轨迹</div>
-          </div>
-          <div v-for="ticket in detailMeta?.bylTicket?.tickets || []" :key="ticket.id" class="py-2 text-sm">
-            <a v-if="ticket.url?.startsWith('https://erp.beyourlover.com/')" :href="ticket.url" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 hover:underline">工单 #{{ String(ticket.number || ticket.id).replace(/^#/,'') }}</a><span v-else class="font-medium">工单 #{{ String(ticket.number || ticket.id).replace(/^#/,'') }}</span> · {{ ticket.subject || ticket.status }}
-            <button type="button" class="ml-2 text-xs text-blue-600 hover:underline" @click="loadBylTicket(ticket.id)">{{ bylTicketPreview?.id===ticket.id ? '收起' : '查看详情' }}</button>
-            <div v-if="bylTicketPreview?.id===ticket.id" class="mt-2 rounded-lg border border-border/60 p-2 text-xs leading-relaxed">
-              <p>状态：{{ bylTicketPreview.status }}　优先级：{{ bylTicketPreview.priority || '—' }}</p>
-              <p>负责人：{{ bylTicketPreview.assignee || '未分配' }}</p>
-              <p v-for="o in bylTicketPreview.orders || []" :key="o.id">关联订单 #{{ o.number }}</p>
-            </div>
-          </div>
-          <p v-if="bylTicketNotice" class="text-xs text-muted-foreground">{{ bylTicketNotice }}</p>
-        </section>
-        <BylBusinessActions v-if="detailMeta?.bylCanManageBusiness" :source="detailMeta" :disabled="props.detailPending" @changed="emit('refreshBusiness')" />
         <!-- Sleek Attachments Strip -->
         <div v-if="props.selectedEmail.attachments?.length" class="mt-7 border-t border-border/60 pt-5">
           <div class="mb-3 flex items-center justify-between gap-3">
@@ -2649,3 +2623,18 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
     </Dialog>
   </main>
 </template>
+
+<style scoped>
+.byl-reading { container-type: inline-size; }
+@container (max-width: 610px) {
+  .byl-toolbar { padding-inline: 4px; gap: 0; }
+  .byl-toolbar-group { gap: 0; }
+  .byl-toolbar-action { width: 22px; height: 32px; padding-inline: 0; justify-content: center; flex-shrink: 0; }
+  .byl-toolbar-action :deep(svg) { flex-shrink: 0; }
+  .byl-toolbar-action .byl-toolbar-label, .byl-toolbar-divider { display:none; }
+  .byl-toolbar-action :deep(svg + svg) { display:none; }
+}
+@media (max-width: 1023px) {
+  .byl-toolbar-action { width: 30px; height: 36px; }
+}
+</style>

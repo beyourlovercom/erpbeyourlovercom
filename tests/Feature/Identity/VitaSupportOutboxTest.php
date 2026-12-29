@@ -643,7 +643,7 @@ class VitaSupportOutboxTest extends TestCase
     public function test_customer_context_matches_actual_to_receipts_and_keeps_orders_separate():void
     {
         $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
-        config(['byl_mail_center.conversation_enabled'=>true,'byl_mail_center.customer_communication_enabled'=>true]);
+        config(['byl_mail_center.conversation_enabled'=>true,'byl_mail_center.customer_communication_enabled'=>true,'mail-native.send_enabled'=>true]);
         $this->vita->forceFill(['permission_mode'=>'custom'])->save();
         $this->vita->customPermissions()->attach(\App\Modules\Identity\Infrastructure\Models\Permission::query()->firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
         $db=\Illuminate\Support\Facades\DB::class;
@@ -656,7 +656,7 @@ class VitaSupportOutboxTest extends TestCase
         $db::table('mail_center_action_receipts')->insert(['mailbox'=>self::BOX,'actor_id'=>$this->vita->id,'job_id'=>$job,'source_message_id'=>$a,'kind'=>'reply','state'=>'accepted','accepted_at'=>$time,'created_at'=>now()]);
         $mk=fn($id,$to,$state='accepted')=>['id'=>$id,'state'=>$state,'to'=>$to,'subject'=>'Synthetic job','accepted_at'=>$state==='accepted'?$time:null,'created_at'=>$time];
         $jobs=[$mk($job,['Buyer@example.test']),$mk($copy,['Buyer@EXAMPLE.TEST']),$mk($wrong,['Other@example.test']),
-            $mk($pending,['Buyer@example.test'],'queued'),$mk($compose,['Buyer@example.test','Second@example.test'])];
+            $mk($pending,['Buyer@example.test'],'uncertain'),$mk($compose,['Buyer@example.test','Second@example.test'])];
         $last=[];$senderDown=false;
         Http::fake(function(Request $x)use($a,$b,$sent,$jobs,$copy,$job,$compose,$time,&$last,&$senderDown){
             if(str_starts_with($x->url(),self::URL)){
@@ -665,6 +665,8 @@ class VitaSupportOutboxTest extends TestCase
                 $id=basename($x->url());$row=collect($jobs)->firstWhere('id',$id);
                 return $row?Http::response($row):Http::response([],404);
             }
+            if(str_ends_with($x->url(),'/settings'))return Http::response(['mailboxes'=>[['id'=>self::BOX,'enabled'=>true,'read'=>true,'address'=>'support@beyourlover.com']]]);
+            if(str_ends_with($x->url(),'/messages/'.$sent))return Http::response(['id'=>$sent,'folder'=>'sent','subject'=>'Canonical archive fixture','from'=>'vita@beyourlover.com']);
             if(!str_ends_with($x->url(),'/folders/all_mail/search'))return Http::response([],503);
             $last=$x['customer_context'];
             if(!isset($last['address']))return Http::response(['customer_choices'=>$last['kind']==='receipt'?['Buyer@example.test','Second@example.test']:['Buyer@example.test'],
@@ -693,6 +695,20 @@ class VitaSupportOutboxTest extends TestCase
         $this->postJson($base.$compose.'/customer-communication',['kind'=>'receipt','page'=>0])->assertOk()
             ->assertJsonPath('choices',['Buyer@example.test','Second@example.test']);
         $this->assertDatabaseCount('mail_center_read_marks',0);
+        Http::assertNotSent(fn(Request $x)=>str_starts_with($x->url(),self::URL)&&$x->method()==='POST');
+        $native=app(\App\Modules\Identity\Application\MailNativeCanonicalSender::class);
+        $receiptRows=$native->receipts($this->vita->fresh(),self::BOX);
+        self::assertTrue($receiptRows['recentOnly']);
+        self::assertCount(5,$receiptRows['items']);
+        $indexed=collect($receiptRows['items'])->keyBy('id');
+        self::assertSame('accepted',$indexed[$copy]['state']);
+        self::assertSame('uncertain',$indexed[$pending]['state']);
+        self::assertNull($indexed[$pending]['acceptedAt']);
+        self::assertSame(['state'=>'archived','originalId'=>self::BOX.'~'.$sent.'~sent'],$native->receiptArchive($this->vita->fresh(),self::BOX,$copy));
+        self::assertSame(['state'=>'pending_archive'],$native->receiptArchive($this->vita->fresh(),self::BOX,$job));
+        self::assertSame(['state'=>'unverified'],$native->receiptArchive($this->vita->fresh(),self::BOX,$compose));
+        try{$native->receipts($this->other,self::BOX);self::fail('read-only actor cannot access Vita receipts');}catch(\Symfony\Component\HttpKernel\Exception\HttpException $ex){self::assertSame(403,$ex->getStatusCode());}
+        try{$native->receiptArchive($this->vita->fresh(),self::BOX,$pending);self::fail('uncertain is not sent');}catch(\Symfony\Component\HttpKernel\Exception\HttpException $ex){self::assertSame(409,$ex->getStatusCode());}
         Http::assertNotSent(fn(Request $x)=>str_starts_with($x->url(),self::URL)&&$x->method()==='POST');
         $senderDown=true;
         $this->postJson($url,['kind'=>'archive','address'=>'Buyer@example.test','page'=>0])

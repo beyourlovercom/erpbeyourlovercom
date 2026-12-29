@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { useDark, useToggle } from '@vueuse/core'
+import { useDark, useToggle, useMediaQuery } from '@vueuse/core'
 import { defineAsyncComponent, h } from 'vue'
 import type { AiDigestRequest } from '~/components/mail/AiDigestModal.vue'
 import { confirmDialog } from '~/composables/useConfirmDialog'
+import type { EmailDetail } from '~/types/mail'
+import BylBusinessPanel from '~/components/mail/BylBusinessPanel.vue'
 import { showToast } from '~/composables/useToast'
 
 const loadSettingsPanel = () => import('~/components/settings/SettingsPanel.vue')
@@ -41,6 +43,13 @@ const settingsInitialAccountTab = ref<'config' | 'sync' | 'diagnostics' | null>(
 const showAiDigestModal = ref(false)
 const aiDigestRequest = ref<AiDigestRequest | null>(null)
 
+const businessDrawer = ref(false)
+const businessCollapsed = ref(false)
+const businessDesktop = useMediaQuery('(min-width: 1200px)')
+const businessCompact = useMediaQuery('(max-width: 1399px)')
+const showBusinessPanel = computed(() => businessDesktop.value ? !businessCollapsed.value : businessDrawer.value)
+function expandBusiness(){ businessDesktop.value ? businessCollapsed.value=false : businessDrawer.value=true }
+function collapseBusiness(){ businessDesktop.value ? businessCollapsed.value=true : businessDrawer.value=false }
 const mailListRef = ref<{
   focusSearch?: () => void
   getScrollTop?: () => number
@@ -117,6 +126,16 @@ const {
   alwaysLoadRemoteImagesForSelectedEmail,
   resetAdvancedFilters,
 } = useMailbox()
+const businessCache = shallowRef<EmailDetail|null>(null)
+watch([selectedEmail,selectedEmailId,detailPending],()=>{
+  const e=selectedEmail.value as EmailDetail|null
+  if(businessCache.value?.id!==selectedEmailId.value)businessCache.value=null
+  if(e?.id===selectedEmailId.value && !detailPending.value && (e?.bylCanManageBusiness||e?.bylOrders?.length||e?.bylTicket?.tickets?.length||e?.bylBusinessUnavailable)) businessCache.value=e
+},{immediate:true,flush:'sync'})
+const businessSource = computed(()=>businessCache.value?.id===selectedEmailId.value?businessCache.value:null)
+
+watch(selectedEmailId, () => { businessDrawer.value=false }, {flush:'sync'})
+
 
 const activeMailAccount=computed(()=>accounts.value.find(a=>a.id===selectedEmail.value?.accountId)??null)
 function toggleSidebar() {
@@ -329,6 +348,11 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
   await selectEmail(email)
 }
 
+function openReceiptOriginal(id:string) {
+  if (!/^[a-f0-9]{32}~[a-f0-9]{32}~sent$/.test(id)) return
+  selectEmailById(id,id.split('~')[0]!)
+  if(mobilePane.value!=='detail'){savedListScrollTop=mailListRef.value?.getScrollTop?.()??0;mobilePane.value='detail';pushOverlayHistory('detail')}
+}
 function backToList() {
   closeOverlayWithHistory('detail', () => {
     mobilePane.value = 'list'
@@ -529,6 +553,7 @@ onBeforeUnmount(() => {
 
     <!-- 1. Collapsible Desktop Sidebar / Mobile Slide-Over Drawer -->
     <MailSidebar
+      :style="businessSource && showBusinessPanel && businessDesktop && businessCompact && !sidebarCollapsed ? {width: '176px'} : undefined"
       v-model:selected-account-id="selectedAccountId"
       v-model:mailbox-view="mailboxView"
       :accounts="accounts"
@@ -588,6 +613,7 @@ onBeforeUnmount(() => {
       <div :class="mobilePane === 'list' ? 'flex min-w-0 flex-1 lg:flex-none' : 'hidden lg:flex'">
         <MailList
           ref="mailListRef"
+          :style="businessSource && showBusinessPanel && businessDesktop ? {width: businessCompact ? '208px' : 'clamp(245px, 22vw, 330px)'} : undefined"
           v-model:selected-folder="selectedFolder"
           v-model:search-input="searchInput"
           v-model:advanced-filters="advancedFilters"
@@ -614,6 +640,7 @@ onBeforeUnmount(() => {
           :sender-groups="senderGroups"
           :sender-groups-pending="senderGroupsPending"
           @select-email="openEmail"
+          @open-receipt-original="openReceiptOriginal"
           @toggle-batch-email="toggleBatchEmail"
           @clear-batch-selection="clearBatchSelection"
           @batch-operation="runBatchOperation"
@@ -634,13 +661,16 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <div :class="mobilePane === 'detail' ? 'flex min-w-0 flex-1' : 'hidden lg:flex lg:min-w-[480px] lg:flex-1'">
+      <div :class="mobilePane === 'detail' ? 'flex min-w-0 flex-1 flex-col' : 'hidden lg:flex lg:min-w-0 lg:flex-1 lg:flex-col'">
         <MailDetail
           ref="mailDetailRef"
           :selected-email="selectedEmail"
           :ticket-history="selectedTicketHistory"
           :selected-account="activeMailAccount"
           :detail-pending="detailPending"
+          :business-available="!!businessSource"
+          :business-expanded="showBusinessPanel"
+          @toggle-business="showBusinessPanel ? collapseBusiness() : expandBusiness()"
           :email-body-html="emailBodyHtml"
           :has-remote-images="selectedEmailHasRemoteImages"
           :loads-remote-images="selectedEmailLoadsRemoteImages"
@@ -664,6 +694,14 @@ onBeforeUnmount(() => {
           @filter-by-sender="filterMailboxBySender"
         />
       </div>
+      <aside v-if="businessSource" v-show="showBusinessPanel" :class="businessDesktop ? businessCompact ? 'static w-[240px] shrink-0 rounded-2xl' : 'static w-[290px] shrink-0 rounded-2xl 2xl:w-[338px]' : 'fixed inset-0 z-40'" class="flex min-w-0 flex-col overflow-hidden bg-[var(--koi-sheet)]" aria-label="ERP 关联业务">
+        <header class="flex shrink-0 items-center justify-between border-b border-border/60 px-4 py-3 text-sm font-medium">
+          ERP 关联业务 <button v-if="!businessDesktop" class="rounded-lg border border-border px-3 py-1.5 text-xs" type="button" aria-label="返回邮件" @click="collapseBusiness">返回邮件</button>
+        </header>
+        <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3">
+          <BylBusinessPanel :key="businessSource.id" :source="businessSource" :disabled="detailPending" @changed="refreshDetail()" />
+        </div>
+      </aside>
     </div>
 
     <!-- 4. Floating Crafted Preferences Modal -->

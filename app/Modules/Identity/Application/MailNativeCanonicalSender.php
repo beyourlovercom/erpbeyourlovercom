@@ -28,6 +28,60 @@ class MailNativeCanonicalSender
         return ['status' => $res->getStatusCode(), 'data' => json_decode($res->getContent(), true) ?: []];
     }
 
+    /** Independent metadata view of the existing sender ledger; no second queue or retry path. */
+    public function receipts(User $actor, string $mailbox): array
+    {
+        $this->reader->account($actor, $mailbox);
+        abort_unless($this->allowed($actor, $mailbox), 403);
+        $result = $this->outbox->call($actor, $mailbox, 'GET');
+        abort_unless($result['status'] === 200, 503);
+        $rows = $result['data']['items'] ?? null;
+        abort_unless(is_array($rows) && array_is_list($rows) && count($rows) <= 100, 503);
+        $items = [];
+        foreach ($rows as $row) {
+            abort_unless(is_array($row) && is_string($row['id'] ?? null) && preg_match('/^[a-f0-9]{32}$/D', $row['id']), 503);
+            $state = $row['state'] ?? null;
+            abort_unless(in_array($state, ['submitted', 'queued', 'sending', 'accepted', 'failed', 'uncertain', 'unknown', 'rejected', 'blocked'], true), 503);
+            abort_if(isset($items[$row['id']]), 503);
+            if ($state === 'accepted' && (! is_int($row['accepted_at'] ?? null) || $row['accepted_at'] <= 0)) {
+                $state = 'uncertain';
+            }
+            $items[$row['id']] = ['id' => $row['id'], 'state' => $state, 'subject' => $row['subject'] ?? '',
+                'to' => $row['to'] ?? '', 'date' => $row['date_header'] ?? '', 'sourceId' => $row['source_message_id'] ?? null,
+                'acceptedAt' => $state === 'accepted' ? $row['accepted_at'] : null];
+        }
+
+        return ['items' => array_values($items), 'recentOnly' => true];
+    }
+
+    /** Verify an exact provider-receipt-to-original association, never guess by subject or recipient. */
+    public function receiptArchive(User $actor, string $mailbox, string $job): array
+    {
+        $this->reader->account($actor, $mailbox);
+        abort_unless($this->allowed($actor, $mailbox), 403);
+        $receipt = $this->outbox->call($actor, $mailbox, 'GET', $job);
+        abort_unless($receipt['status'] === 200, $receipt['status'] === 404 ? 404 : 503);
+        $row = $receipt['data'];
+        abort_unless(($row['id'] ?? null) === $job && ($row['state'] ?? null) === 'accepted' && is_int($row['accepted_at'] ?? null) && $row['accepted_at'] > 0, 409);
+        $addresses = $row['recipient_addresses'] ?? [];
+        if (! is_array($addresses) || count($addresses) !== 1) {
+            return ['state' => 'unverified'];
+        }
+        $r = app(MailCustomerCommunication::class)->query($actor, $mailbox, $job, ['kind' => 'receipt', 'page' => 0, 'address' => $addresses[0]]);
+        abort_unless($r['status'] === 200, 503);
+        foreach ($r['data']['archive_links'] ?? [] as $link) {
+            if ($link['job'] === $job) {
+                $nativeId = $mailbox.'~'.$link['message'].'~sent';
+                // Independent original ACL and folder identity check.
+                $this->reader->detail($actor, $nativeId);
+
+                return ['state' => 'archived', 'originalId' => $nativeId];
+            }
+        }
+
+        return ['state' => ($r['data']['complete'] ?? false) ? 'pending_archive' : 'unverified'];
+    }
+
     public function submit(User $actor, string $mailbox, array $data): array
     {
         abort_unless($this->allowed($actor, $mailbox), 403);

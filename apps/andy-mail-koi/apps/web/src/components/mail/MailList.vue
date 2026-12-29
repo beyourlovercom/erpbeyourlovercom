@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import BylSentReceipts from "./BylSentReceipts.vue"
+
 import {
   AlignJustify,
   Archive,
@@ -98,6 +100,7 @@ const agentQueueFilters = defineModel<{
 }>('agentQueueFilters', { required: true })
 
 const emit = defineEmits<{
+  openReceiptOriginal:[id:string]
   selectEmail: [email: EmailListItem]
   toggleBatchEmail: [email: EmailListItem]
   clearBatchSelection: []
@@ -1068,6 +1071,7 @@ function cleanSenderSnippet(snippet?: string | null) {
       </div>
 
       <ScrollArea class="min-h-0 flex-1">
+        <BylSentReceipts v-if="mailboxView === 'sent'" :accounts="accounts" @open="emit('openReceiptOriginal',$event)" />
       <div
         class="flex flex-col gap-1 px-2.5 pt-1.5"
         :class="props.selectedBatchEmailIds.size ? 'pb-20' : 'pb-3'"

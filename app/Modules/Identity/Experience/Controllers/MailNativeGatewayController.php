@@ -264,6 +264,11 @@ final class MailNativeGatewayController
             if (preg_match('#\A/api/attachments/([a-f0-9]{32}~[a-f0-9]{32}~(?:inbox|sent))~([1-9][0-9]{0,5})\z#D', $path, $m)) {
                 return $this->reader->attachment($actor, $m[1], $m[2]);
             }
+            if (preg_match('#\A/api/byl-receipts/([a-f0-9]{32})(?:/([a-f0-9]{32}))?\z#D', $path, $m)) {
+                $sender = app(MailNativeCanonicalSender::class);
+
+                return $this->json(isset($m[2]) ? $sender->receiptArchive($actor, $m[1], $m[2]) : $sender->receipts($actor, $m[1]));
+            }
             if ($path === '/api/today') {
                 $window = $this->reader->list($actor, ['view' => 'history']);
                 $rows = $window['emails'];

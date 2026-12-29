@@ -2,6 +2,7 @@
 // Isolated development browser fixture. Never load in a production process.
 if (getenv('APP_ENV') !== 'testing' || getenv('MAIL_NATIVE_R3_BROWSER_FIXTURE') !== '1' || ($_SERVER['REMOTE_ADDR']??'')!=='127.0.0.1') { http_response_code(403); exit; }
 $root=dirname(__DIR__,3);
+$fixtureOrigin='http://127.0.0.1:'.(int)($_SERVER['SERVER_PORT']??0);
 $path=parse_url($_SERVER['REQUEST_URI'],PHP_URL_PATH);
 $dist=$root.'/apps/andy-mail-koi/apps/web/dist';
 if (!str_starts_with($path,'/api/') && $path!=='/_andy_mail_exchange' && $path!=='/_fixture/erp-launch') {
@@ -28,6 +29,20 @@ $app->instance(App\Modules\Identity\Application\MailNativeCanonicalSender::class
  public function __construct(){}
  public function allowed(App\Modules\Identity\Infrastructure\Models\User $actor,string $mailbox):bool{return config('mail-native.send_enabled')===true && App\Modules\Identity\Application\SupportTriageAccess::allows($actor) && App\Modules\Identity\Application\SupportTriageAccess::mailbox()===$mailbox;}
  public function signature(App\Modules\Identity\Infrastructure\Models\User $actor,string $mailbox):array{return ['key'=>'synthetic-signature','text'=>'Vita · Synthetic Support','html'=>'<div>Vita · Synthetic Support<img src="https://www.beyourlover.com/wp-content/uploads/2025/08/email-icon01.png"></div>'];}
+ public function receipts(App\Modules\Identity\Infrastructure\Models\User $actor,string $mailbox):array{
+   abort_unless($this->allowed($actor,$mailbox),403);
+   return ['recentOnly'=>true,'items'=>[
+    ['id'=>str_repeat('8',32),'state'=>'accepted','subject'=>'Re: Shipping update #58241','to'=>'buyer@example.invalid','date'=>'2026-12-28 08:00','sourceId'=>str_repeat('b',32),'acceptedAt'=>1766400000],
+    ['id'=>str_repeat('7',32),'state'=>'accepted','subject'=>'Fixture pending archive #58242','to'=>'buyer@example.invalid','date'=>'2026-12-28 08:01','sourceId'=>str_repeat('d',32),'acceptedAt'=>1766400001],
+    ['id'=>str_repeat('6',32),'state'=>'uncertain','subject'=>'Fixture unknown result','to'=>'new@example.invalid','date'=>'2026-12-28 08:02','sourceId'=>str_repeat('e',32),'acceptedAt'=>null]
+   ]];
+ }
+ public function receiptArchive(App\Modules\Identity\Infrastructure\Models\User $actor,string $mailbox,string $job):array{
+   abort_unless($this->allowed($actor,$mailbox),403);
+   if($job===str_repeat('8',32))return ['state'=>'archived','originalId'=>$mailbox.'~'.str_repeat('9',32).'~sent'];
+   if($job===str_repeat('7',32))return ['state'=>'pending_archive'];
+   abort(409);
+ }
  public function submit(App\Modules\Identity\Infrastructure\Models\User $actor,string $mailbox,array $data):array{
    if(($data['message']['to'][0]??'')!=='buyer@example.invalid'&&($data['message']['to'][0]??'')!=='new@example.invalid')return ['status'=>403,'data'=>[]];
    Illuminate\Support\Facades\DB::table('mail_native_fixture_receipts')->insertOrIgnore(['op'=>$data['idempotency_key'],'count'=>1,'recoveries'=>0]);
@@ -75,12 +90,12 @@ if($path==='/_fixture/erp-launch'){
     $req->setUserResolver(fn()=>$actor);$session=$app->make('session.store');$session->setId($sid);$req->setLaravelSession($session);
     $res=$app->make(App\Modules\Identity\Experience\Controllers\MailNativeGatewayController::class)->launch($req,$_GET['source']??null);
     // In the fixture only, remap the destination to loopback; no production DNS or browser access.
-    $res->setContent(str_replace('https://mail.beyourlover.com','http://127.0.0.1:46191',$res->getContent()));
-    $res->headers->set('Content-Security-Policy',str_replace('https://mail.beyourlover.com','http://127.0.0.1:46191',(string)$res->headers->get('Content-Security-Policy')));
+    $res->setContent(str_replace('https://mail.beyourlover.com',$fixtureOrigin,$res->getContent()));
+    $res->headers->set('Content-Security-Policy',str_replace('https://mail.beyourlover.com',$fixtureOrigin,(string)$res->headers->get('Content-Security-Policy')));
     $res->send();exit;
 }
 $method=$_SERVER['REQUEST_METHOD'];$body=json_decode(file_get_contents('php://input'),true)?:$_POST;
-$origin=($_SERVER['HTTP_ORIGIN']??'')==='http://127.0.0.1:46191'?($path==='/_andy_mail_exchange'?'https://erp.beyourlover.com':'https://mail.beyourlover.com'):($_SERVER['HTTP_ORIGIN']??'');
+$origin=($_SERVER['HTTP_ORIGIN']??'')===$fixtureOrigin?($path==='/_andy_mail_exchange'?'https://erp.beyourlover.com':'https://mail.beyourlover.com'):($_SERVER['HTTP_ORIGIN']??'');
 $request=Illuminate\Http\Request::create('https://mail.beyourlover.com/internal/mail-native/gateway',$method,$body,$_COOKIE,[],['ANDY_MAIL_ORIGINAL_URI'=>$_SERVER['REQUEST_URI'],'HTTP_ORIGIN'=>$origin,'REMOTE_ADDR'=>'127.0.0.1']);
 $response=$app->make(App\Modules\Identity\Experience\Controllers\MailNativeGatewayController::class)->gateway($request);
 $response->send();
