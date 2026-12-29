@@ -200,6 +200,7 @@ final class SpeedaReadbackApply
                     get_class($shipment), $shipment->id,
                     before: ['tracking_number' => $shipment->tracking_number],
                     after: ['tracking_number' => $verifiedTracking, 'provider_order_id' => $row['provider_order_id'], 'reference' => $ref,
+                        'transfer_number' => $row['transfer_number'] ?? null,
                         'account_verified' => $actor !== null || ! $this->referenceMatchPolicy(),
                         'match_basis' => $actor ? 'operator_account_review' : ($this->referenceMatchPolicy() ? 'owner_exact_reference_policy' : 'independent_canary')],
                     reason: $actor ? 'operator_verified_speeda_account_order' : ($this->referenceMatchPolicy() ? 'owner_exact_reference_match' : 'independently_verified_speeda_canary_identity')

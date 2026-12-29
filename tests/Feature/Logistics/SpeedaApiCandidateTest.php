@@ -97,6 +97,67 @@ final class SpeedaApiCandidateTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_partial_provider_failure_and_distinct_transfer_numbers_do_not_abort_siblings(): void
+    {
+        $orders = [];
+        for ($i = 1; $i <= 13; $i++) $orders[$i] = $this->order('4PX', 90000 + $i);
+        config([
+            'speeda_outbound.base_url' => 'https://speeda.example.test',
+            'speeda_outbound.readback_poll_enabled' => true,
+            'speeda_outbound.readback_auto_enabled' => true,
+            'speeda_outbound.tracking_confirmation_enabled' => true,
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => function ($request) {
+            $rows = [];
+            foreach (explode(',', $request['documentCode']) as $ref) {
+                $n = (int) substr($ref, 1, 5) - 90000;
+                $row = ['status' => $n === 4 ? '402' : '200', 'order_customerinvoicecode' => $ref,
+                    'order_id' => (string) (10000 + $n), 'order_serveinvoicecode' => $n === 4 ? '' : 'TRACK'.$n];
+                if ($n !== 4 && $n <= 8) $row['order_transfercode'] = 'TRANSFER'.$n;
+                if ($n !== 4) $row['childno'] = ['CHILD'.$n];
+                $rows[] = $row;
+            }
+            return Http::response(['success' => true, 'code' => 200, 'data' => array_reverse($rows)]);
+        }]);
+        $poll = app(SpeedaReadbackPoll::class);
+        $this->assertSame('ok', $poll->run()['status']);
+        foreach ($orders as $n => $order) {
+            $s = $order->shipment()->firstOrFail();
+            $cached = $poll->cached($order->id);
+            if ($n === 4) {
+                $this->assertSame('provider_error', $cached['status']);
+                $this->assertSame('402', $cached['provider_status_code']);
+                $this->assertNull($s->tracking_number);
+                $this->assertSame('pending', $s->shipment_status);
+            } else {
+                $this->assertSame('TRACK'.$n, $s->tracking_number);
+                $this->assertSame('tracking_confirmed', $cached['status']);
+                $this->assertSame('shipped', $s->shipment_status);
+                $this->assertSame($n <= 8 ? 'TRANSFER'.$n : '', $cached['transfer_number']);
+            }
+        }
+        $this->assertSame(12, DB::table('order_operational_markers')->where('marker', 'speeda_tracking_policy_confirmed')->count());
+        $this->assertSame('ok', $poll->run()['status']);
+        $this->assertSame(12, DB::table('order_operational_markers')->where('marker', 'speeda_tracking_policy_confirmed')->count());
+        $this->assertDatabaseCount('sync_outbox', 0);
+    }
+
+    public function test_batch_empty_response_and_multi_parcel_remain_non_actionable(): void
+    {
+        config(['speeda_outbound.base_url' => 'https://speeda.example.test']);
+        Http::preventStrayRequests();
+        Http::fake(['https://speeda.example.test/getOrderTrackingNumberBatch.htm' => Http::sequence()
+            ->push(['success' => true, 'code' => 200, 'data' => []])
+            ->push(['success' => true, 'code' => 200, 'data' => [
+                ['status' => '200', 'order_customerinvoicecode' => 'C90001-007', 'order_id' => '1234',
+                    'order_serveinvoicecode' => 'TEST001', 'childno' => ['A', 'B']],
+            ]])]);
+        $gateway = app(HualeiGateway::class);
+        $this->assertSame('not_confirmed', $gateway->batchLookup(['C90001-007'])['C90001-007']['status']);
+        $this->assertSame('manual_review', $gateway->batchLookup(['C90001-007'])['C90001-007']['status']);
+    }
+
     public function test_batch_readback_rejects_unrequested_reference(): void
     {
         config(['speeda_outbound.base_url' => 'https://speeda.example.test']);
