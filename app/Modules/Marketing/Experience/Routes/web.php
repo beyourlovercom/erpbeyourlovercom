@@ -4,6 +4,7 @@ use App\Modules\Kol\Experience\Controllers\KolEmailCenterController;
 use App\Modules\Kol\Experience\Controllers\WooEmailManagementController;
 use App\Modules\Marketing\Experience\Controllers\BlogPublicationController;
 use App\Modules\Marketing\Experience\Controllers\MarketingController;
+use App\Modules\Marketing\Experience\Controllers\SeoDirectControlController;
 use App\Modules\Marketing\Experience\Controllers\SeoNativeEntryController;
 use App\Modules\Marketing\Experience\Controllers\SeoSsoGatewayController;
 use App\Modules\Products\Experience\Controllers\ProductReviewCenterController;
@@ -65,3 +66,7 @@ Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->group(funct
 // Dedicated origin FastCGI entry; never mounted on the ERP public host.
 Route::domain('seo.beyourlover.com')->match(['GET', 'HEAD', 'POST'], '/internal/seo-sso/gateway', [SeoSsoGatewayController::class, 'gateway'])
     ->name('seo.sso.gateway');
+
+// Dedicated asynchronous identity projection; not a data proxy.
+Route::domain('erp.beyourlover.com')->get('/internal/seo-direct/projection', SeoDirectControlController::class)
+    ->middleware('throttle:20,1')->name('seo.direct.projection');

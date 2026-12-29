@@ -2,6 +2,7 @@
 
 namespace App\Modules\Marketing\Experience\Controllers;
 
+use App\Modules\Marketing\Application\SeoDirectAuthority;
 use App\Modules\Marketing\Application\SeoNativeAccess;
 use App\Modules\Marketing\Application\SeoSsoSession;
 use Illuminate\Http\Request;
@@ -16,6 +17,9 @@ final class SeoNativeEntryController
 
     public static function nativeEntryUrl(): ?string
     {
+        if (SeoDirectAuthority::enabled()) {
+            return SeoDirectAuthority::ready() ? 'https://seo.beyourlover.com/' : null;
+        }
         if (! SeoNativeAccess::livePolicyReady() || config('seo-native.enabled') !== true || config('seo-native.private_access_verified') !== true) {
             return null;
         }
@@ -33,7 +37,7 @@ final class SeoNativeEntryController
     public function __invoke(Request $request): Response
     {
         abort_unless(self::allows($request->user()), 403);
-        if (SeoSsoSession::publicOrigin() !== null) {
+        if (SeoDirectAuthority::enabled() || SeoSsoSession::publicOrigin() !== null) {
             return app(SeoSsoGatewayController::class)->launch($request);
         }
         $url = self::nativeEntryUrl();

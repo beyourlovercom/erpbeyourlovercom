@@ -1,0 +1,9 @@
+{
+  "port": 4368,
+  "upstream": 4351,
+  "ticketPublicFile": "E:/private/seo-direct/ticket.public.pem",
+  "controlPublicFile": "E:/private/seo-direct/control.public.pem",
+  "bearerFile": "E:/private/seo-direct/control.bearer.hex",
+  "proofFile": "E:/private/seo-r9/native-proof.hex",
+  "dbPath": "E:/private/seo-direct/replay-and-sessions.sqlite"
+}
