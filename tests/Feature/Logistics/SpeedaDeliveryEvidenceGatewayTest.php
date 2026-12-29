@@ -224,6 +224,7 @@ final class SpeedaDeliveryEvidenceGatewayTest extends TestCase
         $args = ['--shipment-id' => [$shipment->id]];
         $this->artisan('logistics:sync-speeda-delivery', $args)->assertExitCode(0);
         $this->assertNull($shipment->billingEvidence()->firstOrFail()->delivery_status);
+        $baselineAuditCount=\Illuminate\Support\Facades\DB::table('audit_records')->count();
         $this->artisan('logistics:sync-speeda-delivery', $args + ['--apply' => true])->assertExitCode(0);
         $billing = $shipment->billingEvidence()->firstOrFail();
         $this->assertSame('delivered', $billing->delivery_status);
@@ -232,7 +233,8 @@ final class SpeedaDeliveryEvidenceGatewayTest extends TestCase
         $this->assertSame($status, $shipment->order->fresh()->getRawOriginal('order_status'));
         $this->assertSame('shipped', $shipment->fresh()->shipment_status);
         $this->artisan('logistics:sync-speeda-delivery', $args + ['--apply' => true])->assertExitCode(0);
-        $this->assertDatabaseCount('audit_records', 1);
+        $this->assertDatabaseCount('audit_records', $baselineAuditCount + 1);
+        $this->assertSame(1, \Illuminate\Support\Facades\DB::table('audit_records')->where('action','shipment.delivery_evidence_ingested')->where('entity_type',get_class($billing))->where('entity_id',(string)$billing->getKey())->count());
     }
 
     public function test_delivered_evidence_cannot_regress(): void
