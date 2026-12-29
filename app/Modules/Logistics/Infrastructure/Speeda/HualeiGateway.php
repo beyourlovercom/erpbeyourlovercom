@@ -160,7 +160,7 @@ final class HualeiGateway
                 continue;
             }
             if (! is_string($ref) || ! array_key_exists($ref, $result)
-                || (string) ($row['status'] ?? '') !== '200'
+                || ! in_array((string) ($row['status'] ?? ''), ['200', '402'], true)
                 || ! is_scalar($row['order_id'] ?? null)
                 || ! preg_match('/^[1-9][0-9]*$/D', (string) $row['order_id'])) {
                 throw new RuntimeException('SPEEDA_BATCH_SCOPE_MISMATCH');
@@ -171,6 +171,16 @@ final class HualeiGateway
             }
             $seen[$ref] = true;
             $providerIds[$id] = true;
+            // The carrier can return an exact, existing order with a per-order 402.
+            // Preserve its non-success state; never let it erase other valid rows.
+            if ((string) $row['status'] === '402') {
+                if (filled($row['order_serveinvoicecode'] ?? null) || filled($row['order_transfercode'] ?? null)) {
+                    throw new RuntimeException('SPEEDA_BATCH_RESPONSE_INVALID');
+                }
+                $result[$ref] = ['status' => 'provider_error', 'provider_status_code' => '402',
+                    'provider_order_id' => $id, 'account_verified' => false];
+                continue;
+            }
             foreach (['order_serveinvoicecode', 'order_transfercode'] as $field) {
                 if (isset($row[$field]) && ! is_string($row[$field])) {
                     throw new RuntimeException('SPEEDA_BATCH_TRACKING_INVALID');
@@ -193,7 +203,7 @@ final class HualeiGateway
                 throw new RuntimeException('SPEEDA_BATCH_RESPONSE_INVALID');
             }
             $result[$ref] = [
-                'status' => count($children) > 1 || ($tracking !== '' && $transfer !== '' && $tracking !== $transfer)
+                'status' => count($children) > 1
                     ? 'manual_review' : ($tracking === '' ? 'waiting_tracking' : 'matched'),
                 'provider_order_id' => $id,
                 'tracking_number' => $tracking,
