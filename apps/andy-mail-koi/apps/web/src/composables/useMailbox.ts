@@ -923,6 +923,20 @@ export function useMailbox() {
     selectedEmailData.value = snapshot.selectedEmail
   }
 
+  // Canonical PATCH confirms mutable flags only; preserve the separately verified original.
+  function confirmedStatePatch(id:string,payload:Partial<EmailDetail>,email?:EmailDetail):Partial<EmailDetail> {
+    if(email?.id!==id)return payload // transport acknowledgment only, no unbound response fields
+    return {
+      ...payload,
+      ...(payload.isRead!==undefined?{isRead:email.isRead??payload.isRead}:{}),
+      ...(payload.isNew!==undefined?{isNew:email.isNew??payload.isNew}:{}),
+      ...(payload.isFlagged!==undefined?{isFlagged:email.isFlagged??payload.isFlagged}:{}),
+      ...(payload.isDeleted!==undefined?{isDeleted:email.isDeleted??payload.isDeleted}:{}),
+      ...(payload.folder!==undefined?{folder:email.folder??payload.folder}:{}),
+      ...(payload.labels!==undefined?{labels:email.labels??payload.labels}:{}),
+    }
+  }
+
   function patchEmailInLocalState(id: string, patch: Partial<EmailDetail>) {
     const currentList = emailsData.value?.emails ?? []
     const previousFirstPageEmail = currentList.find((email) => email.id === id)
@@ -950,7 +964,7 @@ export function useMailbox() {
     if (previousDetailEmail && updatedEmail && selectedEmailData.value) {
       selectedEmailData.value = {
         ...selectedEmailData.value,
-        email: updatedEmail,
+        email: { ...previousDetailEmail, ...patch },
       }
     }
 
@@ -1026,6 +1040,7 @@ export function useMailbox() {
 
     if (selectedEmail.value.accountId && accounts.value.find(a => a.id === selectedEmail.value?.accountId)?.access?.canWrite === false) return
     const emailId = selectedEmail.value.id
+    const actor=currentAuthUserId(),epoch=cacheEpoch
     const snapshot = takeMailboxSnapshot()
     patchEmailInLocalState(emailId, payload)
 
@@ -1033,12 +1048,14 @@ export function useMailbox() {
       method: 'PATCH',
       body: payload,
     }).catch((error) => {
-      restoreMailboxSnapshot(snapshot)
+      if(actor!==currentAuthUserId()||epoch!==cacheEpoch)return null
+      if(selectedEmailId.value===emailId&&detailVerified.value)restoreMailboxSnapshot(snapshot)
+      else void refreshEmails().catch(()=>undefined)
       operationNotice.value = `更新失败：${getErrorMessage(error)}`
       return null
     })
 
-    if (!response) {
+    if (!response||actor!==currentAuthUserId()||epoch!==cacheEpoch) {
       return
     }
 
@@ -1046,7 +1063,7 @@ export function useMailbox() {
       operationNotice.value = `已在本地更新；远端同步失败：${response.remoteSync.error}`
     }
 
-    patchEmailInLocalState(emailId, response.email ?? payload)
+    patchEmailInLocalState(emailId, confirmedStatePatch(emailId,payload,response.email))
   }
 
   async function updateSelectedTicket(payload: {
@@ -1085,6 +1102,7 @@ export function useMailbox() {
     selectedEmailId.value = emailId
   }
 
+  const autoReadInFlight=new Set<string>()
   async function selectEmail(email: EmailListItem) {
     pinnedEmailId.value=email.id
     const isSameId = selectedEmailId.value === email.id
@@ -1101,7 +1119,10 @@ export function useMailbox() {
 
     const account = accounts.value.find(item => item.id === email.accountId)
     if (account?.access?.canWrite === false) return
-    if (!email.isRead || email.isNew) {
+    const current=selectedEmailData.value?.email
+    const actor=currentAuthUserId(),epoch=cacheEpoch,readKey=JSON.stringify([actor,epoch,email.id])
+    if (current?.id===email.id&&(!current.isRead||current.isNew)&&!autoReadInFlight.has(readKey)) {
+      autoReadInFlight.add(readKey)
       const snapshot = takeMailboxSnapshot()
       patchEmailInLocalState(email.id, { isRead: true, isNew: false })
 
@@ -1109,13 +1130,16 @@ export function useMailbox() {
         method: 'PATCH',
         body: { isRead: true, isNew: false },
       }).catch((error) => {
+        if(actor!==currentAuthUserId()||epoch!==cacheEpoch)return null
         if(selectedEmailId.value===email.id&&detailVerified.value)restoreMailboxSnapshot(snapshot)
         operationNotice.value = `已读状态更新失败：${getErrorMessage(error)}`
         return null
-      })
+      }).finally(()=>autoReadInFlight.delete(readKey))
 
-      if (response) {
-        patchEmailInLocalState(email.id, response.email ?? { isRead: true, isNew: false })
+      if (response&&actor===currentAuthUserId()&&epoch===cacheEpoch) {
+        // The read-mark receipt changes state, not the freshly verified original.
+        // Never replace an exact detail with a list row or a concurrent PATCH body.
+        patchEmailInLocalState(email.id, confirmedStatePatch(email.id,{isRead:true,isNew:false},response.email))
         if (response.remoteSync?.error) {
           operationNotice.value = `已在本地标记为已读；远端同步失败并已加入重试：${response.remoteSync.error}`
         }
@@ -1193,6 +1217,7 @@ export function useMailbox() {
       delete: { isDeleted: true },
     }[action]
 
+    const actor=currentAuthUserId(),epoch=cacheEpoch
     const snapshot = takeMailboxSnapshot()
     patchEmailInLocalState(email.id, payload)
 
@@ -1201,12 +1226,15 @@ export function useMailbox() {
         method: 'PATCH',
         body: payload,
       })
-      patchEmailInLocalState(email.id, response.email ?? payload)
+      if(actor!==currentAuthUserId()||epoch!==cacheEpoch)return
+      patchEmailInLocalState(email.id, confirmedStatePatch(email.id,payload,response.email))
       if (response.remoteSync?.error) {
         operationNotice.value = `已在本地更新；远端同步失败：${response.remoteSync.error}`
       }
     } catch (error) {
-      restoreMailboxSnapshot(snapshot)
+      if(actor!==currentAuthUserId()||epoch!==cacheEpoch)return
+      if(selectedEmailId.value===snapshot.selectedEmail?.email?.id&&detailVerified.value)restoreMailboxSnapshot(snapshot)
+      else void refreshEmails().catch(()=>undefined)
       operationNotice.value = `邮件操作失败：${getErrorMessage(error)}`
     }
   }

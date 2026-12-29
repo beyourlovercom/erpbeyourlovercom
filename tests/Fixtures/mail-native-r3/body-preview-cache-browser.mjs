@@ -6,10 +6,12 @@ const mb='a'.repeat(32),id=c=>mb+'~'+c.repeat(32)+'~inbox',a=id('b'),b=id('d')
 const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})})
 const wait=ms=>new Promise(r=>setTimeout(r,ms))
 try{
- for(const mode of ['desktop','mobile']){
+ for(const mode of (process.env.MAIL_NATIVE_CACHE_TEST_MODE?[process.env.MAIL_NATIVE_CACHE_TEST_MODE]:['desktop','mobile'])){
   const p=await browser.newPage(mode==='desktop'?{viewport:{width:1440,height:900}}:devices['iPhone 13'])
   const errors=[],external=[],gets=[],writes=[]
   let deny=false,delay=900
+  const readMarkResponses=[]
+  p.on('response',response=>{if(response.request().method()==='PATCH'&&new URL(response.url()).pathname==='/api/emails/'+b)readMarkResponses.push(response.status())})
   await p.addInitScript(()=>Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>window.__previewHidden?'hidden':'visible'}))
   p.on('pageerror',e=>errors.push(e.message))
   await p.route('**/*',async route=>{
@@ -47,6 +49,16 @@ try{
   await clickSource('Order #58242')
   assert.equal(await preview.count(),0,'unviewed B must not have preview')
   await verified('B_BODY_FIXTURE')
+  if(process.env.MAIL_NATIVE_REQUIRE_UNREAD==='1'){
+    // GET intentionally injects a distinct body; PATCH returns the untouched canonical body.
+    // The read-state receipt must not overwrite the freshly verified original.
+    const deadline=Date.now()+5000
+    while(!readMarkResponses.length&&Date.now()<deadline)await wait(25)
+    assert(writes.some(([method,path])=>method==='PATCH'&&path==='/api/emails/'+b),'fresh B selected: exact unread mark must be requested')
+    assert.equal(readMarkResponses[0],200,'canonical read mark must be accepted')
+    await wait(150)
+    await verified('B_BODY_FIXTURE')
+  }
   const bInitial=gets.filter(x=>x===b).length
   // Returning to A: cached body is visible before the delayed exact GET.
   const start=Date.now()
@@ -94,6 +106,7 @@ try{
   assert.equal(errors.length,0,errors.join(';'))
   assert.equal(external.length,0,external.join(';'))
   assert(!writes.some(([method,path])=>method==='POST'&&path.endsWith('/send')))
+  if(process.env.MAIL_NATIVE_REQUIRE_UNREAD==='1')assert.equal(writes.filter(([method,path])=>method==='PATCH'&&path==='/api/emails/'+b).length,1,'no duplicate automatic read mark')
   console.log(JSON.stringify({mode,firstPaintMs,artificialExactGetDelayMs:delay,oneFullGetPerSelection:true,bodyOnlyInert:true,denialClears:true,hiddenClears:true,revalidateOnVisible:true,noActionsPending:true,send:0,errors:0,external:0,overflow:0}))
   await p.unrouteAll({behavior:'wait'});await p.close()
  }
