@@ -62,14 +62,18 @@ final class UsNyPhysicalStockSyncTest extends TestCase
         self::assertSame(0, DB::table('inventory_reservations')->count());
     }
 
-    public function test_stale_or_disabled_snapshot_cannot_apply(): void
+    public function test_latest_verified_snapshot_age_does_not_block_but_disabled_scope_still_does(): void
     {
         $ny = Warehouse::query()->where('code', 'US-NY')->firstOrFail();
         $p = Product::query()->create(['sku' => 'NY-STALE', 'name' => 'NY']);
+        ProductWarehouseSku::query()->create(['product_id'=>$p->id,'warehouse_id'=>$ny->id,'sku'=>'NY-PHYSICAL','is_active'=>true,'verified_at'=>now()]);
         $s = $this->snapshot($ny, $p);
         $s->forceFill(['fetched_at' => now()->subHour()])->save();
         config()->set('xlwms.us_ny_inventory_physical_apply_enabled', true);
-        $this->expectExceptionMessage('US_NY_UNTRUSTED_SNAPSHOT');
+        app(UsNyPhysicalStockSyncService::class)->reconcileSnapshot($s->id, true);
+        self::assertSame('verified',WarehouseInventory::query()->where('warehouse_id',$ny->id)->where('product_id',$p->id)->firstOrFail()->provider_stock_state);
+        config()->set('xlwms.us_ny_inventory_physical_apply_enabled', false);
+        $this->expectExceptionMessage('US_NY_PHYSICAL_APPLY_DISABLED');
         app(UsNyPhysicalStockSyncService::class)->reconcileSnapshot($s->id, true);
     }
 
@@ -102,10 +106,12 @@ final class UsNyPhysicalStockSyncTest extends TestCase
         self::assertSame(10, $stock->quantity_on_hand);
         self::assertSame(2, $stock->quantity_reserved);
         self::assertSame(8, $stock->provider_available_quantity);
-        self::assertNull($stock->provider_stock_synced_at);
+        self::assertNotNull($stock->provider_stock_synced_at);
+        self::assertSame('read_failed',$stock->provider_stock_state);
+        self::assertSame(8,app(InventoryAvailabilityProjection::class)->forRows(collect([$stock]))[$stock->id]);
         self::assertNotNull(WarehouseInventory::query()->where('warehouse_id', $ca->id)->where('product_id', $p->id)->firstOrFail()->provider_stock_synced_at);
         self::assertSame('blocked', $snapshot->fresh()->status);
-        \Illuminate\Support\Facades\Log::shouldHaveReceived('warning')->with('us_ny.inventory_sync.failed', \Mockery::on(fn ($context) => $context['reason_code'] === 'OMS_US_NY_WAREHOUSE_CODE_MISMATCH' && $context['invalidated_skus'] === 1))->once();
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('warning')->with('us_ny.inventory_sync.failed', \Mockery::on(fn ($context) => $context['reason_code'] === 'OMS_US_NY_WAREHOUSE_CODE_MISMATCH' && $context['affected_skus'] === 1))->once();
     }
 
     public function test_scheduled_command_persists_safe_failure_reason_even_without_console_output(): void

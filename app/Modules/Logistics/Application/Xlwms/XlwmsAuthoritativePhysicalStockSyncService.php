@@ -44,11 +44,12 @@ final class XlwmsAuthoritativePhysicalStockSyncService
         } catch (\Throwable $e) {
             // A failed source read cannot leave US-SM's previous proof usable.
             // Preserve quantities, reservations and historical accounting data.
-            if ($apply && $warehouseCode === 'US-SM') {
-                $warehouseId = Warehouse::query()->where('code', 'US-SM')->value('id');
+            if ($apply) {
+                $warehouseId = Warehouse::query()->where('code', $warehouseCode)->value('id');
+                if ($warehouseId) \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::markReadFailure((int) $warehouseId);
                 $latest = XlwmsInventorySnapshot::query()->where('warehouse_id', $warehouseId)
                     ->orderByDesc('fetched_at')->orderByDesc('id')->first();
-                if ($latest) {
+                if ($latest && $warehouseCode === 'US-SM') {
                     $latest->forceFill(['summary' => [...(array) $latest->summary,
                         'us_sm_physical_source_invalidated' => true]])->save();
                 }
@@ -82,8 +83,6 @@ final class XlwmsAuthoritativePhysicalStockSyncService
                 ->where('warehouse_id', $warehouse->id)
                 ->orderByDesc('updated_at')->orderByDesc('id')->first();
             if (! $latest || (int) $latest->id !== $snapshotId
-                || ! $snapshot->fetched_at || $snapshot->fetched_at->isFuture()
-                || $snapshot->fetched_at->diffInSeconds(now()) > 150
                 || $whCode === '' || $snapshot->wh_code !== $whCode
                 || ! preg_match('/^[0-9a-f]{64}$/D', (string) $snapshot->checksum)) {
                 throw new RuntimeException(($warehouseCode === 'DE' ? 'DE' : 'US_SM').'_PHYSICAL_SNAPSHOT_NOT_FRESH_OR_WRONG_WAREHOUSE');
@@ -214,7 +213,7 @@ final class XlwmsAuthoritativePhysicalStockSyncService
                     ])->save();
                 }
                 // Every signed, verified snapshot is a new observation, even when quantity is unchanged.
-                // fetched_at has already passed the exact snapshot freshness check above.
+                // Preserve the source observation timestamp as audit metadata, even if absent.
                 UsNyStockClock::stamp($inventory, $snapshot->fetched_at);
                 if (! $item['changed']) continue;
                 DB::table('inventory_adjustments')->insert([
@@ -240,6 +239,9 @@ final class XlwmsAuthoritativePhysicalStockSyncService
                     ], $prefix.'_oms_is_authority_for_physical_stock',
                 );
             }
+            // Signed complete observation explicitly omits or quarantines these SKUs.
+            WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
+                ->whereNotIn('product_id', array_column($plan, 'product_id'))->toBase()->update(['provider_stock_state'=>'identity_invalidated']);
             // Separate proof of *physical* apply; blocked historical lot aging
             // must not be reclassified as a fully reconciled FIFO/ledger apply.
             $summary = (array) ($snapshot->summary ?? []);

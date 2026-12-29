@@ -887,7 +887,7 @@ describe('Actual fulfillment product selection', () => {
     const target = {id:99,sku:'TW05R',name:'TARA - RED',material_full_name:'红色产品',is_active:false}
     const fetchMock=vi.fn()
       .mockResolvedValueOnce({ok:true,json:async()=>({products:[target]})})
-      .mockResolvedValueOnce({ok:true,json:async()=>({availability:[{...itemA.availability[0],quantity_available:15}]})})
+      .mockResolvedValueOnce({ok:true,json:async()=>({availability:[{...itemA.availability[0],quantity_available:15,provider_stock_warning:'核验时间异常或较早（仅提示）'}]})})
       .mockResolvedValueOnce({ok:true,json:async()=>({can_submit:true})})
       .mockResolvedValueOnce({ok:true,json:async()=>({status:'submitted',decision_source:'manual'})})
     vi.stubGlobal('fetch',fetchMock)
@@ -910,7 +910,7 @@ describe('Actual fulfillment product selection', () => {
     expect(document.body.textContent).toContain('订单联络人Vita')
     ;(Array.from(select.querySelectorAll('button')).find(b=>b.textContent?.includes('TW05R'))!).click()
     await flushPromises()
-    expect(row.querySelector('.stock-list [title="ERP参考 15 · OMS待核验"]')?.textContent).toBe('美西MorePlus15')
+    expect(row.querySelector('.stock-list [title="ERP参考 15 · 核验时间异常或较早（仅提示）"]')?.textContent).toBe('美西MorePlus15')
     expect(row.textContent).toContain('实际发货：TW05R')
     const warehouse=row.querySelector('td:nth-child(5) select') as HTMLSelectElement
     warehouse.value='US-LA';warehouse.dispatchEvent(new Event('change',{bubbles:true}))

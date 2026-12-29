@@ -30,10 +30,11 @@ final class UsNyStockClock
      * MySQL TIMESTAMP converts wall time using its session zone; pin that single
      * write to UTC so absolute freshness remains valid even on PST hosts.
      */
-    public static function stamp(WarehouseInventory $stock, DateTimeInterface $observedAt): void
+    public static function stamp(WarehouseInventory $stock, ?DateTimeInterface $observedAt): void
     {
         self::utc(fn () => DB::table($stock->getTable())->where('id', $stock->getKey())
-            ->update(['provider_stock_synced_at' => CarbonImmutable::instance($observedAt)->utc()->toDateTimeString()]));
+            ->update(['provider_stock_synced_at' => $observedAt ? CarbonImmutable::instance($observedAt)->utc()->toDateTimeString() : null,
+                'provider_stock_state' => 'verified']));
     }
 
     public static function withEpoch(Builder $query, array $columns = ['warehouse_inventory.*']): Builder
@@ -56,6 +57,7 @@ final class UsNyStockClock
         return is_numeric($epoch) ? CarbonImmutable::createFromTimestampUTC((int) $epoch)->toIso8601String() : null;
     }
 
+    /** Informational only. Never use to decide allocation, recommendation or dispatch. */
     public static function fresh(?WarehouseInventory $stock, string $warehouseCode = 'US-NY'): bool
     {
         if (! $stock || $stock->provider_available_quantity === null) {

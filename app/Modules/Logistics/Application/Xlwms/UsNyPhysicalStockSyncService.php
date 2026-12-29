@@ -37,14 +37,14 @@ final class UsNyPhysicalStockSyncService
             if ($apply) {
                 // Keep physical counts and prior snapshot evidence, invalidate only
                 // dispatch proof. Use the same UTC session as successful writes.
-                $invalidated = UsNyStockClock::utc(fn () => WarehouseInventory::query()
-                    ->whereHas('warehouse', fn ($q) => $q->where('code', 'US-NY'))
-                    ->whereNotNull('provider_stock_synced_at')
-                    ->update(['provider_stock_synced_at' => null]));
+                $warehouseId = Warehouse::query()->where('code','US-NY')->value('id');
+                if ($warehouseId) {
+                    $invalidated = \App\Modules\Inventory\Application\ExternalWarehouseInventoryPolicy::markReadFailure((int) $warehouseId);
+                }
             }
             Log::warning('us_ny.inventory_sync.failed', [
                 'warehouse_code' => 'US-NY', 'reason_code' => $reason,
-                'exception_class' => get_class($e), 'invalidated_skus' => $invalidated,
+                'exception_class' => get_class($e), 'affected_skus' => $invalidated,
                 'apply' => $apply,
             ]);
             throw $e;
@@ -60,9 +60,8 @@ final class UsNyPhysicalStockSyncService
         return UsNyStockClock::utc(fn () => DB::transaction(function () use ($id, $apply): array {
             $warehouse = Warehouse::query()->where('code', 'US-NY')->where('is_active', true)->lockForUpdate()->firstOrFail();
             $snapshot = XlwmsInventorySnapshot::query()->where('warehouse_id', $warehouse->id)->whereKey($id)->lockForUpdate()->firstOrFail();
-            $latest = XlwmsInventorySnapshot::query()->where('warehouse_id', $warehouse->id)->where('fetched_at', '<=', now())->orderByDesc('fetched_at')->orderByDesc('id')->first();
-            if ((int) $latest?->id !== $id || $snapshot->wh_code !== 'US01' || ! $snapshot->fetched_at
-                || $snapshot->fetched_at->isFuture() || $snapshot->fetched_at->diffInSeconds(now()) > 150
+            $latest = XlwmsInventorySnapshot::query()->where('warehouse_id', $warehouse->id)->orderByDesc('updated_at')->orderByDesc('id')->first();
+            if ((int) $latest?->id !== $id || $snapshot->wh_code !== 'US01'
                 || $snapshot->errors || in_array($snapshot->status, ['failed', 'not_ready'], true)
                 || ($snapshot->summary['v2'] ?? false) !== true) {
                 throw new RuntimeException('US_NY_UNTRUSTED_SNAPSHOT');
@@ -110,7 +109,7 @@ final class UsNyPhysicalStockSyncService
                 }
                 $inventory ??= new WarehouseInventory(['warehouse_id' => $warehouse->id, 'product_id' => $pid, 'quantity_reserved' => 0]);
                 $inventory->forceFill(['quantity_on_hand' => $qoh, 'provider_available_quantity' => $free,
-                    'provider_stock_synced_at' => $snapshot->fetched_at])->save();
+                    'provider_stock_synced_at' => $snapshot->fetched_at, 'provider_stock_state' => 'verified'])->save();
                 if ($changed) {
                     DB::table('inventory_adjustments')->insert([
                         'warehouse_id' => $warehouse->id, 'product_id' => $pid, 'warehouse_inventory_id' => $inventory->id,
@@ -123,7 +122,7 @@ final class UsNyPhysicalStockSyncService
             if ($apply) {
                 // Unverified or omitted local SKU: keep physical history, revoke current allocation proof.
                 WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->whereNotIn('product_id', array_keys($plan))
-                    ->update(['provider_stock_synced_at' => null]);
+                    ->toBase()->update(['provider_stock_state' => 'identity_invalidated']);
                 $summary = (array) $snapshot->summary;
                 $summary['us_ny_physical_applied_product_ids'] = array_keys($plan);
                 $summary['us_ny_physical_applied_at'] = now()->toIso8601String();

@@ -157,6 +157,7 @@ final class MorePlusInventorySyncService
             $this->lastRead->captureMorePlus($warehouse, $snapshot, $readAt, $readSource);
         } catch (\Throwable $error) {
             $this->lastRead->markReadFailure($warehouse, 'MOREPLUS_API_READ_FAILED');
+            if ($readSource === 'sync') ExternalWarehouseInventoryPolicy::markReadFailure((int) $warehouse->id);
             throw $error;
         }
         try {
@@ -237,6 +238,8 @@ final class MorePlusInventorySyncService
             $changes = [];
             foreach ($fresh['rows'] as $row) {
                 if ($row['status'] === 'blocked') {
+                    if ($row['product_id']) WarehouseInventory::query()->where('warehouse_id',$warehouse->id)
+                        ->where('product_id',$row['product_id'])->toBase()->update(['provider_stock_state'=>'identity_invalidated']);
                     continue;
                 }
                 if (config('warehouse_final_sku.require_verified_mapping')) {

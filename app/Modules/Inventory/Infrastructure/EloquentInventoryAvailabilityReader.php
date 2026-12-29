@@ -76,23 +76,21 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
 
         $warehouses = collect($this->activeWarehouses());
         $rows = UsNyStockClock::withEpoch(WarehouseInventory::query(), ['product_id', 'warehouse_id', 'quantity_on_hand', 'quantity_reserved', 'expected_restock_qty',
-                'provider_stock_synced_at', 'provider_available_quantity', 'factory_native_status'])
+                'provider_stock_synced_at', 'provider_available_quantity', 'provider_stock_state', 'factory_native_status'])
             ->whereIn('product_id', $ids->all())
             ->whereIn('warehouse_id', $warehouses->pluck('id')->all())
             ->get()
             ->keyBy(fn (WarehouseInventory $row): string => $row->product_id.':'.$row->warehouse_id);
         $coverageByWarehouse = [];
-        $coverageFreshByWarehouse = [];
         foreach ($warehouses as $warehouse) {
             if (!ExternalWarehouseInventoryPolicy::owns($warehouse['code'])) continue;
             $coverageByWarehouse[$warehouse['id']] = ExternalWarehouseInventoryPolicy::coverage((int)$warehouse['id'], $warehouse['code']);
-            $coverageFreshByWarehouse[$warehouse['id']] = ExternalWarehouseInventoryPolicy::coverageFresh((int)$warehouse['id'], $coverageByWarehouse[$warehouse['id']]);
         }
         $ownWarehouse = (int) ($ownReservation['warehouse_id'] ?? 0);
         $ownItems = collect($ownReservation['items'] ?? [])->pluck('quantity', 'product_id');
         $result = [];
         foreach ($ids as $productId) {
-            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $coverageByWarehouse, $coverageFreshByWarehouse, $ownWarehouse, $ownItems): array {
+            $result[$productId] = $warehouses->map(function (array $warehouse) use ($rows, $productId, $coverageByWarehouse, $ownWarehouse, $ownItems): array {
                 /** @var WarehouseInventory|null $row */
                 $row = $rows->get($productId.':'.$warehouse['id']);
                 $state = (string) $warehouse['inventory_state'];
@@ -110,7 +108,7 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                 if (ExternalWarehouseInventoryPolicy::owns((string)$warehouse['code'])) {
                     $reserved = 0;
                     $available = ExternalWarehouseInventoryPolicy::observed($row, (string)$warehouse['code'], (int)$productId,
-                        $coverageByWarehouse[$warehouse['id']] ?? null, $coverageFreshByWarehouse[$warehouse['id']] ?? false);
+                        $coverageByWarehouse[$warehouse['id']] ?? null);
                     $erpAvailable = $available;
                     $stockGateReason = $available === null ? 'provider_stock_unknown' : null;
 
@@ -131,6 +129,8 @@ final class EloquentInventoryAvailabilityReader implements InventoryAvailability
                     'quantity_available' => $available,
                     'erp_quantity_available' => $erpAvailable,
                     'stock_gate_reason' => $stockGateReason,
+                    'provider_raw_available' => $row?->provider_available_quantity,
+                    'provider_stock_warning' => ExternalWarehouseInventoryPolicy::owns($warehouse['code']) ? ExternalWarehouseInventoryPolicy::observationWarning($row, $warehouse['code']) : null,
                     // A missing product row does not prove that expected restock is zero.
                     'expected_restock_qty' => $row !== null && $row->expected_restock_qty !== null ? (int) $row->expected_restock_qty : null,
                 ];

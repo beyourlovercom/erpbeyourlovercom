@@ -59,7 +59,7 @@ final class ProductWarehouseSkuController
             if (config('warehouse_final_sku.require_verified_mapping') &&
                 (! $before || ! $before['is_active'] || ! $before['verified_at'] || strcasecmp((string) $before['sku'], $sku) !== 0)) {
                 DB::table('warehouse_inventory')->where('warehouse_id', $warehouse->id)
-                    ->where('product_id', $product->id)->update(['provider_stock_synced_at' => null]);
+                    ->where('product_id', $product->id)->update(['provider_stock_state' => 'identity_invalidated']);
             }
             $this->audit->record(
                 AuditActor::user($request->user(), AuditSource::Web),
@@ -87,7 +87,7 @@ final class ProductWarehouseSkuController
             $mapping->forceFill(['is_active' => false, 'verified_at' => null, 'verified_by' => null])->save();
             if (config('warehouse_final_sku.require_verified_mapping')) {
                 DB::table('warehouse_inventory')->where('warehouse_id', $warehouseId)
-                    ->where('product_id', $productId)->update(['provider_stock_synced_at' => null]);
+                    ->where('product_id', $productId)->update(['provider_stock_state' => 'identity_invalidated']);
             }
             $this->audit->record(
                 AuditActor::user($request->user(), AuditSource::Web),
