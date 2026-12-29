@@ -32,6 +32,7 @@ import {
   resolveAccountColor,
 } from '~/lib/account-appearance'
 import { getAccountErrorSummary, hasAccountIssue } from '~/lib/account-diagnostics'
+import { syncFolderLabel, syncStatusDetail, syncStatusLabel, type SyncStatus } from '~/lib/sync-receipts'
 
 const selectedAccountId = defineModel<string | null>('selectedAccountId', { required: true })
 const mailboxView = defineModel<'new' | 'all' | 'history' | 'starred' | 'sent' | 'archive'>('mailboxView', { required: true })
@@ -44,7 +45,7 @@ const props = defineProps<{
   totalUnread: number | null
   starredCount: number
   isSyncing: boolean
-  syncStatus?: Record<string,{state:string,pendingCount:number|null}>
+  syncStatus?: Record<string,SyncStatus>
   isDark: boolean
   collapsed?: boolean
   mobileOpen?: boolean
@@ -155,7 +156,7 @@ function accountTooltip(account: AccountSummary) {
   } else {
     parts.push(account.unreadCount === null ? '未读数量待核实' : `${account.unreadCount} 封未读`)
   }
-  for(const folder of account.bylSyncFolders??[]){const receipt=props.syncStatus?.[account.id+'/'+folder];if(receipt){const statuses:Record<string,string>={queued:'排队',running:'同步中',idle:'空闲',failed:'失败',interrupted:'中断',not_started:'未开始'};parts.push((folder==='inbox'?'收件箱':'已发送')+' '+(statuses[receipt.state]||'待核实')+(receipt.pendingCount?' · 待导入 '+receipt.pendingCount:''))}}
+  for(const folder of account.bylSyncFolders??[])parts.push(syncStatusDetail(folder,props.syncStatus?.[account.id+'/'+folder]))
   return parts.join(' · ')
 }
 
@@ -464,10 +465,13 @@ async function logout() {
               />
             </span>
             <span
-              class="min-w-0 flex-1 truncate text-[12.5px]"
+              class="min-w-0 flex-1 text-[12.5px]"
               :class="props.collapsed ? 'lg:hidden' : ''"
             >
-              {{ getAccountSidebarLabel(account) }}
+              <span class="block truncate">{{ getAccountSidebarLabel(account) }}</span>
+              <span v-if="account.bylSyncFolders?.length" class="block truncate text-[9px] leading-tight text-muted-foreground" :title="accountTooltip(account)" data-testid="byl-folder-sync-status">
+                <span v-for="(folder,i) in account.bylSyncFolders" :key="folder">{{ i ? ' · ' : '' }}{{ syncFolderLabel(folder) }} {{ syncStatusLabel(props.syncStatus?.[account.id+'/'+folder]) }}</span>
+              </span>
             </span>
             <AppTooltip
               v-if="hasAccountIssue(account) || needsOAuthReconnect(account)"

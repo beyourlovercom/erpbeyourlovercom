@@ -2,6 +2,7 @@ import { useDebounceFn, useIntervalFn } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 import { getErrorMessage } from '~/composables/useMailFormatters'
 import { textToHtml } from '~/composables/compose-utils'
+import { failedSyncPoll, requestFolderSync, successfulSyncPoll, summarizeSyncAttempts, type SyncReceipt, type SyncStatus } from '~/lib/sync-receipts'
 import type {
   AccountSummary,
   AccountsResponse,
@@ -1169,38 +1170,40 @@ export function useMailbox() {
   const toggleFlag = async () => updateSelectedEmail({ isFlagged: !selectedEmail.value?.isFlagged })
   const archiveEmail = async () => {operationNotice.value='原邮件服务未授权归档。'}
 
-  type SyncReceipt={state:string,requested:number|null,completed:number|null,pendingCount:number|null,messageCount:number|null}
-  const syncStatus=ref<Record<string,SyncReceipt>>({})
+  const syncStatus=ref<Record<string,SyncStatus>>({})
+  let syncGeneration=0
+  const authorizedSyncFolder=(j:{id:string,folder:string})=>accounts.value.some(a=>a.id===j.id&&(a.bylSyncFolders??[]).includes(j.folder as 'inbox'|'sent'))
   async function pollSyncStatus(){
+    if(isSyncing.value)return
+    const generation=syncGeneration
     const jobs=accounts.value.flatMap(a=>(a.bylSyncFolders??[]).map(folder=>({id:a.id,folder})))
     await Promise.all(jobs.map(async j=>{
       const key=j.id+'/'+j.folder
-      try{const result=await $fetch<SyncReceipt>('/api/byl-sync/'+key);if(accounts.value.some(a=>a.id===j.id&&(a.bylSyncFolders??[]).includes(j.folder)))syncStatus.value[key]=result}
-      catch{delete syncStatus.value[key]}
+      const current=()=>generation===syncGeneration&&!isSyncing.value&&authorizedSyncFolder(j)
+      try{const result=await $fetch<SyncReceipt>('/api/byl-sync/'+key);if(current())syncStatus.value[key]=successfulSyncPoll(syncStatus.value[key],result)}
+      catch{if(current())syncStatus.value[key]=failedSyncPoll(syncStatus.value[key])}
     }))
   }
   async function syncAllMailboxes() {
     if(isSyncing.value)return
+    syncGeneration++
     isSyncing.value=true;operationNotice.value=''
     const selected=mailboxView.value==='history'?selectedAccountId.value:null
     const jobs=accounts.value.filter(a=>!selected||a.id===selected).flatMap(a=>(a.bylSyncFolders??[]).map(folder=>({id:a.id,folder})))
     if(!jobs.length){operationNotice.value='当前邮箱没有同步操作权限。';isSyncing.value=false;return}
-    let accepted=0,uncertain=0,rejected=0
+    const results:SyncStatus[]=[]
     try{
       for(const j of jobs){
-        const key=j.id+'/'+j.folder;let before:SyncReceipt|undefined
-        try{before=await $fetch<SyncReceipt>('/api/byl-sync/'+key)}catch{/* readback cannot prove old timestamp */}
-        try{const result=await $fetch<SyncReceipt>('/api/byl-sync/'+key,{method:'POST',body:{}});syncStatus.value[key]=result;accepted++}
-        catch(error){
-          const status=(error as {statusCode?:number,status?:number})?.statusCode??(error as {status?:number})?.status
-          if(status&&[400,403,409,422].includes(status)){rejected++;continue}
-          // Recover with read-only status, never repeat an ambiguous sync POST.
-          try{const actual=await $fetch<SyncReceipt>('/api/byl-sync/'+key);syncStatus.value[key]=actual;
-            if(before&&((actual.requested??0)>(before.requested??0)||(actual.completed??0)>(before.completed??0))||['queued','running'].includes(actual.state))accepted++;else uncertain++
-          }catch{uncertain++}
-        }
+        if(!authorizedSyncFolder(j))continue
+        const key=j.id+'/'+j.folder
+        const result=await requestFolderSync({
+          read:()=>$fetch<SyncReceipt>('/api/byl-sync/'+key),
+          submit:()=>$fetch<SyncReceipt>('/api/byl-sync/'+key,{method:'POST',body:{}}),
+        },syncStatus.value[key])
+        if(authorizedSyncFolder(j))syncStatus.value[key]=result
+        results.push(result)
       }
-      operationNotice.value=`同步任务：已受理 ${accepted}，待核实 ${uncertain}，拒绝 ${rejected}。受理不等于同步完成。`
+      operationNotice.value=summarizeSyncAttempts(results)
       freshList.value=true;try{await refreshEmails()}finally{freshList.value=false}
     }finally{isSyncing.value=false}
   }
@@ -1314,8 +1317,9 @@ export function useMailbox() {
     }
   }
 
+  // Start the existing read-only refresh timer without an immediate network request.
   useIntervalFn(refreshLiveMailboxState, 180_000, {
-    immediate: false,
+    immediate: true, immediateCallback: false,
   })
 
   // R2 does not enable native EventSource jobs. Existing authoritative mailbox reads remain polled.

@@ -51,5 +51,6 @@ jobs:
         working-directory: apps/andy-mail-koi
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
+          node --test tests/sync-receipts.test.mjs
           npm run typecheck:web
           npm run build:web
