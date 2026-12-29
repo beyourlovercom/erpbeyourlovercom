@@ -1,0 +1,71 @@
+name: ERP isolated migration Dev frontend artifact
+on:
+  push:
+    branches: ['dev/migration-frontend-artifacts-ed3557f-20261229']
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ed3557f0df31ac4c140d9d72801204f01efc6271
+          persist-credentials: false
+      - name: Verify source and pinned dependency locks
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = ed3557f0df31ac4c140d9d72801204f01efc6271
+          test ! -f .env
+          echo "b73e0c353a4b356d96ea7f5c0fe901195df97ca9d32511e02d8ef578bc6271b0  package-lock.json" | sha256sum -c -
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build ERP frontend from public pinned source only
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          if [ ! -e resources/js/pages ]; then ln -s Pages resources/js/pages; fi
+          npm run typecheck
+          npm run build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build Koi frontend only
+        working-directory: apps/andy-mail-koi
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck:web
+          npm run build:web
+      - name: Package and attest only compiled frontend
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib,json,hashlib,zipfile
+          roots=['public/build','apps/andy-mail-koi/apps/web/dist']
+          rows=[]
+          with zipfile.ZipFile('erp-dev-frontend.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+              for root in roots:
+                  p=pathlib.Path(root)
+                  assert p.is_dir()
+                  for f in p.rglob('*'):
+                      if not f.is_file():continue
+                      assert not f.is_symlink()
+                      n=f.as_posix()
+                      assert '..' not in f.parts and '/.env' not in n and not n.endswith(('.pem','.key','.sqlite','.sql','.log'))
+                      b=f.read_bytes(); rows.append((n,hashlib.sha256(b).hexdigest()));z.write(f,n)
+          m=pathlib.Path('public/build/manifest.json')
+          assert m.is_file() and pathlib.Path('apps/andy-mail-koi/apps/web/dist/index.html').is_file()
+          h=hashlib.sha256()
+          for n,d in sorted(rows):h.update(n.encode()+b'\0'+d.encode()+b'\n')
+          out={'source':'ed3557f0df31ac4c140d9d72801204f01efc6271','count':len(rows),'treeSha256':h.hexdigest(),'zipSha256':hashlib.sha256(pathlib.Path('erp-dev-frontend.zip').read_bytes()).hexdigest(),'manifestSha256':hashlib.sha256(m.read_bytes()).hexdigest(),'koiLockSha256':hashlib.sha256(pathlib.Path('apps/andy-mail-koi/package-lock.json').read_bytes()).hexdigest(),'productionDataOrOverlay':False}
+          pathlib.Path('erp-dev-frontend-proof.json').write_text(json.dumps(out,indent=2));print(json.dumps(out))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: erp-dev-frontend-ed3557f
+          path: |
+            erp-dev-frontend.zip
+            erp-dev-frontend-proof.json
+          retention-days: 7
+          if-no-files-found: error
