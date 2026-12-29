@@ -20,6 +20,8 @@ const rules=computed(()=>((page.props??{}) as {trackingRules?:TrackingRule[]}).t
 const dialog=ref<HTMLDialogElement>()
 const detail=ref<Detail>()
 const failed=ref('')
+const loading=ref(false)
+const canRetry=ref(false)
 const notice=ref('')
 const abort=new AbortController()
 const opener=document.activeElement
@@ -66,16 +68,61 @@ async function copy(value:string,label:string){
   notice.value=ok?'已复制'+label:'复制不可用，请手动选择文本'
   clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>notice.value='',1800)
 }
-onMounted(async()=>{
-  dialog.value?.showModal()
+type LoadFailure={message:string;retryable:boolean;autoRetry:boolean}
+type LoadResult={detail:Detail}|{failure:LoadFailure}|null
+const connectionFailure:LoadFailure={message:'无法加载订单快看，网络连接或登录会话可能暂时中断。',retryable:true,autoRetry:true}
+const invalidResponse:LoadFailure={message:'无法加载订单快看，服务器返回异常内容。',retryable:true,autoRetry:false}
+function statusFailure(status:number):LoadFailure{
+  if(status===401)return {message:'无法加载订单快看，登录已失效，请重新登录。',retryable:false,autoRetry:false}
+  if(status===403)return {message:'无法加载订单快看，当前账号没有访问权限。',retryable:false,autoRetry:false}
+  if(status===404||status===410)return {message:'无法加载订单快看，订单已不存在或不可访问。',retryable:false,autoRetry:false}
+  if([408,502,503,504].includes(status))return {message:'无法加载订单快看，服务暂时不可用。',retryable:true,autoRetry:true}
+  if(status===429)return {message:'无法加载订单快看，请求过于频繁，请稍后再试。',retryable:false,autoRetry:false}
+  return {message:'无法加载订单快看，服务器暂时返回异常。',retryable:status>=500,autoRetry:false}
+}
+async function attempt(path:string):Promise<LoadResult>{
   try{
-    if(!/^\/orders\/[1-9][0-9]*$/.test(props.path))throw new Error()
-    const res=await fetch(props.path+'?preview=1',{headers:{Accept:'application/json'},redirect:'error',cache:'no-store',signal:abort.signal})
-    if(!res.ok)throw new Error()
+    const res=await fetch(path+'?preview=1',{headers:{Accept:'application/json'},redirect:'error',cache:'no-store',signal:abort.signal})
+    if(!res.ok)return {failure:statusFailure(res.status)}
     const data=await res.json()
-    if(!Array.isArray(data.items))throw new Error()
-    detail.value=data
-  }catch{if(!abort.signal.aborted)failed.value='无法加载订单快看，可能没有权限或订单已不可用。'}
+    if(!Array.isArray(data?.items))return {failure:invalidResponse}
+    return {detail:data}
+  }catch(e){
+    if(abort.signal.aborted)return null
+    return {failure:e instanceof SyntaxError?invalidResponse:connectionFailure}
+  }
+}
+function waitRetry():Promise<boolean>{
+  if(abort.signal.aborted)return Promise.resolve(false)
+  return new Promise(resolve=>{
+    const done=(retry:boolean)=>{clearTimeout(timer);abort.signal.removeEventListener('abort',cancel);resolve(retry)}
+    const cancel=()=>done(false)
+    const timer=setTimeout(()=>done(true),350)
+    abort.signal.addEventListener('abort',cancel,{once:true})
+  })
+}
+async function load(){
+  if(loading.value||abort.signal.aborted)return
+  const path=props.path
+  if(!/^\/orders\/[1-9][0-9]*$/.test(path)){
+    failed.value='无法加载订单快看，订单地址无效。'
+    canRetry.value=false
+    return
+  }
+  loading.value=true;failed.value='';canRetry.value=false
+  try{
+    let result=await attempt(path)
+    // Only the same read-only GET is retried, once. Do not retry access denials.
+    if(result&&'failure'in result&&result.failure.autoRetry&&await waitRetry())result=await attempt(path)
+    if(!result||abort.signal.aborted)return
+    if('detail'in result){detail.value=result.detail;return}
+    failed.value=result.failure.message
+    canRetry.value=result.failure.retryable
+  }finally{loading.value=false}
+}
+onMounted(()=>{
+  dialog.value?.showModal()
+  void load()
 })
 onBeforeUnmount(()=>{abort.abort();clearTimeout(noticeTimer);dialog.value?.close();if(opener instanceof HTMLElement)opener.focus({preventScroll:true})})
 </script>
@@ -87,7 +134,7 @@ onBeforeUnmount(()=>{abort.abort();clearTimeout(noticeTimer);dialog.value?.close
       <div v-if="detail" class="quick-meta"><span v-if="detail.date">{{detail.date}}</span><span v-if="detail.date&&source" class="sep">·</span><span v-if="source">{{source}}</span><span v-if="country&&source" class="sep">·</span><span v-if="country">{{country}}</span><span v-if="detail.payment" class="pill">{{detail.payment==='paid_with_refund'?'已付款 · 有退款':'已付款'}}</span></div>
     </div><button class="close" type="button" autofocus title="关闭订单预览" @click="emit('close')"><span aria-hidden="true">×</span> 关闭</button></header>
     <div class="body">
-      <p v-if="failed" role="alert">{{failed}}</p><p v-else-if="!detail" role="status">正在读取订单…</p>
+      <div v-if="failed" class="load-failed"><p role="alert">{{failed}}</p><button v-if="canRetry" type="button" @click="load">重新加载</button></div><p v-else-if="!detail" role="status">正在读取订单…</p>
       <template v-else>
         <section class="section"><div class="section-heading"><h3>01　发货与物流</h3><small>{{detail.tracking?'物流信息已录入':'未生成物流单号'}}</small></div>
           <dl class="info">
@@ -118,7 +165,7 @@ onBeforeUnmount(()=>{abort.abort();clearTimeout(noticeTimer);dialog.value?.close
 .order-quick-view{--green:#116354;--green-dark:#164c42;--ink:#24352f;--muted:#718079;--line:#e1e8e4;--pale:#f5f8f6;--warn:#a45b12;--warnbg:#fff5df;position:fixed;inset:0 0 0 auto;margin:0;width:min(580px,100%);max-width:100%;height:100dvh;max-height:100%;border:0;border-left:1px solid #dce8e1;padding:0;background:white;color:var(--ink);box-shadow:-12px 0 36px #112d2330;flex-direction:column;overflow:hidden;font:14px/1.44 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif}
 .order-quick-view[open]{display:flex}.order-quick-view::backdrop{background:#18382f42}.order-quick-view *{box-sizing:border-box}.order-quick-view button,.order-quick-view a{font:inherit;cursor:pointer}.order-quick-view button{border:1px solid #cddbd3;background:#fff;border-radius:6px;color:inherit;padding:6px 11px}.order-quick-view button:hover{background:#f0f6f3}.order-quick-view button:focus-visible,.order-quick-view a:focus-visible{outline:2px solid #16816a;outline-offset:2px}
 .drawer-head{padding:13px 16px 11px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;justify-content:space-between;gap:12px;background:#fff;flex:none}.eyebrow{font-size:11px;color:var(--muted);margin-bottom:2px}.title-line{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.title-line h2{font-size:19px;line-height:1.25;margin:0;font-weight:700;letter-spacing:.01em;overflow-wrap:anywhere}.order-quick-view .header-copy{padding:3px 6px;border:0;color:var(--green);font-size:12px;background:#f2f7f4}.order-quick-view .close{display:flex;align-items:center;gap:5px;font-size:13px;padding:7px 10px;white-space:nowrap}.close span{font-size:17px;line-height:1}.quick-meta{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:6px;font-size:12px;color:var(--muted)}.sep{color:#b0bdb5}.pill{border-radius:4px;padding:3px 7px;display:inline-block;font-size:12px;line-height:1.4;background:#e8f4ee;color:var(--green-dark);font-weight:600}.pill.wait{background:var(--warnbg);color:var(--warn)}.pill.neutral{background:#f1f4f2;color:#60736a;font-weight:500}
-.body{padding:12px 16px;overflow-y:auto;flex:1;min-height:0}.section{padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--line)}.section:last-child{border:0;margin-bottom:0;padding-bottom:0}.section-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}.section-heading h3{margin:0;color:#30453a;font-size:13px;font-weight:700}.section-heading small{color:var(--muted);font-size:12px}.info{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 15px;margin:0}.field{display:flex;gap:8px;align-items:baseline;min-width:0}.field dt{width:70px;flex:0 0 70px;font-size:12px;color:var(--muted);white-space:nowrap}.field dd{margin:0;font-weight:550;min-width:0;overflow-wrap:anywhere;font-size:13px}.tracking-field,.address-field{grid-column:1/-1}.order-quick-view .inline-copy{border:0;background:none;padding:0 3px;color:var(--green);font-size:12px;white-space:nowrap;text-decoration:none}.order-quick-view .inline-copy:hover{background:transparent;text-decoration:underline}.empty{color:#8b9790;font-weight:400!important}.mono{font-variant-numeric:tabular-nums;letter-spacing:.015em}
+.load-failed p{margin:0 0 10px}.body{padding:12px 16px;overflow-y:auto;flex:1;min-height:0}.section{padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--line)}.section:last-child{border:0;margin-bottom:0;padding-bottom:0}.section-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}.section-heading h3{margin:0;color:#30453a;font-size:13px;font-weight:700}.section-heading small{color:var(--muted);font-size:12px}.info{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 15px;margin:0}.field{display:flex;gap:8px;align-items:baseline;min-width:0}.field dt{width:70px;flex:0 0 70px;font-size:12px;color:var(--muted);white-space:nowrap}.field dd{margin:0;font-weight:550;min-width:0;overflow-wrap:anywhere;font-size:13px}.tracking-field,.address-field{grid-column:1/-1}.order-quick-view .inline-copy{border:0;background:none;padding:0 3px;color:var(--green);font-size:12px;white-space:nowrap;text-decoration:none}.order-quick-view .inline-copy:hover{background:transparent;text-decoration:underline}.empty{color:#8b9790;font-weight:400!important}.mono{font-variant-numeric:tabular-nums;letter-spacing:.015em}
 .table-wrap{border:1px solid var(--line);border-radius:6px;overflow:hidden}table{border-collapse:collapse;width:100%;font-size:13px;table-layout:fixed}th,td{text-align:left;padding:8px 9px;vertical-align:top;border-bottom:1px solid var(--line);overflow-wrap:anywhere}thead th{font-size:11px;color:var(--muted);font-weight:600;background:var(--pale);padding-top:6px;padding-bottom:6px}tr:last-child td{border:0}.sku{font-weight:700;font-size:13px}.product{color:var(--muted);display:block;font-size:12px;margin-top:2px}.qty,.sum{text-align:right;font-variant-numeric:tabular-nums}.summary-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5px 18px;font-size:13px;margin-top:9px}.summary-grid>div{display:flex;justify-content:space-between;gap:8px}.summary-grid span{color:var(--muted)}.summary-grid strong{font-weight:550;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.total{grid-column:1/-1;padding-top:7px;border-top:1px dashed var(--line)}.total strong{font-weight:750;font-size:16px;color:var(--green-dark)}
 .contact{margin-top:9px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#fafcfb}.contact summary{cursor:pointer;font-weight:600;font-size:13px;list-style:none;display:flex;justify-content:space-between;align-items:center}.contact summary::-webkit-details-marker{display:none}.contact summary:after{content:'展开 ⌄';color:var(--green);font-weight:500;font-size:12px}.contact[open] summary:after{content:'收起 ⌃'}.contact .info{margin-top:9px;padding-top:8px;border-top:1px solid var(--line)}.contact-caption{color:var(--muted);font-weight:400;font-size:12px;margin-left:7px}.ticket-row+.ticket-row{margin-top:5px}.link-btn{color:var(--green);font-weight:650;text-decoration:none}.link-btn:hover{text-decoration:underline}.foot{padding:10px 16px;border-top:1px solid var(--line);background:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none}.foot small{color:var(--muted);font-size:11px}.order-quick-view .action{color:white;background:var(--green);border:1px solid var(--green);border-radius:6px;font-size:13px;font-weight:550;padding:8px 12px;white-space:nowrap;text-decoration:none}.order-quick-view .action:hover{background:var(--green-dark)}.toast{position:absolute;right:16px;top:75px;background:#174c40;color:white;z-index:2;border-radius:6px;padding:9px 13px;font-size:12px;pointer-events:none}
 @media(max-width:600px){.drawer-head{padding:12px}.body{padding:10px 12px}.foot{padding:10px 12px}.info{gap:6px 9px}.field{gap:6px}.field dt{width:58px;flex-basis:58px}.title-line h2{font-size:17px}.quick-meta{font-size:11px}.section{padding-bottom:10px;margin-bottom:10px}th,td{padding:7px}.contact-caption{display:none}}
