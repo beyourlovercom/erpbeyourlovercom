@@ -1,0 +1,26 @@
+diff --git a/public/intl/messages/zh-CN.json b/public/intl/messages/zh-CN.json
+index ac5b5ed..865a167 100644
+--- a/public/intl/messages/zh-CN.json
++++ b/public/intl/messages/zh-CN.json
+@@ -391,7 +391,7 @@
+     "user": "用户",
+     "username": "用户名",
+     "users": "用户",
+-    "utm": "UTM",
++    "utm": "营销活动参数",
+     "utm-campaign": "UTM 推广活动",
+     "utm-content": "UTM 内容",
+     "utm-description": "通过 UTM 参数追踪您的广告活动。",
+@@ -453,7 +453,11 @@
+     "never": "从未",
+     "copy": "复制",
+     "authorize": "授权",
+-    "deny": "拒绝"
++    "deny": "拒绝",
++    "order": "顺序",
++    "select-property": "选择属性",
++    "strict": "严格",
++    "strict-order": "严格顺序"
+   },
+   "message": {
+     "action-confirmation": "请在下方输入框中输入 {confirmation} 以确认操作。",
