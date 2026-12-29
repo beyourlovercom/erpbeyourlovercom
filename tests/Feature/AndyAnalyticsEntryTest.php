@@ -150,4 +150,44 @@ final class AndyAnalyticsEntryTest extends TestCase
             $this->get('/ana/native')->assertNotFound();
         }
     }
+    public function test_auto_login_issues_only_exact_mapped_owner_signed_post(): void
+    {
+        $owner = $this->actor(['marketing.view'], 'analytics-launch');
+        $this->assertSame(1, (int) $owner->getKey());
+        $other = $this->actor(['marketing.view'], 'analytics-other');
+        $origin = 'https://synthetic-node.tail123.ts.net:10443';
+        $keys = sodium_crypto_sign_keypair();
+        $path = tempnam(sys_get_temp_dir(), 'andy-launch-');
+        file_put_contents($path, sodium_crypto_sign_secretkey($keys));
+        chmod($path, 0600);
+        try {
+            config([
+                'analytics-native.enabled' => true, 'analytics-native.private_access_verified' => true,
+                'analytics-native.origin' => $origin, 'analytics-native.auto_login_enabled' => true,
+                'analytics-native.auto_login_native_id' => '12345678-1234-1234-1234-123456789abc',
+                'analytics-native.auto_login_key_path' => $path,
+                'andy-app-access.enabled' => true, 'andy-app-access.private_transport_verified' => true,
+                'andy-app-access.apps.analytics.enabled' => true,
+                'andy-app-access.apps.analytics.allowed_erp_ids' => ['1'],
+            ]);
+            $r = $this->actingAs($owner)->get('/ana')->assertOk()
+                ->assertHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+                ->assertSee($origin.'/andy-native-launch', false);
+            $this->assertSame(1, preg_match('/name="ticket" value="([^"]+)"/', $r->getContent(), $match));
+            [$raw, $sig] = explode('.', $match[1]);
+            $decode = static fn ($value) => base64_decode(strtr($value, '-_', '+/'), true);
+            $this->assertTrue(sodium_crypto_sign_verify_detached($decode($sig), $raw, sodium_crypto_sign_publickey($keys)));
+            $claims = json_decode($decode($raw), true);
+            $this->assertSame($origin, $claims['host']);
+            $this->assertSame(1, $claims['actor']);
+            $this->assertSame(30000, $claims['exp'] - $claims['iat']);
+            $this->withHeader('X-Inertia', 'true')->get('/ana')->assertStatus(409)->assertHeader('X-Inertia-Location', '/ana/native');
+            $this->withHeader('X-Inertia', '')->actingAs($other)->get('/ana')->assertOk()->assertDontSee('name="ticket"', false);
+            $this->get('/ana/native')->assertForbidden();
+            config(['analytics-native.auto_login_key_path' => '/not/available']);
+            $this->actingAs($owner)->get('/ana')->assertStatus(503);
+        } finally {
+            unlink($path);
+        }
+    }
 }
