@@ -569,7 +569,10 @@ export function useMailbox() {
     }
     unreadCounts.value = next
   }
-  watch(currentAuthUserId, () => { unreadCounts.value = {} })
+  const unreadIncomplete = ref(false)
+  const supportArchiveBusy = computed(() => accountsData.value?.bylSupportArchiveBusy === true && !accountsError.value)
+  const partialSupportList = computed(() => emailsData.value?.bylPartialSupport === true)
+  watch(currentAuthUserId, () => { unreadCounts.value = {}; unreadIncomplete.value = false })
   const accounts = computed(() => accountsError.value ? [] : (accountsData.value?.accounts ?? []).map(account => ({
     ...account, unreadCount: account.bylUnreadAvailable === false ? null : unreadCounts.value[account.id] ?? null,
   })))
@@ -693,11 +696,14 @@ export function useMailbox() {
         skipNextEmailsDataReset = false
         return
       }
-      if (mailboxView.value === 'new') applyUnreadCounts(payload?.bylUnreadCounts)
+      if (mailboxView.value === 'new') {
+        applyUnreadCounts(payload?.bylUnreadCounts)
+        unreadIncomplete.value=payload?.bylPartialSupport === true
+      }
       const signature = emailsQuerySignature.value
       // A silent first-page refresh must not remove later unread pages that
       // belong to the same frozen visit. Changing view/search/account resets.
-      const preserveUnreadPages = mailboxView.value === 'new' && lastLoadedSignature === signature && extraEmails.value.length > 0
+      const preserveUnreadPages = !payload?.bylPartialSupport && mailboxView.value === 'new' && lastLoadedSignature === signature && extraEmails.value.length > 0
       lastLoadedSignature = signature
       if (!preserveUnreadPages) {
         extraEmails.value = []
@@ -759,12 +765,13 @@ export function useMailbox() {
   }
 
   const emails = computed(() => {
-    const firstPage = emailsData.value?.emails ?? []
+    const allowed=new Set(accounts.value.filter(a=>a.access?.canRead===true).map(a=>a.id))
+    const firstPage = (emailsData.value?.emails ?? []).filter(e=>allowed.has(e.accountId))
     if (!extraEmails.value.length) return firstPage
     const seen = new Set(firstPage.map((item) => item.id))
     const merged = [...firstPage]
     for (const item of extraEmails.value) {
-      if (!seen.has(item.id)) {
+      if (allowed.has(item.accountId) && !seen.has(item.id)) {
         seen.add(item.id)
         merged.push(item)
       }
@@ -829,7 +836,7 @@ export function useMailbox() {
   })
   const totalUnread = computed(() => {
     const eligible = accounts.value.filter(account => account.bylUnreadAvailable !== false)
-    if (!eligible.length || eligible.some(account => account.unreadCount === null)) return null
+    if (supportArchiveBusy.value || unreadIncomplete.value || (mailboxView.value === 'new' && partialSupportList.value) || !eligible.length || eligible.some(account => account.unreadCount === null)) return null
     return eligible.reduce((sum,account) => sum + (account.unreadCount ?? 0),0)
   })
   const starredCount = computed(() => emails.value.filter((email) => email.isFlagged).length)
@@ -1049,6 +1056,7 @@ export function useMailbox() {
   }
 
   async function markAllRead(): Promise<string> {
+    if (partialSupportList.value) return '当前列表不完整，请切换单个邮箱后操作。'
     if(isMarkingAllRead.value)return ''
     const ids=emails.value.filter(e=>!e.isRead&&e.folder==='inbox'&&accounts.value.some(a=>a.id===e.accountId&&a.access?.canWrite)).map(e=>e.id)
     if(!ids.length)return '当前已加载范围没有可标记的未读邮件'
@@ -1474,8 +1482,8 @@ export function useMailbox() {
       freshList.value=true
       const [newMail] = await Promise.allSettled([
         $fetch<EmailsResponse>('/api/emails', { query: { view: 'new', refresh:'true' } })
-          .then(result=>{applyUnreadCounts(result.bylUnreadCounts);return result})
-          .catch(error=>{unreadCounts.value={};throw error}),
+          .then(result=>{applyUnreadCounts(result.bylUnreadCounts);unreadIncomplete.value=result.bylPartialSupport===true;return result})
+          .catch(error=>{unreadCounts.value={};unreadIncomplete.value=true;throw error}),
         refreshEmails(),
         refreshAccounts(),
         pollSyncStatus(),
@@ -1524,6 +1532,7 @@ export function useMailbox() {
     operationNotice,
     accountsPending,
     accountsError,
+    supportArchiveBusy, partialSupportList,
     refreshAccounts,
     emailsPending,
     hasMoreEmails,

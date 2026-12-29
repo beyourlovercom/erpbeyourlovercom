@@ -86,6 +86,7 @@ const {
   operationNotice,
   accountsPending,
   accountsError,
+  supportArchiveBusy, partialSupportList,
   refreshAccounts,
   emailsPending,
   hasMoreEmails,
@@ -575,6 +576,7 @@ onBeforeUnmount(() => {
       :accounts="accounts"
       :accounts-pending="accountsPending"
       :accounts-error="Boolean(accountsError)"
+      :support-archive-busy="supportArchiveBusy"
       @retry-accounts="refreshAccounts().catch(() => undefined)"
       :selected-account="selectedAccount"
       :total-unread="totalUnread"
@@ -636,6 +638,7 @@ onBeforeUnmount(() => {
           v-model:agent-queue-filters="agentQueueFilters"
           :accounts="accounts"
           :view-title="viewTitle"
+          :partial-support-list="partialSupportList"
           :mailbox-view="mailboxView"
           :folders="folders"
           :dedicated-agent-accounts="dedicatedAgentAccounts"

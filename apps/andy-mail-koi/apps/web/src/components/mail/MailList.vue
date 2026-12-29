@@ -68,6 +68,7 @@ type SenderGroupItem = {
 const props = defineProps<{
   accounts: AccountSummary[]
   viewTitle: string
+  partialSupportList?: boolean
   mailboxView: 'new' | 'all' | 'history' | 'starred' | 'sent' | 'archive'
   folders: FolderItem[]
   dedicatedAgentAccounts: AccountSummary[]
@@ -723,6 +724,7 @@ function cleanSenderSnippet(snippet?: string | null) {
             </button>
           </AppTooltip>
           <h2 class="truncate text-[16px] font-semibold tracking-tight text-foreground">{{ viewTitle }}</h2>
+          <span v-if="props.partialSupportList" class="min-w-0 truncate text-[11px] text-amber-700" role="status" title="本次列表暂不含 Support 邮件" data-testid="byl-partial-support-list">结果不完整</span>
         </div>
 
         <div class="flex shrink-0 items-center gap-0.5">
@@ -740,7 +742,7 @@ function cleanSenderSnippet(snippet?: string | null) {
             <button
               type="button"
               class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-45 dark:hover:bg-white/[0.06]"
-              :disabled="props.isMarkingAllRead"
+              :disabled="props.isMarkingAllRead || props.partialSupportList"
               aria-label="全部标为已读"
               @click="emit('markAllRead')"
             >
@@ -1420,6 +1422,7 @@ function cleanSenderSnippet(snippet?: string | null) {
             >
               加载更多邮件
             </button>
+            <span v-else-if="props.partialSupportList" class="px-3 text-center text-amber-700">本次列表暂不含 Support 邮件，结果不完整。</span>
             <span v-else-if="props.loadedEmailCapReached" class="px-3 text-center text-muted-foreground/70">
               已加载前 {{ visibleEmails.length }} 封邮件，请用搜索或筛选缩小范围
             </span>

@@ -176,6 +176,7 @@ export type EmailDetail = EmailListItem & {
 
 export type AccountsResponse = {
   accounts: AccountSummary[]
+  bylSupportArchiveBusy?: boolean
 }
 
 export type AccountConnectionForm = {
@@ -221,6 +222,7 @@ export type AccountSettingsForm = {
 
 export type EmailsResponse = {
   emails: EmailListItem[]
+  bylPartialSupport?: boolean
   hasMore?: boolean
   nextOffset?: number
   bylUnreadCounts?: Record<string, number>

@@ -289,7 +289,7 @@ final class MailNativeGatewayController
                 return $this->json(['signatures' => $signatures]);
             }
             if ($path === '/api/accounts') {
-                return $this->json(['accounts' => $this->reader->accounts($actor)]);
+                return $this->json($this->reader->directory($actor));
             }
             if ($path === '/api/folders') {
                 return $this->json(['folders' => [['path' => 'inbox', 'name' => '收件箱', 'flags' => [], 'role' => 'inbox'], ['path' => 'sent', 'name' => '已发送', 'flags' => [], 'role' => 'sent']]]);

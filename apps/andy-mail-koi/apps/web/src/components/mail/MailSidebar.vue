@@ -41,6 +41,7 @@ const props = defineProps<{
   accounts: AccountSummary[]
   accountsPending?: boolean
   accountsError?: boolean
+  supportArchiveBusy?: boolean
   selectedAccount: AccountSummary | null
   totalUnread: number | null
   starredCount: number
@@ -500,6 +501,7 @@ async function logout() {
           </button>
         </AppTooltip>
 
+        <div v-if="props.supportArchiveBusy" class="px-2 text-xs text-amber-700" role="status" data-testid="byl-support-archive-busy">Support 邮箱同步占用，暂不可读；总未读未知。</div>
         <div v-if="props.accounts.length && props.accountsError" class="px-2 text-xs text-amber-700" role="alert">邮箱刷新失败 <button type="button" class="underline" @click="emit('retryAccounts')">重试</button></div>
         <div
           v-if="!props.accounts.length"
