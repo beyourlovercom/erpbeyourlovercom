@@ -77,7 +77,7 @@ final class MailNativeReadProjection
             }
 
             $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'bylSenderAddress' => $send ? ($generic['address'] ?? VitaSupportOutbox::ADDRESS) : null,
-                'bylComposeCapabilities' => ['attachments' => $generic !== null, 'inlineImages' => ($generic['inlineImages'] ?? false) === true, 'multipleRecipients' => $generic !== null], 'bylLegacyComposeUrl' => $legacyUrl, 'status' => 'connected', 'unreadCount' => null, 'bylUnreadAvailable' => true, 'totalCount' => 0,
+                'bylComposeCapabilities' => ['attachments' => $generic !== null, 'inlineImages' => ($generic['inlineImages'] ?? false) === true, 'multipleRecipients' => $generic !== null], 'bylLegacyComposeUrl' => $legacyUrl, 'bylSearchScope' => ($row['greta'] ?? false) === true ? 'preview_folder' : 'full_text', 'status' => 'connected', 'unreadCount' => null, 'bylUnreadAvailable' => true, 'totalCount' => 0,
                 'syncEnabled' => false, 'idleEnabled' => false, 'bylSyncFolders' => $row['sync_folders'] ?? [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => MailNativeBusiness::allowed($actor, $row['id']) && app(MailCenterStatus::class)->enabled($actor, $row['id']), 'canSend' => $send, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 
@@ -89,7 +89,7 @@ final class MailNativeReadProjection
             $items[$aliasId] = ['id' => $aliasId, 'email' => MailNativeGretaAliasScope::ADDRESS, 'provider' => 'byl',
                 'bylSenderAddress' => MailNativeGretaAliasScope::ADDRESS,
                 'bylComposeCapabilities' => ['attachments' => false, 'inlineImages' => false, 'multipleRecipients' => false, 'multipleTo' => true, 'aliasOnly' => true],
-                'bylLegacyComposeUrl' => MailNativeSession::ERP_ORIGIN.'/exmail/greta',
+                'bylLegacyComposeUrl' => MailNativeSession::ERP_ORIGIN.'/exmail/greta', 'bylSearchScope' => 'preview_inbox',
                 'status' => 'connected', 'unreadCount' => null, 'bylUnreadAvailable' => false, 'totalCount' => 0, 'syncEnabled' => false, 'idleEnabled' => false,
                 'bylSyncFolders' => [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => false, 'canSend' => true, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
@@ -358,12 +358,15 @@ final class MailNativeReadProjection
         $m = $account['id'];
         $limit = 50;
         if ($m === MailNativeGretaAliasScope::mailbox()) {
-            return $this->aliasPage($actor, $account, $folder, $view, $offset, $query);
+            // The existing alias archive exposes received originals only.
+            return $this->aliasPage($actor, $account, $folder === 'all_mail' ? 'inbox' : $folder, $view, $offset, $query);
         }
         if ($this->isGreta($actor, $m)) {
+            // Its legacy delegated cursor API has no global full-text search.
+            // Keep exact existing folder access; the client exposes this scope.
             return $view === 'new' && $session !== null
                 ? $this->gretaUnread($actor, $account, $offset, $query, $session)
-                : $this->gretaList($actor, $account, $folder, $view, $offset, $query);
+                : $this->gretaList($actor, $account, $folder === 'all_mail' ? 'inbox' : $folder, $view, $offset, $query);
         }
         $params = ['query' => $query, 'page' => intdiv($offset, $limit), 'limit' => $limit, 'sort' => 'desc'];
         if ($refresh) {
@@ -395,11 +398,18 @@ final class MailNativeReadProjection
             $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, $folder));
         }
         $rows = [];
+        $seen = [];
         foreach (($data['items'] ?? []) as $row) {
-            if (! is_array($row)) {
+            if ($folder === 'all_mail') {
+                // The canonical mixed-folder result must name an original direction.
+                // Never manufacture an inbox/sent identity or show a receipt as mail.
+                abort_unless(is_array($row) && in_array($row['folder'] ?? null, ['inbox', 'sent'], true)
+                    && is_string($row['id'] ?? null) && ! isset($seen[$row['id']]), 503);
+                $seen[$row['id']] = true;
+            } elseif (! is_array($row)) {
                 continue;
             }
-            $item = $this->map($row, $account, $folder);
+            $item = $this->map($row, $account, $folder === 'all_mail' ? $row['folder'] : $folder);
             if ($view === 'new' && ! $item['isNew'] && $session === null || $view === 'starred' && ! $item['isFlagged']) {
                 continue;
             }
@@ -426,7 +436,15 @@ final class MailNativeReadProjection
         $accounts = $accountId !== '' ? [$this->account($actor, $accountId, false)] : $this->accounts($actor, false);
         $view = (string) ($query['view'] ?? 'history');
         abort_unless(in_array($view, ['new', 'all', 'history', 'starred', 'sent', 'archive'], true), 422);
-        $folder = $view !== 'new' && ($view === 'sent' || ($query['folder'] ?? '') === 'sent') ? 'sent' : 'inbox';
+        $requestedFolder = $query['folder'] ?? '';
+        $folder = 'inbox';
+        if ($view !== 'new') {
+            if ($view === 'sent' || $requestedFolder === 'sent') {
+                $folder = 'sent';
+            } elseif ($view === 'all' && $requestedFolder !== 'inbox') {
+                $folder = 'all_mail';
+            }
+        }
         $offset = max(0, min(10000, (int) ($query['offset'] ?? 0)));
         $refresh = ($query['refresh'] ?? null) === 'true';
         $needle = $query['q'] ?? '';
