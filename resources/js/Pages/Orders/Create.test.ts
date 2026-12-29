@@ -265,6 +265,37 @@ describe('Orders/Create V2', () => {
     expect((input.element as HTMLInputElement).value).toBe('CUS20260825ABC007')
   })
 
+  it('previews the canonical customer ERP number and restores the fallback when cleared', async () => {
+    const wrapper = mount(Create, { props: customerProps })
+    const original = wrapper.get('#original_customer_order_number')
+    const business = wrapper.get('#external_order_number')
+    expect(original.attributes('required')).toBeUndefined()
+    expect(original.attributes('inputmode')).toBe('numeric')
+    await original.setValue('47281')
+    expect((business.element as HTMLInputElement).value).toBe('C47281-007')
+    expect(business.attributes('readonly')).toBeDefined()
+    expect(wrapper.find('[aria-label="编辑订单号"]').exists()).toBe(false)
+    await original.setValue('0047281')
+    expect((business.element as HTMLInputElement).value).toBe('C0047281-007')
+    await original.setValue('')
+    expect((business.element as HTMLInputElement).value).toBe(customerProps.generatedExternalOrderNumber)
+    expect(wrapper.find('[aria-label="编辑订单号"]').exists()).toBe(true)
+  })
+
+  it('rejects malformed original customer numbers and never shows the field for KOL', async () => {
+    const customer = mount(Create, { props: customerProps })
+    await customer.get('#original_customer_order_number').setValue('C47281-007')
+    expect((customer.get('#external_order_number').element as HTMLInputElement).value).toBe('')
+    await customer.get('form').trigger('submit')
+    expect(postMock).not.toHaveBeenCalled()
+    expect(globalFeedback.value.message).toContain('客户原始订单号')
+    customer.unmount()
+
+    const kol = mount(Create, { props: kolProps })
+    expect(kol.find('#original_customer_order_number').exists()).toBe(false)
+    expect((kol.get('#external_order_number').element as HTMLInputElement).value).toBe(kolProps.generatedExternalOrderNumber)
+  })
+
   it('shows address fields', () => {
     const wrapper = mount(Create, { props: customerProps })
     expect(wrapper.text()).toContain('收件人姓名')

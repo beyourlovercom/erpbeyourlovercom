@@ -43,9 +43,16 @@ final class OrderService
         private readonly OrderManualFieldProtection $manualProtection,
     ) {}
 
-    public function create(array $attributes, array $items, ?Authenticatable $actor, bool $allowMissingAddress = false): Model
+    public function create(array $attributes, array $items, ?Authenticatable $actor, bool $allowMissingAddress = false, ?string $originalCustomerOrderNumber = null): Model
     {
-        return DB::transaction(function () use ($attributes, $items, $actor, $allowMissingAddress): Model {
+        if ($originalCustomerOrderNumber !== null) {
+            if ($attributes['order_kind'] !== OrderKind::Customer->value || ($attributes['source_type'] ?? null) !== OrderSourceType::Manual->value) {
+                throw ValidationException::withMessages(['original_customer_order_number' => '仅手动客户订单支持原始订单号。']);
+            }
+            $attributes['external_order_number'] = $originalCustomerOrderNumber;
+        }
+
+        return DB::transaction(function () use ($attributes, $items, $actor, $allowMissingAddress, $originalCustomerOrderNumber): Model {
             $orderClass = 'App\\Modules\\Orders\\Infrastructure\\Models\\Order';
             $address = array_intersect_key($attributes, array_flip(self::ADDRESS_FIELDS));
             $orderAttributes = array_diff_key($attributes, $address);
@@ -57,6 +64,7 @@ final class OrderService
                 'internal_order_number' => $this->nextOrderNumber($attributes['order_kind']),
                 'erp_order_id' => match (true) {
                     ($attributes['source_type'] ?? null) === OrderSourceType::Collaboration->value => $this->orderIdentities->generateCollaboration($attributes['collaboration_partner_id'] ?? null, (string) $attributes['external_order_number']),
+                    $originalCustomerOrderNumber !== null => $this->orderIdentities->generateManualCustomer($originalCustomerOrderNumber, (string) $attributes['order_date']),
                     $attributes['order_kind'] === OrderKind::Customer->value => $this->orderIdentities->allocateCustomer((string) $attributes['order_date']),
                     default => $isManualKol ? $this->orderIdentities->allocateKol() : ($orderAttributes['erp_order_id'] ?? null),
                 },
