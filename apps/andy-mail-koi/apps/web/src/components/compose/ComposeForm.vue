@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MailBody from '~/components/mail/MailBody.vue'
 import { onClickOutside } from '@vueuse/core'
 import { AlertCircle, BellRing, Check, CheckCircle2, ChevronDown, Clock, Download, Eye, Languages, Loader2, Mail, Maximize2, Minimize2, Paperclip, RotateCcw, Send, ShieldAlert, ShieldCheck, Sparkles, Upload, X } from 'lucide-vue-next'
 import { formatAccountStatus, formatAttachmentSize, getErrorMessage } from '~/composables/useMailFormatters'
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   send: []
   addRecipient: [field: 'to' | 'cc' | 'bcc', contact: ContactItem]
   insertSignature: [signature: MailSignatureItem]
+  openSignatureSettings: []
   insertTemplate: [template: MailTemplateItem]
   addAttachments: [files: FileList | File[]]
   removeAttachment: [index: number]
@@ -411,7 +413,7 @@ const canSubmit = computed(() => {
     && Boolean(composeAccountId.value)
     && hasValidToRecipient.value
     && Boolean(compose.value.subject)
-    && Boolean(compose.value.bodyText || compose.value.bodyHtml || compose.value.attachments.length)
+    && Boolean(compose.value.bodyText || compose.value.bodyHtml || compose.value.quoteHtml || compose.value.quoteText || compose.value.attachments.length)
 })
 const hasInvalidRecipients = computed(() => {
   return recipientFieldDefs.some((field) => {
@@ -446,19 +448,15 @@ function isValidRecipient(value: string) {
 }
 
 function addRecipientValues(field: RecipientField, values: string[]) {
-  const existing = getRecipientChips(field)
-  const seen = new Set(existing.map((recipient) => getRecipientEmail(recipient).toLowerCase()))
-  const next = [...existing]
-  for (const value of values.map((item) => item.trim()).filter(Boolean)) {
-    const key = getRecipientEmail(value).toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    next.push(value)
-  }
-  compose.value[field] = next.join(', ')
+  if(field!=='to'||(compose.value.sourceNativeId&&compose.value.kind!=='forward')) return
+  const candidate=values.map(getRecipientEmail).filter(Boolean)
+  if(candidate.length!==1){showToast('当前身份只允许一个收件人',{type:'error'});return}
+  compose.value.to=candidate[0]!
+
 }
 
 function removeRecipientChip(field: RecipientField, index: number) {
+  if(compose.value.sourceNativeId&&compose.value.kind!=='forward')return
   const next = getRecipientChips(field)
   next.splice(index, 1)
   compose.value[field] = next.join(', ')
@@ -498,8 +496,7 @@ function onRecipientPaste(field: RecipientField, event: ClipboardEvent) {
 }
 
 function addContactRecipient(field: RecipientField, contact: ContactItem) {
-  const label = contact.displayName ? `${contact.displayName} <${contact.email}>` : contact.email
-  addRecipientValues(field, [label])
+  addRecipientValues(field, [contact.email])
   recipientDrafts[field] = ''
 }
 
@@ -535,17 +532,15 @@ function hasDraggedFiles(event: DragEvent) {
 function onFormDragEnter(event: DragEvent) {
   if (!hasDraggedFiles(event)) return
   event.preventDefault()
-  dragDepth += 1
-  isDraggingAttachment.value = true
+  if(event.dataTransfer)event.dataTransfer.dropEffect='none'
 }
 
 function onFormDragOver(event: DragEvent) {
   if (!hasDraggedFiles(event)) return
   event.preventDefault()
   if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = 'copy'
+    event.dataTransfer.dropEffect = 'none'
   }
-  isDraggingAttachment.value = true
 }
 
 function onFormDragLeave(event: DragEvent) {
@@ -564,7 +559,7 @@ function onDropAttachments(event: DragEvent) {
   event.preventDefault()
   const files = event.dataTransfer?.files
   if (files?.length) {
-    emit('addAttachments', files)
+    showToast('当前发件身份不允许附件或内嵌图片，未上传文件。',{type:'error'})
   }
 }
 
@@ -661,11 +656,6 @@ function escapeHtml(value: string) {
 }
 
 function insertSelectedSignature(signature: MailSignatureItem) {
-  if (signature.contentHtml?.trim()) {
-    richTextEditor.value?.insertHtml(signature.contentHtml)
-  } else {
-    richTextEditor.value?.insertPlainText(signature.contentText)
-  }
   emit('insertSignature', signature)
 }
 
@@ -771,7 +761,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     @dragenter="onFormDragEnter"
     @dragover="onFormDragOver"
     @dragleave="onFormDragLeave"
-    @drop="onDropAttachments"
+    @drop="onDropAttachments" @paste.capture="event=>{if(Array.from(event.clipboardData?.items??[]).some(item=>item.kind==='file')){event.preventDefault();event.stopPropagation();showToast('当前发件身份不允许内嵌图片，未上传文件。',{type:'error'})}}"
   >
     <!-- Full-Form Drag & Drop Overlay -->
     <Transition
@@ -858,14 +848,14 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             <button
               type="button"
               class="rounded-full text-muted-foreground hover:text-foreground"
-              aria-label="移除收件人"
+              v-if="!compose.sourceNativeId||compose.kind==='forward'" aria-label="移除收件人"
               @click.stop="removeRecipientChip(field.id, index)"
             >
               <X class="size-3" />
             </button>
           </span>
           <input
-            v-model="recipientDrafts[field.id]"
+            v-model="recipientDrafts[field.id]" :disabled="!!compose.sourceNativeId&&compose.kind!=='forward'"
             class="min-w-[160px] flex-1 bg-transparent px-1 py-1 text-[13px] outline-none placeholder:text-muted-foreground/70"
             :placeholder="getRecipientChips(field.id).length ? '' : field.placeholder"
             @focus="focusedRecipientField = field.id"
@@ -1071,7 +1061,15 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         class="flex min-h-[260px] flex-1 flex-col"
         :min-height-class="isEditorExpanded ? 'min-h-[260px] flex-1' : 'min-h-[160px] flex-1'"
       />
-      <div
+      <details v-if="compose.quoteHtml||compose.quoteText" open class="min-w-0 rounded-xl border border-border/70 p-2 text-xs">
+        <summary class="cursor-pointer font-medium text-muted-foreground">原邮件引用（保留 HTML，图片及附件未附带）</summary>
+        <MailBody :html="compose.quoteHtml||textToHtml(compose.quoteText||'')" compact/>
+        <button type="button" class="mt-2 text-xs text-muted-foreground hover:underline" @click="compose.quoteHtml='';compose.quoteText=''">移除引用</button>
+      </details>
+      <div v-if="!compose.attachments.length" class="flex items-center gap-2 text-xs text-muted-foreground">
+        <button type="button" disabled aria-label="附件未授权" title="当前发件身份不允许附件或内嵌图片" class="rounded-md p-1 opacity-60"><Paperclip class="size-4" /></button><span>当前发件身份不允许附件或内嵌图片</span>
+      </div>
+      <div v-if="compose.attachments.length"
         v-show="!isEditorExpanded || compose.attachments.length"
         class="koi-inset-group grid shrink-0 gap-2 rounded-xl px-3.5 py-2.5 transition-colors"
       >
@@ -1080,7 +1078,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             <Paperclip class="h-3.5 w-3.5 text-muted-foreground" />
             <span>附件</span>
             <span class="text-muted-foreground">{{ compose.attachments.length }} 个</span>
-            <span v-if="!compose.attachments.length" class="hidden text-[11px] font-normal text-muted-foreground/80 sm:inline">· 支持直接拖拽文件到页面任意位置</span>
+            <span v-if="!compose.attachments.length" class="hidden text-[11px] font-normal text-muted-foreground/80 sm:inline">· 当前发件身份不允许附件或内嵌图片</span>
           </div>
           <label v-if="false" title="当前发件身份不允许附件" class="inline-flex h-7 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted">
             添加附件
@@ -1210,7 +1208,8 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
       </div>
     </div>
 
-    <div v-if="props.signatures.some(s=>s.accountId===composeAccountId)" class="px-4 py-2 text-xs text-muted-foreground">
+    <div v-if="props.composeAccount?.access?.canSend===true" class="px-4 py-2 text-xs text-muted-foreground">
+      <button type="button" class="mb-1 text-blue-600 hover:underline" @click="emit('openSignatureSettings')">签名设置</button>
       <label><input v-model="compose.includeSignature" type="checkbox"> 使用当前 ERP 发件签名（发送端内嵌图片）</label>
       <p v-if="compose.includeSignature" class="whitespace-pre-wrap">{{props.signatures.find(s=>s.accountId===composeAccountId)?.contentText}}</p>
     </div>

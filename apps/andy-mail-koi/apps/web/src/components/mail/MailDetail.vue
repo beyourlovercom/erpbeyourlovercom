@@ -473,7 +473,7 @@ function addAndApplyNewLabel() {
 
 const replyExpanded = ref(false)
 const quickReplyText = ref('')
-type NativeDraft = { id:string, revision:number, sourceNativeId?:string, bodyText?:string, sendState?:string }
+type NativeDraft = { id:string, revision:number, sourceNativeId?:string, kind?:'compose'|'reply'|'forward', bodyText?:string, bodyHtml?:string, quoteText?:string, quoteHtml?:string, sendState?:string }
 const nativeDraft=ref<NativeDraft|null>(null)
 const draftNotice=ref('')
 let draftEpoch=0
@@ -481,6 +481,15 @@ let pendingDraftSave: Promise<void>=Promise.resolve()
 let draftTimer: ReturnType<typeof setTimeout>|undefined
 let pendingSave: (()=>void)|null=null
 let draftLoaded=false
+const nativeRouter=useRouter()
+const nativeRoute=useRoute()
+async function openForward(){
+  const source=props.selectedEmail
+  if(!source||props.selectedAccount?.access?.canSend!==true||!source.id.endsWith('~inbox')||!('bodyText' in source))return
+  await flushDraft()
+  if(props.selectedEmail?.id!==source.id)return
+  void nativeRouter.push({name:'compose',query:{forwardTo:source.id,returnTo:nativeRoute.fullPath}})
+}
 const currentReplyTarget=computed(()=>{const e=props.selectedEmail;return e&&'bylReplyTarget' in e?e.bylReplyTarget:null})
 function flushDraft(){
   if(draftTimer)clearTimeout(draftTimer)
@@ -494,7 +503,7 @@ async function loadNativeDraft(){
   try{
     const res=await $fetch<{drafts:NativeDraft[]}>('/api/drafts')
     if(epoch!==draftEpoch||source!==props.selectedEmail?.id)return
-    nativeDraft.value=res.drafts.find(d=>d.sourceNativeId===source)??null
+    nativeDraft.value=res.drafts.find(d=>d.sourceNativeId===source&&(d.kind??'reply')==='reply')??null
     quickReplyText.value=nativeDraft.value?.bodyText||''
     if(quickReplyText.value)replyExpanded.value=true
     if(nativeDraft.value?.sendState==='accepted')draftNotice.value='原回复已受理；再次回复需明确新建。'
@@ -515,7 +524,7 @@ watch(quickReplyText,(text)=>{
       try{
         const draft=epoch===draftEpoch?nativeDraft.value:null
         const res=await $fetch<{draft:NativeDraft}>(draft?'/api/drafts/'+draft.id:'/api/drafts',{method:draft?'PATCH':'POST',body:{
-          accountId:source.accountId,sourceNativeId:source.id,to:target,subject,bodyText:text,bodyHtml:'',revision:draft?.revision,
+          accountId:source.accountId,sourceNativeId:source.id,to:target,subject,bodyText:text,bodyHtml:'',quoteHtml:draft?.quoteHtml||'',quoteText:draft?.quoteText||'',revision:draft?.revision,
         }})
         if(epoch===draftEpoch){nativeDraft.value=res.draft;draftNotice.value=res.draft.bodyText===text?'草稿已保存':'已有另一份草稿，请核对完整编辑器。'}
       }catch{if(epoch===draftEpoch)draftNotice.value='草稿尚未保存，请核对后再切换。'}
@@ -2010,11 +2019,13 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         </div>
 
         <!-- Unified Email Body (Single-column original OR paragraph-interleaved bilingual with identical typography) -->
-        <div class="min-w-0">
-          <MailBody :html="bilingualBodyHtml" />
+        <BylConversation v-if="detailMeta?.bylConversationAvailable" :source="detailMeta" @open="emit('selectRelatedEmail',$event)">
+          <div class="min-w-0"><MailBody :html="bilingualBodyHtml" /></div>
+        </BylConversation>
+        <div v-else class="min-w-0"><MailBody :html="bilingualBodyHtml" /></div>
+        <div v-if="props.selectedAccount?.access?.canSend===true && props.selectedEmail.id.endsWith('~inbox') && detailMeta" class="mt-3">
+          <button type="button" class="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-black/[0.045]" @click="openForward">转发原邮件</button>
         </div>
-
-        <BylConversation v-if="detailMeta?.bylConversationAvailable" :source="detailMeta" @open="emit('selectRelatedEmail',$event)" />
         <!-- Sleek Attachments Strip -->
         <div v-if="props.selectedEmail.attachments?.length" class="mt-7 border-t border-border/60 pt-5">
           <div class="mb-3 flex items-center justify-between gap-3">

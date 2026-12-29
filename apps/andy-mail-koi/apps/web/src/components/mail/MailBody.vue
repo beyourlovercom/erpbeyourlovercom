@@ -5,6 +5,7 @@ import { useReadingPreferences } from '~/composables/useReadingPreferences'
 
 const props = defineProps<{
   html: string
+  compact?: boolean
 }>()
 
 const isDark = useDark()
@@ -38,7 +39,7 @@ function getEmailBodyStyles(dark: boolean, fontFamily: string) {
       -webkit-text-size-adjust: 100%;
     }
     *, *::before, *::after { box-sizing: border-box; }
-    .email-document { min-height: 220px; max-width: 100%; overflow-x: auto; }
+    .email-document { min-height: ${props.compact ? '0' : '220px'}; max-width: 100%; overflow-x: auto; }
     p { margin: 0 0 1rem; }
     a { color: ${link}; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
     img { max-width: 100%; height: auto; vertical-align: middle; border: 0; }

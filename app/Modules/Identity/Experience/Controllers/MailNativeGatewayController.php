@@ -7,6 +7,7 @@ use App\Modules\Identity\Application\MailNativeCanonicalSender;
 use App\Modules\Identity\Application\MailNativeDrafts;
 use App\Modules\Identity\Application\MailNativeReadProjection;
 use App\Modules\Identity\Application\MailNativeSession;
+use App\Modules\Identity\Application\MailSignatureService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Validation\ValidationException;
@@ -134,6 +135,38 @@ final class MailNativeGatewayController
 
                 return $this->json(['ok' => true])->withCookie($this->cookie('', -3600));
             }
+            if (in_array($path, ['/api/contacts', '/api/byl-contacts'], true) && in_array($method, ['GET', 'PUT'], true)) {
+                $accounts = $this->reader->accounts($actor);
+                abort_unless($accounts, 403);
+                $canEdit = collect($accounts)->contains(fn ($a) => ($a['access']['canSend'] ?? false) === true);
+                $contacts = app(MailContactsController::class);
+                if ($method === 'PUT') {
+                    abort_unless($path === '/api/byl-contacts' && $canEdit && $request->header('Origin') === $origin && strlen($request->getContent()) <= 80000, 403);
+
+                    return $this->json($this->reader->json($contacts->save($this->reader->request($actor, $accounts[0]['id'], $request->all(), 'PUT'))) + ['canEdit' => true]);
+                }
+                $data = $this->reader->json($contacts->index($this->reader->request($actor, $accounts[0]['id'], [], 'GET')));
+                if ($path === '/api/byl-contacts') {
+                    return $this->json($data + ['canEdit' => $canEdit]);
+                }
+
+                return $this->json(['contacts' => array_map(fn ($c) => ['id' => hash('sha256', mb_strtolower($c['email'])), 'scope' => 'shared', 'email' => $c['email'], 'displayName' => $c['name'], 'labels' => [], 'source' => 'byl', 'createdAt' => '', 'updatedAt' => ''], $data['contacts'])]);
+            }
+            if (preg_match('#\A/api/byl-signatures(?:/([a-f0-9]{64})(/preview)?)?\z#D', $path, $sm)) {
+                $svc = app(MailSignatureService::class);
+                $allowed = array_column(array_filter($this->reader->accounts($actor), fn ($a) => ($a['access']['canSend'] ?? false) === true), 'id');
+                $targets = array_values(array_filter($svc->list($actor), fn ($t) => in_array($t['mailbox'], $allowed, true) && $t['canSend'] === true));
+                if ($method === 'GET' && ! isset($sm[1])) {
+                    return $this->json(['signatures' => $targets]);
+                }
+                abort_unless($method === 'POST' && isset($sm[1]) && collect($targets)->contains(fn ($t) => hash_equals($t['key'], $sm[1])) && $request->header('Origin') === $origin && strlen($request->getContent()) <= 50000, 403);
+                $controller = app(MailSignatureController::class);
+                $req = $this->reader->request($actor, $allowed[0], $request->all());
+                $res = isset($sm[2]) ? $controller->preview($req, $sm[1]) : $controller->save($req, $sm[1]);
+                $res->headers->add($this->headers());
+
+                return $res;
+            }
             if ($method === 'POST' && preg_match('#\\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)/byl-(orders|tickets)\\z#D', $path, $m)) {
                 if ($request->header('Origin') !== $origin || strlen($request->getContent()) > 16000) {
                     return $this->deny(403);
@@ -187,6 +220,12 @@ final class MailNativeGatewayController
                 }
 
                 return $this->deny(403);
+            }
+            if (preg_match('#\A/api/byl-sync/([a-f0-9]{32})/(inbox|sent)\z#D', $path, $syncMatch)) {
+                abort_unless(in_array($method, ['GET', 'POST'], true), 403);
+                abort_if($method === 'POST' && ($request->header('Origin') !== $origin || $request->all() !== [] || strlen($request->getContent()) > 2), 403);
+
+                return $this->json($this->reader->sync($actor, $syncMatch[1], $syncMatch[2], $method), $method === 'POST' ? 202 : 200);
             }
             if ($method === 'PATCH' && preg_match('#\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)\z#D', $path, $m)) {
                 abort_unless($request->header('Origin') === $origin && strlen($request->getContent()) < 1024, 403);

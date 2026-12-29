@@ -91,6 +91,7 @@ export function hasComposeContent(compose: ComposeState) {
     || compose.subject
     || compose.bodyText
     || compose.bodyHtml
+    || compose.quoteText || compose.quoteHtml
     || compose.attachments.length,
   )
 }
@@ -456,4 +457,58 @@ export function createUploadError(payload: unknown, fallback: string) {
     return new Error(record.error?.message || record.message || fallback)
   }
   return new Error(fallback)
+}
+
+// Reuse the existing ERP outgoing quote's inert structural/style vocabulary.
+const escape = (s:string) => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#x27;')
+const quoteTags = new Set('div p br span table thead tbody tfoot tr td th caption colgroup col h1 h2 h3 h4 h5 h6 ul ol li b strong em i u s small big sup sub blockquote pre code hr center font a'.split(' '))
+const dropTags = new Set('head script style iframe object embed svg math audio video template form button select textarea input link meta base'.split(' '))
+const voidTags = new Set(['br','hr','col'])
+const styleProps = new Set(('color background-color border border-color border-style border-width border-top border-bottom border-left border-right border-collapse border-spacing border-radius '+
+    'font font-size font-family font-weight font-style line-height text-align text-decoration vertical-align padding padding-top padding-bottom padding-left padding-right margin margin-top margin-bottom margin-left margin-right '+
+    'width min-width max-width height max-height white-space word-break overflow-wrap list-style-type').split(' '))
+const styleValue = /^[a-zA-Z0-9 #.,%()'\-/+]*$/
+function quoteStyle(value:string) {
+    return value.slice(0,16384).split(';').flatMap(part=>{
+        const i=part.indexOf(':'); if(i<0)return []
+        const k=part.slice(0,i).trim().toLowerCase(), v=part.slice(i+1).trim()
+        return styleProps.has(k)&&v.length<=300&&styleValue.test(v)&&!/url|expression|image|javascript|@|\\/i.test(v)?[k+':'+v]:[]
+    }).join(';')
+}
+
+function safeForwardRichQuote(source:string):string {
+    // Template content is inert and disconnected. Serialize only an explicit allowlist;
+    // never insert the incoming tree or attributes into the active document.
+    const template=document.createElement('template')
+    template.innerHTML=source
+    const serialize=(node:Node,depth=0):string=>{
+        if(depth>100)throw new Error('原邮件引用嵌套过深')
+        if(node.nodeType===Node.TEXT_NODE)return escape(node.textContent??'')
+        if(node.nodeType!==Node.ELEMENT_NODE)return ''
+        const el=node as Element, tag=el.localName.toLowerCase()
+        if(dropTags.has(tag))return ''
+        if(tag==='img')return '<span>[原邮件图片未附带]</span>'
+        if(el.hasAttribute('data-byl-remote-image'))return '<span>[外部图片未附带]</span>'
+        const children=()=>Array.from(el.childNodes).map(child=>serialize(child,depth+1)).join('')
+        if(!quoteTags.has(tag))return children()
+        const attrs:string[]=[]
+        if(tag==='a')return '<span>'+children()+'</span>'
+        for(const a of Array.from(el.attributes)){
+            const k=a.name, v=a.value
+            if(['title','alt'].includes(k)&&v.length<=512)attrs.push(k+'="'+escape(v)+'"')
+            else if(['width','height','border','colspan','rowspan','cellspacing','cellpadding'].includes(k)&&/^[0-9]{1,4}%?$/.test(v))attrs.push(k+'="'+escape(v)+'"')
+            else if(['bgcolor','color','face','size'].includes(k)&&v.length<=128&&styleValue.test(v))attrs.push(k+'="'+escape(v)+'"')
+            else if(['align','valign'].includes(k)&&/^(left|right|center|justify|top|middle|bottom|baseline)$/i.test(v))attrs.push(k+'="'+escape(v)+'"')
+            else if(k==='style'){const style=quoteStyle(v);if(style)attrs.push('style="'+escape(style)+'"')}
+        }
+        const open='<'+tag+(attrs.length?' '+attrs.join(' '):'')+'>'
+        return voidTags.has(tag)?open:open+children()+'</'+tag+'>'
+    }
+    return Array.from(template.content.childNodes).map(node=>serialize(node)).join('')
+}
+
+
+export function safeQuotedHtml(html:string|null|undefined,text:string){
+  if(!html?.trim())return textToHtml(text)
+  return safeForwardRichQuote(html)||textToHtml(text)
 }

@@ -347,7 +347,8 @@ export function useMailbox() {
   const MAX_LOADED_EMAILS = 600
   const newUnreadToken=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
   const unreadSession=ref(newUnreadToken())
-  watch(mailboxView,(view,previous)=>{if(view==='new'&&previous!=='new')unreadSession.value=newUnreadToken()},{flush:'sync'})
+  function restartUnreadSession(){ unreadSession.value=newUnreadToken() }
+  watch(mailboxView,(view,previous)=>{if(view==='new'&&previous!=='new')restartUnreadSession()},{flush:'sync'})
   const emailsBaseQuery = computed(() => ({
     view: mailboxView.value,
     unreadSession: mailboxView.value==='new'?unreadSession.value:undefined,
@@ -372,13 +373,15 @@ export function useMailbox() {
     sort: agentQueueFilters.value.sort !== 'date_desc' ? agentQueueFilters.value.sort : undefined,
   }))
 
+  const freshList=ref(false)
   const emailsFetch = useFetch<EmailsResponse>('/api/emails', {
     query: computed(() => ({
       ...emailsBaseQuery.value,
+      refresh: freshList.value?'true':undefined,
       limit: EMAIL_PAGE_SIZE,
       offset: 0,
     })),
-    watch: [mailboxView, selectedAccountId, selectedFolder, selectedLabel, searchQuery, advancedFilters, agentQueueFilters, groupBySender, selectedSenderAddress],
+    watch: [mailboxView, unreadSession, selectedAccountId, selectedFolder, selectedLabel, searchQuery, advancedFilters, agentQueueFilters, groupBySender, selectedSenderAddress],
     default: () => ({ emails: bootCache?.emails ?? [], hasMore: false, nextOffset: bootCache?.emails?.length ?? 0 }),
   })
 
@@ -389,6 +392,7 @@ export function useMailbox() {
   const isLoadingMoreEmails = ref(false)
   const isMarkingAllRead = ref(false)
   let skipNextEmailsDataReset = false
+  let lastLoadedSignature = ''
   const emailsQuerySignature = computed(() => JSON.stringify(emailsBaseQuery.value))
 
   type SenderGroupItem = {
@@ -508,9 +512,14 @@ export function useMailbox() {
   watch(
     accounts,
     (list) => {
-      if (!list.length) {
-        return
+      if(accountsPending.value)return
+      const allowed = new Set(list.map(account=>account.id))
+      if (selectedEmailId.value && !allowed.has(selectedEmailId.value.split('~')[0]!)) {
+        pinnedEmailId.value=null; selectedEmailId.value=null; selectedEmailData.value=null
       }
+      if(emailsData.value) { const filtered=emailsData.value.emails.filter(email=>allowed.has(email.accountId)); if(filtered.length!==emailsData.value.emails.length)emailsData.value={...emailsData.value,emails:filtered} }
+      extraEmails.value=extraEmails.value.filter(email=>allowed.has(email.accountId))
+      if (!list.length) { selectedAccountId.value=null; return }
 
       if (!selectedAccountId.value || !list.some((account) => account.id === selectedAccountId.value)) {
         selectedAccountId.value = list[0].id
@@ -526,10 +535,17 @@ export function useMailbox() {
         skipNextEmailsDataReset = false
         return
       }
-      extraEmails.value = []
-      const pageItems = payload?.emails ?? []
-      hasMoreEmails.value = Boolean(payload?.hasMore)
-      nextEmailsOffset.value = typeof payload?.nextOffset === 'number' ? payload.nextOffset : pageItems.length
+      const signature = emailsQuerySignature.value
+      // A silent first-page refresh must not remove later unread pages that
+      // belong to the same frozen visit. Changing view/search/account resets.
+      const preserveUnreadPages = mailboxView.value === 'new' && lastLoadedSignature === signature && extraEmails.value.length > 0
+      lastLoadedSignature = signature
+      if (!preserveUnreadPages) {
+        extraEmails.value = []
+        const pageItems = payload?.emails ?? []
+        hasMoreEmails.value = Boolean(payload?.hasMore)
+        nextEmailsOffset.value = typeof payload?.nextOffset === 'number' ? payload.nextOffset : pageItems.length
+      }
     },
     { immediate: true },
   )
@@ -656,7 +672,7 @@ export function useMailbox() {
   const starredCount = computed(() => emails.value.filter((email) => email.isFlagged).length)
   const viewTitle = computed(() => {
     if (selectedLabel.value) return `# ${selectedLabel.value}`
-    if (mailboxView.value === 'new') return '新邮件'
+    if (mailboxView.value === 'new') return '未读邮件'
     if (mailboxView.value === 'all') return '全部邮件'
     if (mailboxView.value === 'starred') return '星标邮件'
     if (mailboxView.value === 'sent') return '已发送'
@@ -859,57 +875,19 @@ export function useMailbox() {
   }
 
   async function markAllRead(): Promise<string> {
-    if (isMarkingAllRead.value) return ''
-    isMarkingAllRead.value = true
-    try {
-      const targetAccountId = mailboxView.value === 'history'
-        ? selectedAccountId.value ?? undefined
-        : advancedFilters.value.accountId !== 'all'
-          ? advancedFilters.value.accountId
-          : undefined
-      const targetFolder = mailboxView.value !== 'sent' && selectedFolder.value !== 'all'
-        ? selectedFolder.value
-        : undefined
-      const response = await $fetch<{
-        updatedCount: number
-        remoteSyncedCount: number
-        remoteErrors: Array<{ accountId: string; email?: string; error: string }>
-      }>('/api/emails/mark-all-read', {
-        method: 'POST',
-        body: {
-          view: mailboxView.value,
-          accountId: targetAccountId,
-          folder: targetFolder,
-        },
-      })
-
-      await Promise.all([refreshEmails(), refreshAccounts()])
-
-      if (response.remoteErrors?.length) {
-        const failedSummary = response.remoteErrors.map((e) => `${e.email || e.accountId}: ${e.error}`).join('；')
-        const msg = response.updatedCount
-          ? `已同步 ${response.updatedCount} 封已读，但部分邮箱远端同步失败：${failedSummary}`
-          : `远端同步失败：${failedSummary}`
-        operationNotice.value = msg
-        return msg
+    if(isMarkingAllRead.value)return ''
+    const ids=emails.value.filter(e=>!e.isRead&&e.folder==='inbox'&&accounts.value.some(a=>a.id===e.accountId&&a.access?.canWrite)).map(e=>e.id)
+    if(!ids.length)return '当前已加载范围没有可标记的未读邮件'
+    isMarkingAllRead.value=true
+    let success=0,failed=0
+    try{
+      for(let i=0;i<ids.length;i+=100){
+        const batch=ids.slice(i,i+100)
+        try{const result=await $fetch<{successCount:number,failureCount:number}>('/api/emails/batch',{method:'POST',body:{ids:batch,action:'mark-read'}});success+=result.successCount;failed+=result.failureCount}catch{failed+=batch.length}
       }
-      if (!response.updatedCount) {
-        const msg = '当前范围没有未读邮件'
-        operationNotice.value = msg
-        return msg
-      }
-      const msg = response.remoteSyncedCount
-        ? `已将 ${response.updatedCount} 封邮件全部标为已读，并已同步回邮箱服务器（${response.remoteSyncedCount} 封）`
-        : `已将 ${response.updatedCount} 封邮件全部标为已读`
-      operationNotice.value = msg
-      return msg
-    } catch (error) {
-      const msg = `全部已读失败：${getErrorMessage(error)}`
-      operationNotice.value = msg
-      return msg
-    } finally {
-      isMarkingAllRead.value = false
-    }
+      await Promise.allSettled([refreshEmails(),refreshAccounts()])
+      return `已提交 ${success} 封已读，${failed} 封未确认；远端状态由原邮件同步服务更新。`
+    }finally{isMarkingAllRead.value=false}
   }
 
   async function updateSelectedEmail(payload: {
@@ -1173,22 +1151,40 @@ export function useMailbox() {
   const toggleFlag = async () => updateSelectedEmail({ isFlagged: !selectedEmail.value?.isFlagged })
   const archiveEmail = async () => {operationNotice.value='原邮件服务未授权归档。'}
 
+  type SyncReceipt={state:string,requested:number|null,completed:number|null,pendingCount:number|null,messageCount:number|null}
+  const syncStatus=ref<Record<string,SyncReceipt>>({})
+  async function pollSyncStatus(){
+    const jobs=accounts.value.flatMap(a=>(a.bylSyncFolders??[]).map(folder=>({id:a.id,folder})))
+    await Promise.all(jobs.map(async j=>{
+      const key=j.id+'/'+j.folder
+      try{const result=await $fetch<SyncReceipt>('/api/byl-sync/'+key);if(accounts.value.some(a=>a.id===j.id&&(a.bylSyncFolders??[]).includes(j.folder)))syncStatus.value[key]=result}
+      catch{delete syncStatus.value[key]}
+    }))
+  }
   async function syncAllMailboxes() {
-    isSyncing.value = true
-    operationNotice.value = ''
-    try {
-      const response = await $fetch<{ results: Array<{ ok: boolean, newCount?: number, error?: string }> }>('/api/sync', { method: 'POST' })
-      const newCount = response.results.reduce((sum, result) => sum + (result.newCount ?? 0), 0)
-      const failed = response.results.filter((result) => !result.ok)
-      operationNotice.value = failed.length
-        ? `同步完成，但有 ${failed.length} 个错误`
-        : `同步完成，新增 ${newCount} 封邮件`
-      await refreshMailboxState()
-    } catch (error) {
-      operationNotice.value = `同步失败：${getErrorMessage(error)}`
-    } finally {
-      isSyncing.value = false
-    }
+    if(isSyncing.value)return
+    isSyncing.value=true;operationNotice.value=''
+    const selected=mailboxView.value==='history'?selectedAccountId.value:null
+    const jobs=accounts.value.filter(a=>!selected||a.id===selected).flatMap(a=>(a.bylSyncFolders??[]).map(folder=>({id:a.id,folder})))
+    if(!jobs.length){operationNotice.value='当前邮箱没有同步操作权限。';isSyncing.value=false;return}
+    let accepted=0,uncertain=0,rejected=0
+    try{
+      for(const j of jobs){
+        const key=j.id+'/'+j.folder;let before:SyncReceipt|undefined
+        try{before=await $fetch<SyncReceipt>('/api/byl-sync/'+key)}catch{/* readback cannot prove old timestamp */}
+        try{const result=await $fetch<SyncReceipt>('/api/byl-sync/'+key,{method:'POST',body:{}});syncStatus.value[key]=result;accepted++}
+        catch(error){
+          const status=(error as {statusCode?:number,status?:number})?.statusCode??(error as {status?:number})?.status
+          if(status&&[400,403,409,422].includes(status)){rejected++;continue}
+          // Recover with read-only status, never repeat an ambiguous sync POST.
+          try{const actual=await $fetch<SyncReceipt>('/api/byl-sync/'+key);syncStatus.value[key]=actual;
+            if(before&&((actual.requested??0)>(before.requested??0)||(actual.completed??0)>(before.completed??0))||['queued','running'].includes(actual.state))accepted++;else uncertain++
+          }catch{uncertain++}
+        }
+      }
+      operationNotice.value=`同步任务：已受理 ${accepted}，待核实 ${uncertain}，拒绝 ${rejected}。受理不等于同步完成。`
+      freshList.value=true;try{await refreshEmails()}finally{freshList.value=false}
+    }finally{isSyncing.value=false}
   }
 
   function openComposeDialog() {
@@ -1280,19 +1276,23 @@ export function useMailbox() {
 
     isLiveRefreshing.value = true
     try {
+      freshList.value=true
       const [newMail] = await Promise.all([
-        $fetch<EmailsResponse>('/api/emails', { query: { view: 'new' } }),
+        $fetch<EmailsResponse>('/api/emails', { query: { view: 'new', refresh:'true' } }),
         refreshEmails(),
         refreshAccounts(),
+        pollSyncStatus(),
       ])
 
       updateNewMailMonitor(newMail.emails)
+    } catch { /* keep the last verified UI on temporary service failure */
     } finally {
+      freshList.value=false
       isLiveRefreshing.value = false
     }
   }
 
-  useIntervalFn(refreshLiveMailboxState, 30_000, {
+  useIntervalFn(refreshLiveMailboxState, 180_000, {
     immediate: false,
   })
 
@@ -1329,6 +1329,7 @@ export function useMailbox() {
     loadMoreEmails,
     markAllRead,
     refreshMailboxState,
+    restartUnreadSession,
     refreshDetail,
     detailPending,
     isRefreshingBootCache,
@@ -1359,6 +1360,7 @@ export function useMailbox() {
     updateSelectedEmail,
     updateSelectedTicket,
     syncAllMailboxes,
+    syncStatus,
     openComposeDialog,
     replyToSelectedEmail,
     loadRemoteImagesForSelectedEmail,

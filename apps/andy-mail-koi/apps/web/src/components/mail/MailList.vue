@@ -1202,7 +1202,7 @@ function cleanSenderSnippet(snippet?: string | null) {
                     class="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.1]"
                     @click.stop="markRollupBucketRead(entry.emails)"
                   >
-                    全部已读
+                    本组已读
                   </button>
                 </div>
               </div>
@@ -1325,6 +1325,14 @@ function cleanSenderSnippet(snippet?: string | null) {
                 </span>
               </div>
               <div class="flex shrink-0 items-center gap-1.5 pt-0.5 text-muted-foreground">
+                <template v-if="entry.email.bylStatus">
+                  <span v-if="entry.email.bylStatus.replyAcceptedAt" class="text-emerald-600" role="img" aria-label="已回复" title="已回复 · SMTP 接受">↩</span>
+                  <span v-if="entry.email.bylStatus.forwardAcceptedAt" class="text-emerald-600" role="img" aria-label="已转发" title="已转发 · SMTP 接受">↪</span>
+                  <span v-if="entry.email.bylStatus.sendPending" class="text-amber-600" role="img" aria-label="发送待确认" title="发送待确认，不要重复发送">◷</span>
+                  <span v-if="entry.email.bylStatus.sendFailed" class="text-red-600" role="img" aria-label="发送失败" title="发送失败">!</span>
+                  <span v-if="entry.email.bylStatus.ticketLinked" class="text-blue-600" role="img" aria-label="已关联工单" title="已关联工单">▣</span>
+                  <span v-if="entry.email.bylStatus.replyUnknown" class="text-muted-foreground" role="img" aria-label="回复状态未知" title="无可信原邮件发送回执">?</span>
+                </template>
                 <Paperclip v-if="entry.email.hasAttachment" class="size-3" />
                 <Star v-if="entry.email.isFlagged" class="size-3 fill-amber-500 text-amber-500" />
               </div>

@@ -4,6 +4,7 @@ import { defineAsyncComponent, h } from 'vue'
 import type { AiDigestRequest } from '~/components/mail/AiDigestModal.vue'
 import { confirmDialog } from '~/composables/useConfirmDialog'
 import type { EmailDetail } from '~/types/mail'
+import BylSharedContacts from '~/components/mail/BylSharedContacts.vue'
 import BylBusinessPanel from '~/components/mail/BylBusinessPanel.vue'
 import { showToast } from '~/composables/useToast'
 
@@ -33,7 +34,7 @@ const mobileDrawerOpen = ref(false)
 const sidebarCollapsed = ref(false)
 const showSettingsModal = ref(false)
 const activeWorkspace = ref<'mail' | 'today' | 'attachments' | 'contacts'>(
-  route.query.label || route.query.emailId || (route.query.view && route.query.view !== 'new')
+  route.query.label || route.query.emailId || route.query.view
     ? 'mail'
     : 'today',
 )
@@ -81,6 +82,7 @@ const {
   selectedBatchEmailIds,
   selectedFolder,
   isSyncing,
+  operationNotice,
   accountsPending,
   emailsPending,
   hasMoreEmails,
@@ -90,6 +92,7 @@ const {
   loadMoreEmails,
   markAllRead,
   refreshMailboxState,
+  restartUnreadSession,
   refreshDetail,
   detailPending,
   isRefreshingBootCache,
@@ -120,6 +123,7 @@ const {
   updateSelectedEmail,
   updateSelectedTicket,
   syncAllMailboxes,
+  syncStatus,
   openComposeDialog,
   replyToSelectedEmail,
   loadRemoteImagesForSelectedEmail,
@@ -238,9 +242,9 @@ async function handleMarkAllRead() {
           ? '归档邮件'
           : '全部邮箱'
   const confirmed = await confirmDialog({
-    title: '全部标为已读',
-    description: `确定将「${scopeLabel}」中的未读邮件全部标为已读，并同步回邮箱服务器吗？`,
-    confirmText: '确认全部已读',
+    title: '标记当前已加载邮件为已读',
+    description: `确定将「${scopeLabel}」中已加载且有权限的未读邮件标为已读？远端状态由原邮件同步服务更新。`,
+    confirmText: '确认标记当前已加载邮件',
     cancelText: '取消',
   })
   if (!confirmed) {
@@ -265,6 +269,7 @@ function closeMobileDrawer() {
 }
 
 function handleSidebarSelectView() {
+  if(activeWorkspace.value !== 'mail' && mailboxView.value === 'new') restartUnreadSession()
   activeWorkspace.value = 'mail'
   selectLabel(null)
   mobileDrawerOpen.value = false
@@ -380,7 +385,7 @@ async function handleDeleteSelectedEmail() {
 
 async function handlePullRefresh() {
   await syncAllMailboxes()
-  showToast('已同步最新邮件')
+  if(operationNotice.value)showToast(operationNotice.value)
 }
 
 function openAiReview() {
@@ -445,20 +450,20 @@ async function handleQuickReply(bodyText: string,sourceId:string,confirmedRecipi
   if(!target||target!==confirmedRecipient){showToast('原件回复地址无法核实，请人工核对。');return false}
   const stillCurrent=()=>selectedEmailId.value===sourceId&&selectedEmail.value?.id===sourceId&&activeMailAccount.value?.id===email.accountId&&activeMailAccount.value?.access?.canSend===true
   const subject=/^re:/i.test(email.subject||'')?email.subject:`Re: ${email.subject||'(无主题)'}`
-  type Draft={id:string,revision:number,sendState:string,bodyText?:string,sourceNativeId?:string}
+  type Draft={id:string,revision:number,sendState:string,bodyText?:string,bodyHtml?:string,quoteHtml?:string,quoteText?:string,includeSignature?:boolean,kind?:'compose'|'reply'|'forward',sourceNativeId?:string}
   try{
     const existing=await $fetch<{drafts:Draft[]}>('/api/drafts')
-    let draft=existing.drafts.find(d=>d.sourceNativeId===email.id)
+    let draft=existing.drafts.find(d=>d.sourceNativeId===email.id&&(d.kind??'reply')==='reply')
     if(!stillCurrent())return false
     if(draft&&draft.sendState!=='draft'){
       const res=await $fetch<{draft:Draft}>('/api/drafts/'+draft.id+'/recover',{method:'POST',body:{}})
       showToast(res.draft.sendState==='accepted'?'SMTP 已受理（不代表已送达）':'原发送结果待核实，没有重复提交。')
       return res.draft.sendState==='accepted'
     }
-    const payload={accountId:email.accountId,sourceNativeId:email.id,to:target,subject,bodyText:bodyText.trim(),bodyHtml:'',revision:draft?.revision}
+    const payload={accountId:email.accountId,sourceNativeId:email.id,kind:'reply',to:target,subject,bodyText:bodyText.trim(),bodyHtml:draft?.bodyText===bodyText.trim()?draft.bodyHtml||'':'',quoteHtml:draft?.quoteHtml||'',quoteText:draft?.quoteText||'',includeSignature:draft?.includeSignature===true,revision:draft?.revision}
     const saved=await $fetch<{draft:Draft}>(draft?'/api/drafts/'+draft.id:'/api/drafts',{method:draft?'PATCH':'POST',body:payload})
     draft=saved.draft
-    if(draft.bodyText!==bodyText.trim()){showToast('已存在另一份草稿，请打开完整编辑器核对。');return false}
+    if(draft.bodyText!==bodyText.trim()||(draft.kind??'reply')!=='reply'||draft.sourceNativeId!==sourceId){showToast('已存在另一份草稿，请打开完整编辑器核对。');return false}
     if(!stillCurrent()){showToast('原件已切换，仅保留草稿，未发送。');return false}
     const res=await $fetch<{draft:Draft}>('/api/drafts/'+draft.id+'/send',{method:'POST',body:{revision:draft.revision}})
     showToast(res.draft.sendState==='accepted'?'SMTP 已受理（不代表已送达）':res.draft.sendState==='failed'?'原发送明确失败，草稿已保留。':'发送结果待核实，禁止重复提交。')
@@ -560,14 +565,14 @@ onBeforeUnmount(() => {
       :selected-account="selectedAccount"
       :total-unread="totalUnread"
       :starred-count="starredCount"
-      :is-syncing="isSyncing"
+      :is-syncing="isSyncing" :sync-status="syncStatus"
       :is-dark="isDark"
       :collapsed="sidebarCollapsed"
       :mobile-open="mobileDrawerOpen"
       :user-labels="userLabels"
       :selected-label="selectedLabel"
       :active-workspace="activeWorkspace"
-      @sync-all="syncAllMailboxes"
+      @sync-all="handlePullRefresh"
       @compose="openComposeDialog"
       @toggle-dark="toggleDark"
       @toggle-collapse="toggleSidebar"
@@ -603,10 +608,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-else-if="activeWorkspace === 'contacts'" class="relative flex min-w-0 flex-1 overflow-hidden">
-      <ContactsCenter
-        @open-navigation="openMobileDrawer"
-        @filter-by-sender="filterMailboxBySender"
-      />
+      <BylSharedContacts :can-compose="accounts.some(a=>a.access?.canSend)" @open-navigation="openMobileDrawer" />
     </div>
 
     <div v-else class="relative flex min-w-0 flex-1 overflow-hidden lg:gap-2.5">

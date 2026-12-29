@@ -2,6 +2,7 @@
 
 namespace App\Modules\Identity\Application;
 
+use App\Modules\Identity\Experience\Controllers\GretaAliasController;
 use App\Modules\Identity\Experience\Controllers\GretaAndyReadController;
 use App\Modules\Identity\Experience\Controllers\MailboxWorkspaceController;
 use App\Modules\Identity\Infrastructure\Models\User;
@@ -35,8 +36,18 @@ final class MailNativeReadProjection
                 continue;
             }
             $send = app(MailNativeCanonicalSender::class)->allowed($actor, $row['id']);
-            $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'bylSenderAddress' => $send ? VitaSupportOutbox::ADDRESS : null, 'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0,
-                'syncEnabled' => false, 'idleEnabled' => false, 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => MailNativeBusiness::allowed($actor, $row['id']) && app(MailCenterStatus::class)->enabled($actor, $row['id']), 'canSend' => $send, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
+            // Existing authorized legacy composer remains available without
+            // silently widening the frozen native sender role.
+            $legacyUrl = ($row['legacy_send'] ?? false) === true
+                ? MailNativeSession::ERP_ORIGIN.'/mail/workspace/'.$row['id'].'?view=legacy' : null;
+            $alias = GretaAliasController::class;
+            if (($row['greta'] ?? false) === true && class_exists($alias)
+                && app($alias)->composeEnabled($this->request($actor, $row['id'], [], 'GET'))) {
+                $legacyUrl = MailNativeSession::ERP_ORIGIN.'/exmail/greta';
+            }
+
+            $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'bylSenderAddress' => $send ? VitaSupportOutbox::ADDRESS : null, 'bylLegacyComposeUrl' => $legacyUrl, 'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0,
+                'syncEnabled' => false, 'idleEnabled' => false, 'bylSyncFolders' => $row['sync_folders'] ?? [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => MailNativeBusiness::allowed($actor, $row['id']) && app(MailCenterStatus::class)->enabled($actor, $row['id']), 'canSend' => $send, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 
         return array_values($items);
@@ -52,9 +63,9 @@ final class MailNativeReadProjection
         abort(403);
     }
 
-    public function request(User $actor, string $mailbox, array $params = []): Request
+    public function request(User $actor, string $mailbox, array $params = [], string $method = 'POST'): Request
     {
-        $req = Request::create('/native-mail-read', 'POST', $params);
+        $req = Request::create('/native-mail-read', $method, $params);
         $req->setUserResolver(fn () => $actor);
         $route = new Route(['POST'], 'native-mail-read/{mailbox}', fn () => null);
         $route->bind(Request::create('/native-mail-read/'.$mailbox));
@@ -101,6 +112,12 @@ final class MailNativeReadProjection
             'messageId' => (string) ($row['message_id'] ?? ''), 'subject' => (string) ($row['subject'] ?? ''), 'fromName' => $name, 'fromAddress' => $address,
             'to' => (string) ($row['to'] ?? ''), 'date' => $date ?? '', 'isRead' => ($row['unread'] ?? true) !== true, 'isNew' => ($row['unread'] ?? true) === true,
             'isFlagged' => ($row['starred'] ?? false) === true, 'isDeleted' => false, 'folder' => $folder, 'labels' => [],
+            'bylStatus' => array_key_exists('reply_unknown', $row) ? [
+                'replyAcceptedAt' => is_int($row['reply_accepted_at'] ?? null) ? $row['reply_accepted_at'] : null,
+                'forwardAcceptedAt' => is_int($row['forward_accepted_at'] ?? null) ? $row['forward_accepted_at'] : null,
+                'sendPending' => ($row['send_pending'] ?? false) === true, 'sendFailed' => ($row['send_failed'] ?? false) === true,
+                'ticketLinked' => ($row['ticket_linked'] ?? false) === true, 'replyUnknown' => $row['reply_unknown'] === true,
+            ] : null,
             'hasAttachment' => (int) ($row['files'] ?? 0) > 0, 'snippet' => (string) ($row['snippet'] ?? ''),
             'account' => ['id' => $account['id'], 'email' => $account['email'], 'provider' => 'byl']];
     }
@@ -173,66 +190,158 @@ final class MailNativeReadProjection
         return ['emails' => $results, 'hasMore' => $more, 'nextOffset' => $offset + count($results), 'limited' => $limited];
     }
 
+    /** Only opaque identities are retained for a frozen unread visit. Greta has
+     * a separate signed cursor contract; capture its canonical unread membership
+     * without granting any mark-read permission. */
+    private function gretaUnread(User $actor, array $account, int $offset, string $query, string $session): array
+    {
+        $m = $account['id'];
+        $cache = Cache::store(config('mail-native.cache_store'));
+        $key = 'andy-mail:unread:'.hash('sha256', $actor->id.'|'.$m.'|'.$session);
+        $ids = $cache->get($key);
+        $initial = ! is_array($ids);
+        if (! $initial && ! $ids) {
+            return ['emails' => [], 'hasMore' => false, 'nextOffset' => $offset];
+        }
+        $rows = [];
+        $seen = [];
+        $seenCursor = [];
+        $cursor = null;
+        $complete = false;
+        for ($page = 0; $page < 50; $page++) {
+            $d = $this->json($this->greta->folder($this->request($actor, $m), 'inbox', $cursor));
+            abort_unless(is_array($d['items'] ?? null) && array_is_list($d['items']) && count($d['items']) <= 20, 503);
+            foreach ($d['items'] as $row) {
+                abort_unless(is_array($row) && is_string($row['id'] ?? null) && ! isset($seen[$row['id']]), 503);
+                $item = $this->map($row, $account, 'inbox');
+                $seen[$row['id']] = true;
+                if ($initial ? $item['isNew'] : in_array($row['id'], $ids, true)) {
+                    $rows[$row['id']] = $item;
+                }
+            }
+            $next = $d['next'] ?? null;
+            if ($next === null) {
+                $complete = true;
+                break;
+            }
+            abort_unless(is_string($next) && preg_match('/\A[a-f0-9]{32}\z/D', $next) && ! isset($seenCursor[$next]) && $d['items'], 503);
+            if (! $initial && ! array_diff($ids, array_keys($rows))) {
+                $complete = true;
+                break;
+            }
+            $seenCursor[$next] = true;
+            $cursor = $next;
+        }
+        abort_unless($complete, 503);
+        if ($initial) {
+            $cache->add($key, array_keys($rows), 7200);
+            $ids = $cache->get($key);
+            abort_unless(is_array($ids), 503);
+        }
+        // If concurrent captures raced, do not silently use a different membership.
+        abort_unless(! array_diff($ids, array_keys($rows)), 503);
+        $rows = array_values(array_intersect_key($rows, array_fill_keys($ids, true)));
+        $needle = mb_strtolower(trim($query));
+        if ($needle !== '') {
+            $rows = array_values(array_filter($rows, fn ($item) => str_contains(mb_strtolower(implode(' ', [$item['subject'], $item['fromName'], $item['fromAddress'], $item['to'], $item['snippet']])), $needle)));
+        }
+
+        return ['emails' => array_slice($rows, $offset, 50), 'hasMore' => count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
+    }
+
+    private function accountPage(User $actor, array $account, string $folder, string $view, int $offset, string $query, ?string $session, bool $refresh = false): array
+    {
+        $m = $account['id'];
+        $limit = 50;
+        if ($this->isGreta($actor, $m)) {
+            return $view === 'new' && $session !== null
+                ? $this->gretaUnread($actor, $account, $offset, $query, $session)
+                : $this->gretaList($actor, $account, $folder, $view, $offset, $query);
+        }
+        $params = ['query' => $query, 'page' => intdiv($offset, $limit), 'limit' => $limit, 'sort' => 'desc'];
+        if ($refresh) {
+            $params['refresh'] = true;
+        }
+        if ($view === 'new') {
+            if ($session !== null) {
+                $cache = Cache::store(config('mail-native.cache_store'));
+                $key = 'andy-mail:unread:'.hash('sha256', $actor->id.'|'.$m.'|'.$session);
+                $ids = $cache->get($key);
+                if (! is_array($ids)) {
+                    $capture = $this->json($this->workspace->folderSearch($this->request($actor, $m, ['query' => '', 'page' => 0, 'limit' => $limit, 'sort' => 'desc', 'unread_only' => true, 'capture_unread_session' => true]), $m, 'all_mail'));
+                    $ids = $capture['unread_session_ids'] ?? null;
+                    abort_unless(is_array($ids) && array_is_list($ids) && count($ids) <= 1000 && count(array_unique($ids)) === count($ids) && ! array_filter($ids, fn ($id) => ! is_string($id) || ! preg_match('/\A[a-f0-9]{32}\z/D', $id)), 503);
+                    $cache->add($key, $ids, 7200);
+                    $ids = $cache->get($key);
+                    abort_unless(is_array($ids), 503);
+                }
+                $params['unread_session_ids'] = $ids;
+            } else {
+                $params['unread_only'] = true;
+            }
+            $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, 'all_mail'));
+        } else {
+            $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, $folder));
+        }
+        $rows = [];
+        foreach (($data['items'] ?? []) as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $item = $this->map($row, $account, $folder);
+            if ($view === 'new' && ! $item['isNew'] && $session === null || $view === 'starred' && ! $item['isFlagged']) {
+                continue;
+            }
+            $rows[] = $item;
+        }
+
+        return ['emails' => $rows, 'hasMore' => array_key_exists('next', $data) ? $data['next'] !== null : count($rows) === $limit, 'nextOffset' => $offset + $limit];
+    }
+
     public function list(User $actor, array $query): array
     {
         $accountId = (string) ($query['accountId'] ?? '');
         $accounts = $accountId !== '' ? [$this->account($actor, $accountId)] : $this->accounts($actor);
         $view = (string) ($query['view'] ?? 'history');
-        $folder = ($view === 'sent' || ($query['folder'] ?? '') === 'sent') ? 'sent' : 'inbox';
+        abort_unless(in_array($view, ['new', 'all', 'history', 'starred', 'sent', 'archive'], true), 422);
+        $folder = $view !== 'new' && ($view === 'sent' || ($query['folder'] ?? '') === 'sent') ? 'sent' : 'inbox';
         $offset = max(0, min(10000, (int) ($query['offset'] ?? 0)));
-        $limit = 50;
-        $rows = [];
-        if ($view === 'archive') {
+        $refresh = ($query['refresh'] ?? null) === 'true';
+        $needle = $query['q'] ?? '';
+        abort_unless(is_string($needle) && mb_strlen($needle) <= 200, 422);
+        $session = $view === 'new' ? ($query['unreadSession'] ?? null) : null;
+        abort_unless($session === null || is_string($session) && preg_match('/\A[a-f0-9]{32}\z/D', $session), 422);
+        if ($view === 'archive' || ! $accounts) {
             return ['emails' => [], 'hasMore' => false, 'nextOffset' => 0];
         }
-        if (count($accounts) === 1 && $this->isGreta($actor, $accounts[0]['id'])) {
-            return $this->gretaList($actor, $accounts[0], $folder, $view, $offset, $query['q'] ?? '');
+        if (count($accounts) === 1) {
+            return $this->accountPage($actor, $accounts[0], $folder, $view, $offset, $needle, $session, $refresh);
         }
+        // Merge mailbox pages by canonical date and identity. Fetch only the
+        // bounded prefix needed for the requested global page, never drop later
+        // mailboxes or falsely declare that the first 50 are all available.
+        abort_unless($offset < 600, 422);
+        $rows = [];
+        $hasMore = false;
         foreach ($accounts as $account) {
-            $m = $account['id'];
-            if ($this->isGreta($actor, $m)) {
-                // Existing read-only delegation only, never impersonate Andy.
-                if ($offset !== 0 || ! empty($query['q'])) {
-                    continue;
+            $accountOffset = 0;
+            $i = 0;
+            do {
+                $page = $this->accountPage($actor, $account, $folder, $view, $accountOffset, $needle, $session, $refresh);
+                foreach ($page['emails'] as $item) {
+                    $rows[$item['id']] = $item;
                 }
-                $data = $this->json($this->greta->folder($this->request($actor, $m), $folder));
-            } else {
-                $params = ['query' => (string) ($query['q'] ?? ''), 'page' => intdiv($offset, $limit), 'limit' => $limit, 'sort' => 'desc'];
-                if ($view === 'new' && ($account['access']['canWrite'] ?? false)) {
-                    $session = $query['unreadSession'] ?? null;
-                    $folder = 'inbox';
-                    if (is_string($session) && preg_match('/\A[a-f0-9]{32}\z/D', $session)) {
-                        $cache = Cache::store(config('mail-native.cache_store'));
-                        $key = 'andy-mail:unread:'.hash('sha256', $actor->id.'|'.$m.'|'.$session);
-                        $ids = $cache->get($key);
-                        if (! is_array($ids)) {
-                            $capture = $this->json($this->workspace->folderSearch($this->request($actor, $m, ['query' => '', 'page' => 0, 'limit' => $limit, 'sort' => 'desc', 'unread_only' => true, 'capture_unread_session' => true]), $m, 'all_mail'));
-                            $ids = $capture['unread_session_ids'];
-                            $cache->add($key, $ids, 7200);
-                        }
-                        $params['unread_session_ids'] = $ids;
-                    } else {
-                        $params['unread_only'] = true;
-                    }
-                    $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, 'all_mail'));
-                } else {
-                    $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, $folder));
-                }
-            }
-            foreach (($data['items'] ?? []) as $row) {
-                if (! is_array($row)) {
-                    continue;
-                }
-                $item = $this->map($row, $account, $folder);
-                if ($view === 'new' && ! $item['isNew'] && ! (($account['access']['canWrite'] ?? false) && ! empty($query['unreadSession'])) || $view === 'starred' && ! $item['isFlagged']) {
-                    continue;
-                }
-                $rows[] = $item;
-            }
+                $next = $page['nextOffset'];
+                abort_unless($next > $accountOffset, 503);
+                $accountOffset = $next;
+                $i++;
+            } while ($page['hasMore'] && $accountOffset < $offset + 50 && $i < 30);
+            $hasMore = $hasMore || $page['hasMore'];
         }
-        usort($rows, fn ($a, $b) => strcmp($b['date'], $a['date']));
+        $rows = array_values($rows);
+        usort($rows, fn ($a, $b) => strcmp($b['date'], $a['date']) ?: strcmp($a['id'], $b['id']));
 
-        return ['emails' => array_slice($rows, 0, $limit), 'hasMore' => count($accounts) === 1 && count($rows) === $limit, 'nextOffset' => $offset + $limit];
+        return ['emails' => array_slice($rows, $offset, 50), 'hasMore' => $hasMore || count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
     }
 
     public function exact(User $actor, string $nativeId): array
@@ -341,7 +450,7 @@ final class MailNativeReadProjection
         }
         usort($items, fn ($a, $b) => strcmp($a['date'], $b['date']) ?: strcmp($a['id'], $b['id']));
 
-        return ['items' => $items, 'total' => $data['total'], 'next' => $data['next'], 'complete' => $data['complete'],
+        return ['items' => $items, 'memberIds' => $data['member_ids'], 'total' => $data['total'], 'next' => $data['next'], 'complete' => $data['complete'],
             'outgoing' => array_map(fn ($x) => ['jobId' => $x['job_id'], 'sourceMessageId' => $x['source_id'], 'date' => gmdate('c', $x['accepted_at']), 'state' => 'accepted'], $data['outgoing'])];
     }
 
@@ -360,7 +469,25 @@ final class MailNativeReadProjection
         }
 
         return ['items' => $items, 'choices' => $data['choices'], 'address' => $data['address'], 'next' => $data['next'],
-            'complete' => $data['complete'], 'total' => $data['total']];
+            'complete' => $data['complete'], 'total' => $data['total'],
+            'outgoing' => array_map(fn ($x) => ['jobId' => $x['job_id'], 'sourceMessageId' => $x['source_id'], 'date' => gmdate('c', $x['accepted_at']), 'subject' => $x['subject'], 'state' => 'accepted'], $data['outgoing'])];
+    }
+
+    public function sync(User $actor, string $mailbox, string $folder, string $method): array
+    {
+        $account = $this->account($actor, $mailbox);
+        abort_unless(in_array($folder, $account['bylSyncFolders'] ?? [], true) && in_array($method, ['GET', 'POST'], true), 403);
+        $result = $this->workspace->sync($this->request($actor, $mailbox, [], $method), $mailbox, $folder);
+        $status = $result->getStatusCode();
+        abort_unless($status === ($method === 'POST' ? 202 : 200), in_array($status, [400, 403, 404, 409, 422], true) ? $status : 503);
+        $data = json_decode($result->getContent(), true);
+        abort_unless(is_array($data) && in_array($data['state'] ?? null, ['not_started', 'queued', 'running', 'idle', 'failed', 'interrupted'], true), 503);
+
+        // Return timing/state evidence only, never raw provider error strings.
+        return ['state' => $data['state'], 'requested' => is_int($data['requested'] ?? null) ? $data['requested'] : null,
+            'completed' => is_int($data['completed'] ?? null) ? $data['completed'] : null,
+            'pendingCount' => is_int($data['pending_count'] ?? null) ? $data['pending_count'] : null,
+            'messageCount' => is_int($data['message_count'] ?? null) ? $data['message_count'] : null];
     }
 
     public function state(User $actor, string $nativeId, array $patch): array
