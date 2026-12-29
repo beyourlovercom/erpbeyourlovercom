@@ -84,7 +84,7 @@ try {
  New-Item -ItemType Directory $extract | Out-Null
  tar.exe -xzf $archive -C $extract
  if($LASTEXITCODE -ne 0 -or !(Test-Path "$extract\server.js")){throw 'extract'}
-  $fileManifestBefore=Get-ChildItem $extract -Recurse -Force -File|Sort-Object FullName|ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(),($_.FullName.Substring($extract.Length+1).Replace('\','/')) }
+  $fileManifestBefore=Get-ChildItem $extract -Recurse -Force -File|Sort-Object FullName|ForEach-Object { "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(),($_.FullName.Substring($extract.Length+1).Replace('\','/')) }
  $env:UMAMI_SRC=$repo;$env:UMAMI_EXTRACT=$extract;$env:ANDY_NATIVE_LAUNCH_HMAC=$hmac
  $env:ANDY_NATIVE_LAUNCH_USER_ID=[guid]::NewGuid().ToString();$env:ANDY_TEST_SITE_ID=[guid]::NewGuid().ToString();$env:ANDY_TEST_OTHER_SITE_ID=[guid]::NewGuid().ToString()
  $env:ANDY_TEST_PGBIN=$env:PGBIN
@@ -93,7 +93,7 @@ try {
  if($LASTEXITCODE -ne 0){throw 'extracted runtime UAT'}
  Copy-Item "$fixture\actual-native-evidence.json" "$out\native-evidence.json"
  Copy-Item "$fixture\actual-native-mfa-evidence.json" "$out\native-mfa-evidence.json"
- $manifest=Get-ChildItem $extract -Recurse -Force -File|Sort-Object FullName|ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(),($_.FullName.Substring($extract.Length+1).Replace('\','/')) }
+ $manifest=Get-ChildItem $extract -Recurse -Force -File|Sort-Object FullName|ForEach-Object { "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(),($_.FullName.Substring($extract.Length+1).Replace('\','/')) }
  if(Compare-Object $fileManifestBefore $manifest){throw "runtime changed during UAT"}
  $manifest|Set-Content "$out\file-sha256.txt" -Encoding utf8
  [ordered]@{scope='public generic native code, no production data or credentials';upstream=$pin;lockSha256=(Get-FileHash pnpm-lock.yaml).Hash;platform='win32-x64';node=(node --version).Trim();pnpm=(node $pnpmEntry --version).Trim();postgres=(& "$env:PGBIN\postgres.exe" --version);archiveBytes=(Get-Item $archive).Length;archiveSha256=(Get-FileHash $archive).Hash;fileManifestSha256=(Get-FileHash "$out\file-sha256.txt").Hash;buildAndExtractedUat='PASS'}|ConvertTo-Json|Set-Content "$out\manifest.json" -Encoding utf8
