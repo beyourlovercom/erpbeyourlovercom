@@ -157,6 +157,70 @@ final class AndySeoSsoSessionTest extends TestCase
         $this->assertSame(403, $ctl->gateway($req)->getStatusCode());
     }
 
+    public function test_verified_static_snapshot_stays_behind_sso_and_exact_versions_only(): void
+    {
+        $user = $this->actor();
+        $service = app(SeoSsoSession::class);
+        $grant = $service->exchange($service->issue($user, $this->sid));
+        $dir = sys_get_temp_dir().'/andy-seo-static-fixture-'.bin2hex(random_bytes(8));
+        mkdir($dir.'/css', 0700, true);
+        $css = 'body{color:#123456}';
+        $sha = hash('sha256', $css);
+        file_put_contents($dir.'/css/native.css', $css);
+        $manifest = json_encode(['format'=>1,'assets'=>['/css/native.css'=>[
+            'size'=>strlen($css),'sha256'=>$sha,'content_type'=>'text/css; charset=utf-8','queries'=>['','v1.2.0'],
+        ]]]);
+        file_put_contents($dir.'/_mirror_manifest.json', $manifest);
+        config(['seo-sso.static_mirror_directory'=>$dir,'seo-sso.static_mirror_manifest_sha256'=>hash('sha256',$manifest)]);
+        Http::fake(['https://synthetic-node.tail123.ts.net:10447/*'=>Http::response('native',200,['Content-Type'=>'text/css'])]);
+        $ctl=app(SeoSsoGatewayController::class);
+        $request=fn($uri,$method='GET',$cookie=null,$etag=null)=>Request::create(
+            'https://seo.beyourlover.com/internal/seo-sso/gateway',$method,[], ($cookie??$grant) !== '' ? [SeoSsoSession::COOKIE=>$cookie??$grant] : [],[],
+            array_filter(['ANDY_SEO_ORIGINAL_URI'=>$uri,'HTTP_IF_NONE_MATCH'=>$etag],fn($v)=>$v!==null));
+        try {
+            $anonymous=$ctl->gateway($request('/css/native.css?v1.2.0','GET',''));
+            $this->assertSame(302,$anonymous->getStatusCode());
+            $this->assertStringNotContainsString($css,(string)$anonymous->getContent());
+            $r=$ctl->gateway($request('/css/native.css?v1.2.0'));
+            $this->assertSame(200,$r->getStatusCode());
+            $this->assertSame($css,$r->getContent());
+            $this->assertSame('text/css; charset=utf-8',$r->headers->get('Content-Type'));
+            $this->assertSame('"'.$sha.'"',$r->headers->get('ETag'));
+            $this->assertSame('verified-mirror',$r->headers->get('X-Andy-Seo-Static'));
+            $this->assertTrue($r->headers->hasCacheControlDirective('private'));
+            $this->assertTrue($r->headers->hasCacheControlDirective('no-cache'));
+            $this->assertFalse($r->headers->hasCacheControlDirective('public'));
+            $this->assertSame('nosniff',$r->headers->get('X-Content-Type-Options'));
+            $head=$ctl->gateway($request('/css/native.css','HEAD'));
+            $this->assertSame(200,$head->getStatusCode());
+            $this->assertSame('',$head->getContent());
+            $this->assertSame((string)strlen($css),$head->headers->get('Content-Length'));
+            $notModified=$ctl->gateway($request('/css/native.css','GET',$grant,'"'.$sha.'"'));
+            $this->assertSame(304,$notModified->getStatusCode());
+            $this->assertSame('',$notModified->getContent());
+            Http::assertNothingSent();
+            $unknown=$ctl->gateway($request('/css/native.css?v2.0.0'));
+            $this->assertSame('native',$unknown->getContent());
+            $dynamic=$ctl->gateway($request('/andy-content.php?section=growth'));
+            $this->assertTrue($dynamic->headers->hasCacheControlDirective('no-store'));
+            $this->assertNull($dynamic->headers->get('X-Andy-Seo-Static'));
+            file_put_contents($dir.'/css/native.css', 'tampered');
+            $this->assertSame('native',$ctl->gateway($request('/css/native.css'))->getContent());
+            file_put_contents($dir.'/css/native.css',$css);
+            file_put_contents($dir.'/_mirror_manifest.json',$manifest.' ');
+            $this->assertSame('native',$ctl->gateway($request('/css/native.css'))->getContent());
+            file_put_contents($dir.'/_mirror_manifest.json',$manifest);
+            $this->assertSame(403,$ctl->gateway($request('/config/sp-config.php'))->getStatusCode());
+            DB::table('sessions')->where('id',$this->sid)->delete();
+            $revoked=$ctl->gateway($request('/css/native.css','GET',$grant,'"'.$sha.'"'));
+            $this->assertSame(302,$revoked->getStatusCode());
+            $this->assertNull($revoked->headers->get('X-Andy-Seo-Static'));
+            Http::assertSentCount(4);
+        } finally {
+            \Illuminate\Support\Facades\File::deleteDirectory($dir);
+        }
+    }
+
     public function test_only_read_only_alert_poll_is_allowed_on_native_post(): void
     {
         $actor = $this->actor();

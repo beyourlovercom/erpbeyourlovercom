@@ -3,6 +3,7 @@
 namespace App\Modules\Marketing\Experience\Controllers;
 
 use App\Modules\Marketing\Application\SeoSsoSession;
+use App\Modules\Marketing\Application\SeoStaticAssetMirror;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Symfony\Component\HttpFoundation\Cookie;
@@ -11,6 +12,8 @@ use Throwable;
 
 final class SeoSsoGatewayController
 {
+    private const NATIVE_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'";
+
     public function __construct(private readonly SeoSsoSession $sessions) {}
 
     public function launch(Request $request): Response
@@ -107,6 +110,12 @@ final class SeoSsoGatewayController
         if (strlen($body) > 1024 * 1024 || ($method !== 'POST' && $body !== '')) {
             return $this->deny(413);
         }
+        // Verified static bytes can stay local to the authenticated ERP gateway.
+        // All unknown versions, paths and dynamic requests retain native routing.
+        $mirror = app(SeoStaticAssetMirror::class)->respond($request, $uri, $this->headers() + ['Content-Security-Policy' => self::NATIVE_CSP]);
+        if ($mirror !== null) {
+            return $mirror;
+        }
         // Native POST is restricted to read-only alert fetch and the already-approved
         // isolated research draft; no SEO job, credentials or settings writes.
         // Compare the exact submitted raw form, not Laravel's null-normalized input or query parameters.
@@ -165,7 +174,7 @@ final class SeoSsoGatewayController
             }
             $out['Location'] = $loc;
         }
-        $out['Content-Security-Policy'] = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'";
+        $out['Content-Security-Policy'] = self::NATIVE_CSP;
         $response = response($method === 'HEAD' ? '' : $upstream->body(), $status, $out);
         foreach ($upstream->toPsrResponse()->getHeader('Set-Cookie') as $cookie) {
             if (preg_match('/\AANDYSEO_NATIVE=([A-Za-z0-9,-]{16,128})(?:;|\z)/D', $cookie, $m)) {
