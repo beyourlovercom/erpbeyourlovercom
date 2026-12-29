@@ -370,5 +370,11 @@
     "growth_bound": "One immutable retirement marker per previous active hold and one adjustment per existing nonzero overseas reserved balance; no scheduled growth.",
     "retention": "Preserve all original reservation rows, item quantities, provider mirror/raw physical inventory and old adjustment history.",
     "recovery": "No automatic reactivation of stale holds. Down refuses populated retirement evidence; guarded backup recovery only before any new provider dispatch."
+  },
+  "2026_12_29_023000_add_provider_stock_state_to_warehouse_inventory.php": {
+    "classification": "L5",
+    "growth_bound": "One nullable 32-character current observation status per existing warehouse inventory row; no historical rows or quantity copies; sync updates status in place.",
+    "retention": "Retain last exact numeric provider quantity, original observation timestamp and independent provider result; no automatic purge, timestamp-based backfill, reservation creation, or numeric overwrite on failed read.",
+    "recovery": "Rollback application code while retaining populated status column and verified database backup; down refuses non-null status evidence to avoid silently discarding explicit SKU invalidation or read failure."
   }
 }
