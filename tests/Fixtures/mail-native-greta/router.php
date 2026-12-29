@@ -1,6 +1,8 @@
 <?php
 // Isolated development browser fixture. Never load in a production process.
-if (getenv('APP_ENV') !== 'testing' || getenv('MAIL_NATIVE_GRETA_BROWSER_FIXTURE') !== '1' || ($_SERVER['REMOTE_ADDR']??'')!=='127.0.0.1') { http_response_code(403); exit; }
+$fixtureDb = realpath((string) getenv('DB_DATABASE'));
+if (getenv('APP_ENV') !== 'testing' || getenv('MAIL_NATIVE_GRETA_BROWSER_FIXTURE') !== '1' || ($_SERVER['REMOTE_ADDR']??'')!=='127.0.0.1'
+    || getenv('DB_CONNECTION') !== 'sqlite' || ! is_string($fixtureDb) || ! preg_match('~^/(?:private/)?tmp/byl-mail-greta-v13\.[^/]+/fixture-greta\.sqlite$~D', $fixtureDb)) { http_response_code(403); exit; }
 $root=dirname(__DIR__,3);
 $fixtureOrigin='http://127.0.0.1:'.(int)($_SERVER['SERVER_PORT']??0);
 $path=parse_url($_SERVER['REQUEST_URI'],PHP_URL_PATH);
@@ -13,6 +15,7 @@ if (!str_starts_with($path,'/api/') && $path!=='/_andy_mail_exchange' && $path!=
 }
 require $root.'/vendor/autoload.php';
 $app=require $root.'/bootstrap/app.php';$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+if (! $app->environment('testing') || config('database.default') !== 'sqlite' || realpath((string) config('database.connections.sqlite.database')) !== $fixtureDb) { http_response_code(403); exit; }
 $actor=App\Models\User::query()->where('email','greta@beyourlover.com')->firstOrFail();
 class IsolatedSyntheticGretaAuthority {
     public function composeEnabled(Illuminate\Http\Request $r):bool {
