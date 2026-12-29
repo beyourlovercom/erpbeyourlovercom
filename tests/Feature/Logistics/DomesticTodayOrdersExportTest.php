@@ -8,6 +8,8 @@ use App\Models\User;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Carbon\CarbonImmutable;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
@@ -15,6 +17,73 @@ use Tests\TestCase;
 final class DomesticTodayOrdersExportTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_today_views_and_export_follow_china_business_day_at_both_boundaries(): void
+    {
+        $mysql = DB::connection()->getDriverName() === 'mysql';
+        $original = $mysql ? DB::scalar('SELECT @@session.time_zone') : null;
+        try {
+            foreach ([['2026-12-29', '-08:00'], ['2026-07-02', '-07:00']] as [$date, $offset]) {
+                $start = CarbonImmutable::parse($date, 'Asia/Shanghai')->startOfDay();
+                $end = $start->addDay();
+                $this->travelTo($start->utc()->addMinutes(5));
+                if ($mysql) DB::statement('SET time_zone = ?', [$offset]);
+                $orderIds = [];
+                foreach ([
+                    ['4PX', $start->subSecond(), false],
+                    ['4PX', $start, true],
+                    ['Weship', $end->subSecond(), true],
+                    ['Weship', $end, false],
+                ] as $i => [$carrier, $instant, $included]) {
+                    $order = $this->domesticOrder('TEST-DAY-'.$date.'-'.$i, $carrier, false);
+                    $shipment = $order->shipment()->firstOrFail();
+                    if ($mysql) {
+                        DB::update("UPDATE shipments SET shipment_status = 'shipped', shipped_at = FROM_UNIXTIME(?) WHERE id = ?",
+                            [$instant->getTimestamp(), $shipment->id]);
+                        self::assertSame($instant->getTimestamp(), (int) DB::scalar('SELECT UNIX_TIMESTAMP(shipped_at) FROM shipments WHERE id = ?', [$shipment->id]));
+                    } else {
+                        $shipment->update(['shipment_status'=>'shipped', 'shipped_at'=>$instant->utc()->toDateTimeString()]);
+                    }
+                    if ($included) $orderIds[$carrier] = $order->id;
+                }
+                // Pending domestic queue membership is deliberately unaffected by the business date.
+                $pending = $this->domesticOrder('TEST-DAY-'.$date.'-pending', '4PX', true);
+                $q = app(\App\Modules\Orders\Application\OrderProgressQuery::class);
+                $four = $q->domesticTodayProvider(Order::query(), '4px')->pluck('id')->all();
+                $weship = $q->domesticTodayProvider(Order::query(), 'weship')->pluck('id')->all();
+                $today = $q->domesticToday(Order::query())->pluck('id')->all();
+                self::assertEqualsCanonicalizing([$orderIds['4PX'], $pending->id], $four);
+                self::assertSame([$orderIds['Weship']], $weship);
+                self::assertEqualsCanonicalizing([$orderIds['4PX'], $orderIds['Weship'], $pending->id], $today);
+                $viewer = $this->viewer();
+                foreach (['today-4px'=>2, 'today-weship'=>1, 'today'=>3] as $view=>$count) {
+                    $this->actingAs($viewer)->get('/logistics/china?view='.$view)
+                        ->assertOk()->assertInertia(fn($page)=>$page->where('rows.total',$count));
+                }
+                $export = $this->actingAs($viewer)->get('/logistics/china/today/export')->assertOk();
+                self::assertSame('3', $export->headers->get('X-BYL-Exported-Orders'));
+                self::assertStringContainsString('007-domestic-today-'.$start->format('Ymd').'.xlsx', $export->headers->get('Content-Disposition'));
+                if ($mysql) {
+                    self::assertSame($offset, DB::scalar('SELECT @@session.time_zone'));
+                    // Where timezone tables exist, also exercise the real named Pacific
+                    // timezone with its DST rules, while preserving CI compatibility.
+                    if (DB::scalar("SELECT CONVERT_TZ('2026-07-02 00:00:00', '+00:00', 'America/Los_Angeles')") !== null) {
+                        DB::statement("SET time_zone = 'America/Los_Angeles'");
+                        self::assertEqualsCanonicalizing($today,$q->domesticToday(Order::query())->pluck('id')->all());
+                        self::assertEqualsCanonicalizing($four,$q->domesticTodayProvider(Order::query(),'4px')->pluck('id')->all());
+                        self::assertSame($weship,$q->domesticTodayProvider(Order::query(),'weship')->pluck('id')->all());
+                        self::assertSame('America/Los_Angeles', DB::scalar('SELECT @@session.time_zone'));
+                        DB::statement('SET time_zone = ?', [$offset]);
+                    }
+                }
+                // Avoid the pending order appearing in the next independent date's pending queue.
+                $pending->shipment()->update(['shipment_status'=>'cancelled']);
+            }
+        } finally {
+            if ($mysql) DB::statement('SET time_zone = ?', [$original]);
+            $this->travelBack();
+        }
+    }
 
     public function test_today_export_includes_all_matching_orders_and_one_row_per_sku_with_numeric_quantity_and_unit_price(): void
     {

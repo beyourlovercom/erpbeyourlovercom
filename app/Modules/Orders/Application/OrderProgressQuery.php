@@ -5,6 +5,7 @@ namespace App\Modules\Orders\Application;
 use App\Modules\Logistics\Application\OverseaShipmentCompletion;
 use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use Illuminate\Database\Eloquent\Builder;
+use Carbon\CarbonImmutable;
 
 /**
  * R0-R3: shared, read-only operational progress predicates.
@@ -68,7 +69,7 @@ final class OrderProgressQuery
 
         return $orders->where(function (Builder $daily) use ($carrier): void {
             $this->domesticReady($daily->whereHas('shipment', fn ($q) => $q->whereRaw('LOWER(carrier) = ?', [$carrier])))
-                ->orWhereHas('shipment', fn ($q) => $q->whereDate('shipped_at', now()->toDateString())
+                ->orWhereHas('shipment', fn ($q) => $this->domesticShippedToday($q)
                     ->whereRaw('LOWER(carrier) = ?', [$carrier]));
         });
     }
@@ -77,8 +78,25 @@ final class OrderProgressQuery
     {
         return $orders->where(function (Builder $daily): void {
             $this->domesticReady($daily)
-                ->orWhereHas('shipment', fn ($q) => $q->whereDate('shipped_at', now()->toDateString()));
+                ->orWhereHas('shipment', fn ($q) => $this->domesticShippedToday($q));
         });
+    }
+
+    /** China business day, independent of app or MySQL session timezone.
+     * MySQL TIMESTAMP stores an instant but compares session wall time; convert
+     * only the bound epochs, leaving the indexed column untouched.
+     */
+    private function domesticShippedToday(Builder $shipments): Builder
+    {
+        $start = CarbonImmutable::instance(now('Asia/Shanghai'))->startOfDay();
+        $end = $start->addDay();
+        if ($shipments->getConnection()->getDriverName() === 'mysql') {
+            return $shipments->whereRaw('shipped_at >= FROM_UNIXTIME(?) AND shipped_at < FROM_UNIXTIME(?)',
+                [$start->getTimestamp(), $end->getTimestamp()]);
+        }
+
+        return $shipments->where('shipped_at', '>=', $start->utc()->toDateTimeString())
+            ->where('shipped_at', '<', $end->utc()->toDateTimeString());
     }
 
     /** Vita queue; never count a submitted split-allocation root. */
