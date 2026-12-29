@@ -184,6 +184,22 @@ final class MailNativeGenericAdapterTest extends TestCase
         $unavailable();
         $validMarker = true;
         $this->assertNotNull($sender->genericProfile($actor, $mb, true));
+        $drafts = app(MailNativeDrafts::class);
+        $payload = ['accountId' => $mb, 'kind' => 'compose', 'to' => '', 'subject' => 'Synthetic draft', 'bodyText' => 'Only local draft'];
+        $before = count($calls);
+        $draft = $drafts->save($actor, $payload)['draft'];
+        $this->assertCount($before + 3, $calls, 'One exact read directory + one settings/receipt profile, no duplicate profile');
+        $before = count($calls);
+        $updated = $drafts->save($actor, array_replace($payload, ['revision' => 0, 'bodyText' => 'Updated draft']), $draft['id'])['draft'];
+        $this->assertSame(1, $updated['revision']);
+        $this->assertCount($before + 3, $calls, 'Existing exact mailbox save does not repeat remote authority under row lock');
+        $receipt = 503;
+        try {
+            $drafts->save($actor, $payload);
+            $this->fail('unavailable receipt is not a permanent draft denial');
+        } catch (HttpExceptionInterface $e) {
+            $this->assertSame(503, $e->getStatusCode());
+        }
         $this->assertSame(['GET'], array_values(array_unique($calls)));
     }
 }

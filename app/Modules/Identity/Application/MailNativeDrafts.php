@@ -36,13 +36,17 @@ final class MailNativeDrafts
         return hash('sha256', $actor->id.'|'.$mailbox.'|'.($source === null ? ($composeToken === null ? bin2hex(random_bytes(24)) : 'compose:'.$composeToken) : ($kind === 'forward' ? 'forward:'.$source : $source)));
     }
 
-    private function row(User $actor, string $id, bool $lock = false): object
+    private function row(User $actor, string $id, bool $lock = false, ?string $verifiedMailbox = null): object
     {
         abort_unless(preg_match('/\A[a-f0-9]{32}\z/D', $id), 404);
         $q = DB::table('mail_native_drafts')->where('id', $id)->where('actor_id', $actor->id);
         $row = ($lock ? $q->lockForUpdate() : $q)->first();
         abort_unless($row, 404);
-        $this->authorized($actor, $row->mailbox);
+        // A save has already freshly verified its exact actor/mailbox before
+        // entering the transaction. Do not repeat remote reads under a row lock.
+        if ($verifiedMailbox !== $row->mailbox) {
+            $this->authorized($actor, $row->mailbox);
+        }
 
         return $row;
     }
@@ -240,7 +244,7 @@ final class MailNativeDrafts
 
         return DB::transaction(function () use ($actor, $id, $mailbox, $source, $scope, $v, $contents, $generic, $composeToken) {
             User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
-            $row = $id ? $this->row($actor, $id, true) : (($source || $composeToken) ? DB::table('mail_native_drafts')->where('active_scope', $scope)->where('actor_id', $actor->id)->lockForUpdate()->first() : null);
+            $row = $id ? $this->row($actor, $id, true, $mailbox) : (($source || $composeToken) ? DB::table('mail_native_drafts')->where('active_scope', $scope)->where('actor_id', $actor->id)->lockForUpdate()->first() : null);
             if ($row) {
                 abort_unless($row->mailbox === $mailbox && $row->source_id === $source && ($this->payload($row)['kind'] ?? ($source ? 'reply' : 'compose')) === $contents['kind'], 409);
                 // An initial POST after a navigation or response loss cannot overwrite another editor.
@@ -268,7 +272,7 @@ final class MailNativeDrafts
                 }
             }
 
-            return ['draft' => $this->projection($this->row($actor, $row->id))];
+            return ['draft' => $this->projection($this->row($actor, $row->id, false, $mailbox))];
         }, 3);
     }
 
