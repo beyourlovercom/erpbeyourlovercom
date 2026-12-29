@@ -190,7 +190,8 @@ final class MailNativeGatewayController
             }
             if ($method === 'GET' && preg_match('#\A/api/drafts/compose-token/([a-f0-9]{32})/([a-f0-9]{32})\z#D', $path, $tokenMatch)) {
                 abort_unless(config('mail-native.send_enabled') === true, 403);
-                return $this->json(app(MailNativeDrafts::class)->readComposeToken($actor,$tokenMatch[1],$tokenMatch[2]));
+
+                return $this->json(app(MailNativeDrafts::class)->readComposeToken($actor, $tokenMatch[1], $tokenMatch[2]));
             }
             if ($path === '/api/drafts' || preg_match('#\A/api/drafts/([a-f0-9]{32})(?:/(send|recover|new))?\z#D', $path, $draftMatch)) {
                 if (config('mail-native.send_enabled') !== true) {

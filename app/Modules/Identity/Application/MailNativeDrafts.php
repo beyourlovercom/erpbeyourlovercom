@@ -281,10 +281,10 @@ final class MailNativeDrafts
         abort_unless(preg_match('/^[a-f0-9]{32}$/D', $mailbox) && preg_match('/^[a-f0-9]{32}$/D', $token), 422);
         $this->authorized($actor, $mailbox);
         $scope = $this->scope($actor, $mailbox, null, 'compose', $token);
-        $row = DB::table('mail_native_drafts')->where('actor_id',$actor->id)->where('mailbox',$mailbox)->whereNull('source_id')->where('active_scope',$scope)->first();
-        abort_unless($row,404);
+        $row = DB::table('mail_native_drafts')->where('actor_id', $actor->id)->where('mailbox', $mailbox)->whereNull('source_id')->where('active_scope', $scope)->first();
+        abort_unless($row, 404);
 
-        return ['draft'=>$this->projection($row)];
+        return ['draft' => $this->projection($row)];
     }
 
     public function read(User $actor, string $id): array
