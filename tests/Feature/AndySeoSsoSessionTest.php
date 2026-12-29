@@ -48,6 +48,34 @@ final class AndySeoSsoSessionTest extends TestCase
         return $user;
     }
 
+    public function test_launch_hides_the_single_use_post_form_and_submits_exactly_once_without_a_button(): void
+    {
+        $actor = $this->actor();
+        $request = Request::create('https://erp.beyourlover.com/seo', 'GET');
+        $request->setUserResolver(fn () => $actor);
+        $session = app('session.store');
+        $session->setId($this->sid);
+        $request->setLaravelSession($session);
+        $controller = app(SeoSsoGatewayController::class);
+        $response = $controller->launch($request);
+        $this->assertSame(200, $response->getStatusCode());
+        $html = (string) $response->getContent();
+        $this->assertStringContainsString('正在进入 Andy SEO OS', $html);
+        $this->assertStringNotContainsString('<button', $html);
+        $this->assertSame(1, substr_count($html, 'f.submit()'));
+        $this->assertStringContainsString('if(!f.dataset.submitted)', $html);
+        $this->assertStringContainsString('action="https://seo.beyourlover.com/_andy_sso_exchange" hidden', $html);
+        $this->assertStringContainsString('form-action https://seo.beyourlover.com;', (string) $response->headers->get('Content-Security-Policy'));
+        $this->assertSame('strict-origin', $response->headers->get('Referrer-Policy'));
+        $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
+        $this->assertMatchesRegularExpression('/name="code" value="[a-f0-9]{64}"/', $html);
+        preg_match('/name="code" value="([a-f0-9]{64})"/', $html, $match);
+        $grant = app(SeoSsoSession::class)->exchange($match[1]);
+        $this->assertNotNull($grant);
+        $this->assertNull(app(SeoSsoSession::class)->exchange($match[1]));
+        $this->assertSame($actor->id, app(SeoSsoSession::class)->verifiedUser($grant)->id);
+    }
+
     public function test_exchange_is_one_time_and_logout_revokes_all(): void
     {
         $user = $this->actor();

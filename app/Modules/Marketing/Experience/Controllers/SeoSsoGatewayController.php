@@ -29,10 +29,12 @@ final class SeoSsoGatewayController
         $nonce = base64_encode(random_bytes(18));
 
         // Never put the credential in a URL, referrer or log.
-        return response('<!doctype html><meta charset="utf-8"><title>Andy SEO OS</title>'
-            .'<form method="post" action="'.$origin.'/_andy_sso_exchange"><input type="hidden" name="code" value="'.$code.'">'
-            .'<button type="submit">进入 Andy SEO OS</button></form>'
-            .'<script nonce="'.$nonce.'">document.forms[0].submit();</script>', 200, array_replace($this->headers(), [
+        return response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Andy SEO OS</title>'
+            .'<p role="status" aria-live="polite">正在进入 Andy SEO OS…</p>'
+            .'<form id="andy-seo-sso" method="post" action="'.$origin.'/_andy_sso_exchange" hidden>'
+            .'<input type="hidden" name="code" value="'.$code.'"></form>'
+            .'<noscript>请启用 JavaScript 后重新打开 SEO 入口。</noscript>'
+            .'<script nonce="'.$nonce.'">(()=>{const f=document.getElementById("andy-seo-sso");if(!f.dataset.submitted){f.dataset.submitted="1";f.submit();}})();</script></html>', 200, array_replace($this->headers(), [
                 // Cross-origin form POST must retain only the ERP origin; no code or path in Referer.
                 'Referrer-Policy' => 'strict-origin',
                 'Content-Type' => 'text/html; charset=utf-8',
