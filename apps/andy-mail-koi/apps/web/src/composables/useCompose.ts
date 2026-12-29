@@ -67,7 +67,7 @@ export function useCompose() {
   const compose = ref<ComposeState>(createEmptyCompose())
   if(typeof route.query.recipient==='string'&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(route.query.recipient))compose.value.to=route.query.recipient
   let lastSavedContent = ''
-  const fingerprint = () => JSON.stringify([composeAccountId.value,compose.value.sourceNativeId,compose.value.kind,compose.value.to,compose.value.subject,compose.value.bodyText,compose.value.bodyHtml,compose.value.quoteHtml,compose.value.quoteText,compose.value.includeSignature])
+  const fingerprint = () => JSON.stringify([composeAccountId.value,compose.value.sourceNativeId,compose.value.kind,compose.value.to,compose.value.subject,compose.value.bodyText,compose.value.bodyHtml,compose.value.quoteHtml,compose.value.quoteText,compose.value.includeSignature,compose.value.cc,compose.value.bcc,compose.value.attachments.map(a=>[a.id,a.cid,a.size])])
   const pendingRecoverySnapshot = ref<ComposeRecoverySnapshot | null>(null)
   const recoveryConflict = ref<ComposeRecoveryConflict | null>(null)
   const retryableAttachmentFiles = new Map<string, File>()
@@ -322,6 +322,7 @@ export function useCompose() {
       return
     }
 
+    if(composeAccount.value?.bylComposeCapabilities?.inlineImages)compose.value.attachments=compose.value.attachments.filter(a=>!a.inline||!a.cid||compose.value.bodyHtml.includes('cid:'+a.cid))
     draftSaveStatus.value = 'saving'
     draftSaveError.value = ''
     if (!options.silent) {
@@ -347,6 +348,7 @@ export function useCompose() {
         attachments: compose.value.attachments
           .filter((attachment) => attachment.contentBase64)
           .map((attachment) => ({
+            id:attachment.id, cid:attachment.cid||null, inline:attachment.inline===true,
             filename: attachment.filename,
             contentType: attachment.contentType,
             size: attachment.size,
@@ -354,6 +356,7 @@ export function useCompose() {
           })),
       }
       const savedFingerprint=fingerprint()
+      const expectedAttachments=compose.value.attachments.map(a=>a.id).sort().join('|')
       const response = compose.value.draftId
         ? await $fetch<{ draft: DraftMessageItem }>(`/api/drafts/${compose.value.draftId}`, {
             method: 'PATCH',
@@ -370,7 +373,8 @@ export function useCompose() {
       const kind=returned.kind??(returned.sourceNativeId?'reply':'compose')
       if(kind!==payload.kind || (returned.sourceNativeId||null)!==payload.sourceNativeId || (returned.to||'')!==payload.to
         || (returned.subject||'')!==payload.subject || (returned.bodyText||'')!==payload.bodyText || (returned.bodyHtml||'')!==payload.bodyHtml
-        || (returned.quoteHtml||'')!==payload.quoteHtml || (returned.quoteText||'')!==payload.quoteText || (returned.includeSignature===true)!==payload.includeSignature){
+        || (returned.quoteHtml||'')!==payload.quoteHtml || (returned.quoteText||'')!==payload.quoteText || (returned.includeSignature===true)!==payload.includeSignature || (returned.cc||'')!==payload.cc || (returned.bcc||'')!==payload.bcc
+        ||(returned.attachments??[]).map(a=>a.id).sort().join('|')!==expectedAttachments){
         draftSaveStatus.value='blocked';draftSaveError.value='已存在另一份草稿；请载入核对。';operationNotice.value=draftSaveError.value
         return
       }
@@ -378,7 +382,8 @@ export function useCompose() {
       compose.value.revision = response.draft.revision
       compose.value.sendState = response.draft.sendState
       lastSavedContent=savedFingerprint
-      compose.value.attachments = response.draft.attachments?.map(mapStoredAttachmentToCompose) ?? []
+      const saved=new Map((response.draft.attachments??[]).map(a=>[a.id,mapStoredAttachmentToCompose(a)]))
+      compose.value.attachments=compose.value.attachments.map(a=>saved.get(a.id)??a)
       if (!options.silent) {
         operationNotice.value = '草稿已保存'
       }
@@ -405,8 +410,8 @@ export function useCompose() {
 
   async function sendMessage() {
     const accountId = composeAccountId.value || selectedAccountId.value
-    if (!accountId || !compose.value.to || !compose.value.subject || (!compose.value.bodyText && !compose.value.bodyHtml && !compose.value.quoteHtml && !compose.value.quoteText)) return
-    if (compose.value.cc || compose.value.bcc || compose.value.attachments.length || compose.value.scheduledAt || compose.value.followUpAt) {
+    if (!accountId || composeAccount.value?.access?.canSend!==true || !compose.value.to || !compose.value.subject || (!compose.value.bodyText && !compose.value.bodyHtml && !compose.value.quoteHtml && !compose.value.quoteText && !compose.value.attachments.length)) return
+    if ((!composeAccount.value?.bylComposeCapabilities?.multipleRecipients&&(compose.value.cc||compose.value.bcc))||(!composeAccount.value?.bylComposeCapabilities?.attachments&&compose.value.attachments.length)||compose.value.scheduledAt||compose.value.followUpAt) {
       operationNotice.value='该发件身份不允许抄送、密送、附件或计划发信。'
       return
     }
@@ -466,132 +471,30 @@ export function useCompose() {
     }
   }
 
-  async function addAttachments(_files: FileList | File[]) {
-    operationNotice.value='当前 Vita 发件身份不允许附件。'
+  function bytesToBase64(bytes:Uint8Array){let value='';for(let offset=0;offset<bytes.length;offset+=16384)value+=String.fromCharCode(...bytes.subarray(offset,offset+16384));return btoa(value)}
+  function opaqueId(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}
+  async function addFile(file:File,inline=false):Promise<ComposeState['attachments'][number]|null>{
+    const account=composeAccount.value, state=compose.value
+    if(!account?.bylComposeCapabilities?.attachments||account.access?.canSend!==true||(inline&&!account.bylComposeCapabilities.inlineImages)){
+      operationNotice.value='当前发件身份不允许附件或内嵌图片。';return null
+    }
+    if(file.size<1||state.attachments.length>=8||file.size+state.attachments.reduce((n,a)=>n+a.size,0)>5242880||!file.name||file.name.length>200||/[\x00-\x1F\x7F/\\]/.test(file.name)){operationNotice.value='附件超出原邮件服务限制（8个，合计5MiB）或文件名无效。';return null}
+    if(inline&&!['image/png','image/jpeg','image/gif'].includes(file.type)){operationNotice.value='内嵌图片仅支持 PNG/JPEG/GIF。';return null}
+    const bytes=new Uint8Array(await file.arrayBuffer())
+    if(compose.value!==state||composeAccountId.value!==account.id||composeAccount.value?.access?.canSend!==true)return null
+    if(state.attachments.length>=8||file.size+state.attachments.reduce((n,a)=>n+a.size,0)>5242880)return null
+    const id=opaqueId(),attachment:ComposeState['attachments'][number]={id,clientId:id,filename:file.name,contentType:file.type||'application/octet-stream',size:bytes.length,contentBase64:bytesToBase64(bytes),status:'local',inline,cid:inline?'byl-'+opaqueId()+'@inline.local':null}
+    state.attachments.push(attachment);return attachment
   }
-
-  function removeAttachment(index: number) {
-    const [removed] = compose.value.attachments.splice(index, 1)
-    if (removed) {
-      retryableAttachmentFiles.delete(getAttachmentRetryKey(removed))
-    }
+  async function addAttachments(files:FileList|File[]){for(const file of Array.from(files))await addFile(file)}
+  async function addInlineImage(file:File){return addFile(file,true)}
+  function removeAttachment(index:number){compose.value.attachments.splice(index,1)}
+  async function replaceAttachment(index:number,file:File){
+    const old=compose.value.attachments[index];if(!old||old.inline)return
+    compose.value.attachments.splice(index,1)
+    const added=await addFile(file);if(!added)compose.value.attachments.splice(index,0,old)
   }
-
-  async function replaceAttachment(index: number, file: File) {
-    const accountId = composeAccountId.value || selectedAccountId.value
-    if (!accountId) {
-      operationNotice.value = '请先选择发件邮箱'
-      return
-    }
-
-    const current = compose.value.attachments[index]
-    if (!current) return
-
-    const accepted = compose.value.attachments.filter((item, itemIndex) => itemIndex !== index && item.status !== 'error')
-    const currentCount = accepted.length
-    const currentTotal = accepted.reduce((total, item) => total + (item.size || 0), 0)
-    const validationError = validateAttachmentFile(file, currentCount, currentTotal)
-    const replacement = {
-      clientId: createAttachmentClientId(),
-      filename: file.name || 'attachment',
-      contentType: file.type || 'application/octet-stream',
-      size: file.size,
-      status: validationError ? 'error' as const : 'uploading' as const,
-      error: validationError,
-      canRetry: Boolean(validationError),
-      progress: validationError ? 0 : 1,
-      uploadSpeedText: '',
-      uploadEtaText: '',
-      ...classifyAttachmentRisk(file.name || 'attachment', file.type || 'application/octet-stream'),
-    }
-    compose.value.attachments[index] = replacement
-
-    if (validationError) {
-      retryableAttachmentFiles.set(getAttachmentRetryKey(replacement), file)
-      operationNotice.value = validationError
-      return
-    }
-
-    try {
-      const uploaded = await uploadAttachmentFile(accountId, file, (progress) => updateAttachmentUploadProgress(index, progress))
-      compose.value.attachments[index] = mapStoredAttachmentToCompose(uploaded)
-      retryableAttachmentFiles.delete(getAttachmentRetryKey(current))
-      operationNotice.value = `附件 ${uploaded.filename} 已替换`
-    } catch (error) {
-      compose.value.attachments[index] = {
-        ...replacement,
-        status: 'error',
-        error: getErrorMessage(error),
-        canRetry: true,
-        uploadSpeedText: '',
-        uploadEtaText: '',
-      }
-      retryableAttachmentFiles.set(getAttachmentRetryKey(compose.value.attachments[index]), file)
-      operationNotice.value = `附件替换失败：${getErrorMessage(error)}`
-    }
-  }
-
-  async function retryAttachment(index: number) {
-    const accountId = composeAccountId.value || selectedAccountId.value
-    if (!accountId) {
-      operationNotice.value = '请先选择发件邮箱'
-      return
-    }
-
-    const attachment = compose.value.attachments[index]
-    if (!attachment || attachment.status !== 'error') {
-      return
-    }
-
-    const retryKey = getAttachmentRetryKey(attachment)
-    const file = retryableAttachmentFiles.get(retryKey)
-    if (!file) {
-      operationNotice.value = '无法重试该附件，请重新选择文件'
-      return
-    }
-
-    const accepted = compose.value.attachments.filter((item, itemIndex) => itemIndex !== index && item.status !== 'error')
-    const currentCount = accepted.length
-    const currentTotal = accepted.reduce((total, item) => total + (item.size || 0), 0)
-    const validationError = validateAttachmentFile(file, currentCount, currentTotal)
-    if (validationError) {
-      compose.value.attachments[index] = {
-        ...attachment,
-        error: validationError,
-        canRetry: true,
-      }
-      operationNotice.value = validationError
-      return
-    }
-
-    compose.value.attachments[index] = {
-      ...attachment,
-      status: 'uploading',
-      error: '',
-      canRetry: false,
-      progress: 1,
-      uploadSpeedText: '',
-      uploadEtaText: '',
-    }
-
-    try {
-      const uploaded = await uploadAttachmentFile(accountId, file, (progress) => updateAttachmentUploadProgress(index, progress))
-      compose.value.attachments[index] = mapStoredAttachmentToCompose(uploaded)
-      retryableAttachmentFiles.delete(retryKey)
-      operationNotice.value = `附件 ${uploaded.filename} 已重新上传`
-    } catch (error) {
-      compose.value.attachments[index] = {
-        ...attachment,
-        status: 'error',
-        error: getErrorMessage(error),
-        canRetry: true,
-        uploadSpeedText: '',
-        uploadEtaText: '',
-      }
-      retryableAttachmentFiles.set(retryKey, file)
-      operationNotice.value = `附件重试失败：${getErrorMessage(error)}`
-    }
-  }
+  async function retryAttachment(_index:number){operationNotice.value='请重新选择原文件。'}
 
   function addRecipient(field: 'to' | 'cc' | 'bcc', contact: ContactItem) {
     const current = compose.value[field]
@@ -807,6 +710,7 @@ export function useCompose() {
     deleteDraft,
     resolveRecoveryConflict,
     addAttachments,
+    addInlineImage,
     removeAttachment,
     replaceAttachment,
     retryAttachment,

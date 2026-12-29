@@ -1,4 +1,5 @@
 export type AccountSummary = {
+  bylComposeCapabilities?:{attachments:boolean,inlineImages:boolean,multipleRecipients:boolean}
   bylLegacyComposeUrl?:string|null
   bylSenderAddress?: string | null
   bylSyncFolders?: Array<'inbox'|'sent'>
@@ -93,6 +94,8 @@ export type EmailListItem = {
   agentTicketSlaAt?: string | null
   attachments?: Array<{
     id?: string
+    cid?:string|null
+    inline?:boolean
     filename: string
     contentType: string
     size: number | null
@@ -325,6 +328,8 @@ export type SentMessageItem = {
   }>
   attachments?: Array<{
     id?: string
+    cid?:string|null
+    inline?:boolean
     filename: string
     contentType: string
     size: number | null
@@ -361,6 +366,8 @@ export type DraftMessageItem = {
   bodyHtml?: string | null
   attachments?: Array<{
     id?: string
+    cid?:string|null
+    inline?:boolean
     filename: string
     contentType: string
     size: number | null
@@ -405,9 +412,11 @@ export type ComposeState = {
     contentType: string
     size: number
     contentBase64?: string
+    cid?:string|null
+    inline?:boolean
     downloadable?: boolean
     downloadUnavailableReason?: string | null
-    status?: 'queued' | 'uploading' | 'scanning' | 'saved' | 'error' | 'blocked'
+    status?: 'local' | 'queued' | 'uploading' | 'scanning' | 'saved' | 'error' | 'blocked'
     error?: string
     canRetry?: boolean
     progress?: number

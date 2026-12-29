@@ -32,6 +32,7 @@ const {
   deleteDraft,
   resolveRecoveryConflict,
   addAttachments,
+  addInlineImage,
   removeAttachment,
   replaceAttachment,
   retryAttachment,
@@ -207,7 +208,7 @@ function draftStatusClass(status: string) {
           v-model:compose="compose"
           :accounts="accounts"
           :compose-account="composeAccount"
-          :contacts="contacts"
+          :contacts="contacts" :add-inline-image="addInlineImage"
           :signatures="signatures"
           :templates="templates"
           :is-saving-draft="isSavingDraft"

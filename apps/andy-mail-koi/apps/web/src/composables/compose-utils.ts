@@ -192,6 +192,8 @@ export function sanitizeRecoveredCompose(value: ComposeState): ComposeState {
 
 export function mapStoredAttachmentToCompose(attachment: {
   id?: string
+  cid?:string|null
+  inline?:boolean
   filename: string
   contentType: string
   size: number | null
@@ -208,6 +210,7 @@ export function mapStoredAttachmentToCompose(attachment: {
   return {
     clientId: createAttachmentClientId(),
     id: attachment.id,
+    cid:attachment.cid,inline:attachment.inline,
     filename: attachment.filename,
     contentType: attachment.contentType,
     size: attachment.size ?? 0,

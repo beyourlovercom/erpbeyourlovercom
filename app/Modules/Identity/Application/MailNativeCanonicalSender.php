@@ -13,7 +13,19 @@ class MailNativeCanonicalSender
 
     public function allowed(User $actor, string $mailbox): bool
     {
-        return config('mail-native.send_enabled') === true && $this->outbox->applies($actor, $mailbox) && $this->outbox->live($actor, $mailbox);
+        if (config('mail-native.send_enabled') !== true) {
+            return false;
+        }
+        if ($this->outbox->applies($actor, $mailbox)) {
+            return $this->outbox->live($actor, $mailbox);
+        }
+
+        return $this->genericProfile($actor, $mailbox) !== null;
+    }
+
+    public function genericProfile(User $actor, string $mailbox): ?array
+    {
+        return app(MailNativeGenericScope::class)->profile($actor, $mailbox);
     }
 
     public function signature(User $actor, string $mailbox): array
@@ -33,9 +45,15 @@ class MailNativeCanonicalSender
     {
         $this->reader->account($actor, $mailbox);
         abort_unless($this->allowed($actor, $mailbox), 403);
-        $result = $this->outbox->call($actor, $mailbox, 'GET');
-        abort_unless($result['status'] === 200, 503);
-        $rows = $result['data']['items'] ?? null;
+        if ($this->outbox->applies($actor, $mailbox)) {
+            $result = $this->outbox->call($actor, $mailbox, 'GET');
+            abort_unless($result['status'] === 200, 503);
+            $rows = $result['data']['items'] ?? null;
+        } else {
+            $generic = $this->genericProfile($actor, $mailbox);
+            abort_unless($generic !== null, 403);
+            $rows = $generic['items'];
+        }
         abort_unless(is_array($rows) && array_is_list($rows) && count($rows) <= 100, 503);
         $items = [];
         foreach ($rows as $row) {
@@ -59,6 +77,9 @@ class MailNativeCanonicalSender
     {
         $this->reader->account($actor, $mailbox);
         abort_unless($this->allowed($actor, $mailbox), 403);
+        if (! $this->outbox->applies($actor, $mailbox)) {
+            return ['state' => 'unverified'];
+        } // generic archive identity has not been linked by a signed provider receipt
         $receipt = $this->outbox->call($actor, $mailbox, 'GET', $job);
         abort_unless($receipt['status'] === 200, $receipt['status'] === 404 ? 404 : 503);
         $row = $receipt['data'];
@@ -86,12 +107,23 @@ class MailNativeCanonicalSender
     {
         abort_unless($this->allowed($actor, $mailbox), 403);
 
+        if (! $this->outbox->applies($actor, $mailbox) && isset($data['forward_source'])) {
+            $source = $data['forward_source'];
+            abort_unless(is_string($source) && preg_match('/^[a-f0-9]{32}$/D', $source) && ! isset($data['reply_to']), 422);
+            $this->reader->detail($actor, $mailbox.'~'.$source.'~inbox');
+            unset($data['forward_source']); // legacy generic forwards are new messages
+        }
+
         return $this->result($this->workspace->send($this->reader->request($actor, $mailbox, $data), $mailbox));
     }
 
     public function recover(User $actor, string $mailbox, array $data): array
     {
         abort_unless($this->allowed($actor, $mailbox), 403);
+
+        if (! $this->outbox->applies($actor, $mailbox)) {
+            return app(MailNativeGenericScope::class)->recover($actor, $mailbox, $data['idempotency_key'] ?? '');
+        }
 
         return $this->result($this->workspace->recoverSend($this->reader->request($actor, $mailbox, $data), $mailbox));
     }

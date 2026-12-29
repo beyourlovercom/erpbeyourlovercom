@@ -100,7 +100,7 @@ final class MailCenterSettingsGateway
                 $prefix = '/v1/mailboxes/'.config('byl_mail_center.workspace_mailbox').'/';
                 $allowed = ($method === 'GET' && $path === '/v1/settings') ||
                     (str_starts_with($path, $prefix) && preg_match($method === 'GET'
-                        ? '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent)(?:/[0-9]+/[0-9]+)?|messages/[a-f0-9]{32}(?:/attachments/[0-9]+)?|outbox(?:/[a-f0-9]{32})?)$~D'
+                        ? '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent)(?:/[0-9]+/[0-9]+)?|messages/[a-f0-9]{32}(?:/attachments/[0-9]+)?|outbox(?:/[a-f0-9]{32}|/operations(?:/[a-f0-9]{64})?)?)$~D'
                         : '~^(?:tags|sync/(?:inbox|sent)|folders/(?:inbox|sent|all_mail)/search|outbox)$~D', substr($path, strlen($prefix)))
                         && in_array($method, ['GET','POST'], true));
             }

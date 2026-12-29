@@ -25,6 +25,7 @@ import {
   Undo2,
   Unlink,
 } from 'lucide-vue-next'
+import { Node as TiptapNode } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import DOMPurify from 'dompurify'
 import StarterKit from '@tiptap/starter-kit'
@@ -50,6 +51,7 @@ const bodyText = defineModel<string>('bodyText', { required: true })
 
 const props = withDefaults(defineProps<{
   minHeightClass?: string
+  inlinePreviews?:Record<string,string>
 }>(), {
   minHeightClass: 'min-h-[420px]',
 })
@@ -64,9 +66,30 @@ const previewHtml = computed(() => DOMPurify.sanitize(bodyHtml.value || textToHt
 }))
 const previewText = computed(() => bodyText.value || htmlToPlainText(bodyHtml.value))
 
+// Serialize only CID, never an active external URL or transient local preview.
+const cidPattern=/^byl-[a-f0-9]{32}@inline\.local$/
+const InlineRaster=TiptapNode.create({
+  name:'bylInlineRaster',group:'inline',inline:true,atom:true,draggable:false,
+  addAttributes(){return {cid:{default:''},alt:{default:'内嵌图片'}}},
+  parseHTML(){return [{tag:'img[src^="cid:byl-"]',getAttrs:node=>{
+    const el=node as HTMLElement,cid=(el.getAttribute('src')||'').slice(4);return cidPattern.test(cid)?{cid,alt:el.getAttribute('alt')||'内嵌图片'}:false
+  }}]},
+  renderHTML({node}){return ['img',{src:'cid:'+node.attrs.cid,alt:node.attrs.alt}]},
+  addNodeView(){return ({node})=>{
+    const img=document.createElement('img'); img.style.maxWidth='100%';img.style.maxHeight='330px';img.alt=String(node.attrs.alt)
+    const cid=String(node.attrs.cid)
+    const stop=watch(()=>props.inlinePreviews?.[cid],url=>{
+      if(url&&(/^data:image\/(png|jpeg|gif);base64,[A-Za-z0-9+/=]+$/.test(url)||/^\/api\/drafts\/[a-f0-9]{32}\/inline\/[a-f0-9]{32}$/.test(url)))img.src=url
+      else img.removeAttribute('src')
+    },{immediate:true})
+    return {dom:img,destroy:stop}
+  }}
+})
+
 const editor = useEditor({
   content: bodyHtml.value || textToHtml(bodyText.value),
   extensions: [
+    InlineRaster,
     StarterKit.configure({
       heading: {
         levels: [1, 2],
@@ -411,7 +434,17 @@ function isSafeHref(value: string) {
   }
 }
 
+function insertInlineRaster(cid:string,alt:string){
+  if(!cidPattern.test(cid))return
+  editor.value?.chain().focus().insertContent({type:'bylInlineRaster',attrs:{cid,alt}}).run()
+}
+function removeInlineRaster(cid:string){
+  const instance=editor.value;if(!instance)return
+  const matches:number[]=[];instance.state.doc.descendants((node,pos)=>{if(node.type.name==='bylInlineRaster'&&node.attrs.cid===cid)matches.push(pos)})
+  for(const pos of matches.reverse())instance.chain().deleteRange({from:pos,to:pos+1}).run()
+}
 defineExpose({
+  insertInlineRaster,removeInlineRaster,
   insertHtml,
   insertPlainText,
 })
