@@ -12,12 +12,13 @@ use Illuminate\Support\Facades\Schema;
 /** Read-only, bounded projection for the shared ERP order drawer. Caller retains showAny's ACL. */
 final class OrderQuickViewProjection
 {
-    public function for(User $actor, Order $order, string $statusLabel, string $sourceLabel): array
+    public function for(User $actor, Order $order, string $statusLabel, string $sourceLabel, ?Order $authority = null): array
     {
-        $customerOrder = $order->order_kind === OrderKind::Customer;
+        $derived = $order->order_kind === OrderKind::FulfillmentDerived;
+        $customerOrder = ($authority ?? $order)->order_kind === OrderKind::Customer;
         // The existing order-cost detail is protected by analysis.view; no accounting facts
         // are inferred from shipment status, Woo status or a price calculation.
-        $financeAllowed = $customerOrder && $actor->can('analysis.view')
+        $financeAllowed = ! $derived && $customerOrder && $actor->can('analysis.view')
             && ! $order->externalReferences()->where('provider', 'historical_logistics')->exists();
         // Customer email is already available to authorized customer-order operators;
         // KOL only sees the contact details of its own authorized order, not customer email.
@@ -49,7 +50,7 @@ final class OrderQuickViewProjection
                 ->map(fn (SupportTicket $ticket) => ['id' => (int) $ticket->id, 'number' => $ticket->ticket_number, 'status' => $ticket->status])->all();
         }
         return [
-            'number' => $order->external_order_number ?: ($order->erp_order_id ?: $order->internal_order_number),
+            'number' => $derived ? ($order->erp_order_id ?: $order->internal_order_number) : ($order->external_order_number ?: ($order->erp_order_id ?: $order->internal_order_number)),
             'date' => $order->order_date?->format('Y-m-d'),
             'status' => $order->order_status->value,
             'status_label' => $statusLabel,
