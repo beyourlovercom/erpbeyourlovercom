@@ -147,7 +147,7 @@ final class CanadaPhysicalStockSyncTest extends TestCase
         $this->assertSame(13, $projection->forRows(collect([$stock->fresh()]))[$stock->id]);
     }
 
-    public function test_daily_ca_proof_keeps_reservation_and_dispatch_valid_but_not_ny_or_expired_stock(): void
+    public function test_daily_ca_observation_age_is_informational_and_never_blocks_dispatch(): void
     {
         [$ca, $p] = $this->fixture();
         $clock = UsNyStockClock::class;
@@ -170,7 +170,7 @@ final class CanadaPhysicalStockSyncTest extends TestCase
         $this->travelBack();
     }
 
-    public function test_truncated_read_revokes_only_ca_proof_and_preserves_counts(): void
+    public function test_truncated_read_marks_only_ca_failure_and_preserves_last_known_counts(): void
     {
         [$ca, $p] = $this->fixture();
         $ny = Warehouse::where('code', 'US-NY')->firstOrFail();
@@ -187,7 +187,9 @@ final class CanadaPhysicalStockSyncTest extends TestCase
             $this->assertSame('CA_INCOMPLETE_PAGINATION', $e->getMessage());
         }
         $stock = WarehouseInventory::where('warehouse_id', $ca->id)->firstOrFail();
-        $this->assertNull($stock->provider_stock_synced_at);
+        $this->assertNotNull($stock->provider_stock_synced_at);
+        $this->assertSame('read_failed',$stock->provider_stock_state);
+        $this->assertSame(8,app(InventoryAvailabilityProjection::class)->forRows(collect([$stock]))[$stock->id]);
         $this->assertSame(10, $stock->quantity_on_hand);
         $this->assertSame(2, $stock->quantity_reserved);
         $this->assertNotNull(WarehouseInventory::where('warehouse_id', $ny->id)->firstOrFail()->provider_stock_synced_at);

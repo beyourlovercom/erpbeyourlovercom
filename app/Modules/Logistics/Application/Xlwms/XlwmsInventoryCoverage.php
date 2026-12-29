@@ -55,12 +55,8 @@ final class XlwmsInventoryCoverage
                 : $query->orderByDesc('id'))->first();
         if ($latest === null) return null;
 
-        if (($latest->summary['us_sm_physical_source_invalidated'] ?? false) === true) return [];
         $isUsSm = \App\Modules\Inventory\Infrastructure\Models\Warehouse::query()
             ->whereKey($warehouseId)->where('code', 'US-SM')->exists();
-        if ($isUsSm && config('inventory_sku_gate.enabled', false)
-            && (! $latest->fetched_at || $latest->fetched_at->isFuture()
-                || $latest->fetched_at->diffInSeconds(now()) > max(120, (int) config('xlwms.inventory_sync_schedule_minutes', 30) * 120))) return [];
         if ((bool) ($latest->summary['v2'] ?? false)) {
             $isDePhysical = $latest->wh_code === 'Hannover'
                 && ($latest->summary['de_authoritative_physical_v1'] ?? false) === true;

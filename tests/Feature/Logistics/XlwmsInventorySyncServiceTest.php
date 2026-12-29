@@ -528,13 +528,14 @@ final class XlwmsInventorySyncServiceTest extends TestCase
             self::assertSame($qty, $stock->quantity_on_hand);
             self::assertSame($qty, $this->usSmAvailable($warehouse->id, $products[$i]->id));
         }
-        // A malformed next source closes the proof without changing physical quantities.
+        // A malformed next source warns, preserving the last trustworthy quantity.
         $invalid = $this->service($products, ['Pillow-blue'], null, null, 5, ['Pillow-blue' => 4]);
         $this->app->instance(XlwmsInventorySyncService::class, $invalid);
         $this->artisan('xlwms:sync-inventory', ['--apply' => true])->assertFailed();
         $unverified=collect(app(EloquentInventoryAvailabilityReader::class)->forProductIds([$products[0]->id])[$products[0]->id])->firstWhere('warehouse_id',$warehouse->id);
-        self::assertNull($unverified['quantity_available']);
-        self::assertFalse($unverified['can_auto_allocate']);
+        self::assertSame(4,$unverified['quantity_available']);
+        self::assertTrue($unverified['can_auto_allocate']);
+        self::assertStringContainsString('同步失败',$unverified['provider_stock_warning']);
         self::assertSame(4, WarehouseInventory::query()->where('warehouse_id', $warehouse->id)
             ->where('product_id', $products[0]->id)->value('quantity_on_hand'));
         // Fresh valid re-fetch reauthorizes stock, without a fictitious FIFO write.
@@ -542,7 +543,7 @@ final class XlwmsInventorySyncServiceTest extends TestCase
         $this->artisan('xlwms:sync-inventory', ['--apply' => true])->assertSuccessful();
         self::assertSame(4, $this->usSmAvailable($warehouse->id, $products[0]->id));
         $this->travel(2)->hours();
-        self::assertSame(0, $this->usSmAvailable($warehouse->id, $products[0]->id));
+        self::assertSame(4, $this->usSmAvailable($warehouse->id, $products[0]->id));
     }
 
     public function test_us_sm_signed_observation_uses_absolute_clock_on_non_utc_mysql(): void

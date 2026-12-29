@@ -12,7 +12,7 @@ final class WarehouseInventory extends Model
     use SoftDeletes;
 
     protected $table = 'warehouse_inventory';
-    protected $fillable = ['warehouse_id','product_id','quantity_on_hand','quantity_reserved','inbound_at','location','standard_qoh','expected_restock_qty','two_month_demand_override','provider_available_quantity','provider_stock_synced_at'];
+    protected $fillable = ['warehouse_id','product_id','quantity_on_hand','quantity_reserved','inbound_at','location','standard_qoh','expected_restock_qty','two_month_demand_override','provider_available_quantity','provider_stock_synced_at','provider_stock_state'];
     protected $casts = ['quantity_on_hand'=>'integer','quantity_reserved'=>'integer','standard_qoh'=>'integer','expected_restock_qty'=>'integer','two_month_demand_override'=>'integer','provider_available_quantity'=>'integer','provider_stock_synced_at'=>'datetime','inbound_at'=>'datetime'];
     protected $appends = ['quantity_available','stay_days'];
     public function warehouse(): BelongsTo { return $this->belongsTo(Warehouse::class); }

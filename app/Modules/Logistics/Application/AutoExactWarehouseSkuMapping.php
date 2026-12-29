@@ -170,7 +170,7 @@ final class AutoExactWarehouseSkuMapping
                     'verified_by' => $actor?->getAuthIdentifier(), 'verification_note' => mb_substr($evidence, 0, 500),
                 ]);
                 DB::table('warehouse_inventory')->where('warehouse_id', $locked->id)
-                    ->where('product_id', $product->id)->update(['provider_stock_synced_at' => null]);
+                    ->where('product_id', $product->id)->update(['provider_stock_state' => 'identity_invalidated']);
                 $this->audit->record($actor ? AuditActor::user($actor, AuditSource::InternalSystem) : AuditActor::system(AuditSource::InternalSystem),
                     'product.warehouse_sku_verified', Product::class, $product->id,
                     before: null, after: ['warehouse_id' => $locked->id, 'warehouse_code' => $locked->code,
