@@ -43,6 +43,13 @@ final class SpeedaDeliveryEvidenceGatewayTest extends TestCase
             'Out for delivery' => 'OutForDelivery',
             'Label created' => 'InfoReceived',
             'Unknown' => null,
+            'Delivery not confirmed; delivered label requested' => null,
+            'Successfully delivered to warehouse' => null,
+            'Expect delivered by Friday' => null,
+            '等待签收' => null,
+            '待妥投' => null,
+            '已签收' => 'Delivered',
+            '已妥投' => 'Delivered',
         ] as $text => $tag) {
             $this->assertSame($tag, SpeedaDeliveryEvidenceGateway::classify($text));
         }
@@ -115,18 +122,95 @@ final class SpeedaDeliveryEvidenceGatewayTest extends TestCase
         $this->assertSame('TEST00002',$shipment->billingEvidence()->firstOrFail()->raw_evidence['delivery_evidence']['tracking_number']);
     }
 
-    private function shipment(): Shipment
+    public function test_unknown_invalid_date_and_non_delivery_are_distinct_non_evidence(): void
+    {
+        $this->enable();
+        $gateway = app(SpeedaDeliveryEvidenceGateway::class);
+        $cases = [['Unknown', '2026-12-10 12:00:00', 'speeda_unknown_status'],
+            ['Delivered', '2026-02-31 12:00:00', 'speeda_invalid_date'],
+            ['Delivered to warehouse', '2026-12-10 12:00:00', 'speeda_non_delivery_status']];
+        $sequence = Http::fakeSequence('http://1.116.252.239:8082/selectTrack.htm');
+        foreach ($cases as [$status, $date, $reason]) {
+            $sequence->push([['ack'=>true,'data'=>[[
+                'trackingNumber'=>'TEST00001','trackContent'=>$status,'trackDate'=>$date,'trackDetails'=>[]
+            ]]]]);
+        }
+        foreach ($cases as [$status,$date,$reason]) {
+            $this->assertSame(['found'=>false,'reason'=>$reason], $gateway->inspect('4px','TEST00001'));
+        }
+    }
+
+    public function test_scheduled_partial_poll_isolated_and_safe_aggregate_log(): void
+    {
+        $this->enable();
+        config(['speeda.schedule_enabled'=>true]);
+        \Illuminate\Support\Facades\Log::spy();
+        $shipments = [];
+        foreach (['TEST00001','TEST00002','TEST00003','TEST00004','TEST00005','TEST00006'] as $number) {
+            $shipment = $this->shipment($number);
+            $shipment->update(['shipped_at'=>now()->subDay()]);
+            $shipments[] = $shipment;
+        }
+        Http::fake(function ($request) {
+            $number = $request['documentCode'];
+            if ($number === 'TEST00005') return Http::response([], 503);
+            $messages = ['TEST00001'=>'Unknown','TEST00002'=>'Delivered','TEST00003'=>'Delivered to carrier',
+                'TEST00004'=>'Out for delivery','TEST00006'=>'Delivered'];
+            return Http::response([['ack'=>true,'data'=>[[
+                'trackingNumber'=>$number,'trackContent'=>$messages[$number],
+                'trackDate'=>$number === 'TEST00002' ? '2026-02-31 12:00:00' : '2026-12-10 12:00:00','trackDetails'=>[]
+            ]]]]);
+        });
+        $this->artisan('logistics:sync-speeda-delivery',['--scheduled'=>true,'--apply'=>true])->assertExitCode(1);
+        foreach ([0,1,2,4] as $i) $this->assertNull($shipments[$i]->billingEvidence()->first());
+        $this->assertSame('in_transit',$shipments[3]->billingEvidence()->firstOrFail()->delivery_status);
+        $this->assertSame('delivered',$shipments[5]->billingEvidence()->firstOrFail()->delivery_status);
+        $this->assertDatabaseCount('audit_records',2);
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('log')->withArgs(function ($level,$event,$counts) {
+            return $level==='warning' && $event==='speeda.delivery_evidence.poll'
+                && $counts['selected']===6 && $counts['applied']===2 && $counts['unknown_status']===1
+                && $counts['invalid_date']===1 && $counts['non_delivery']===1 && $counts['failed']===1
+                && $counts['reasons']['tracking_http_failed']===1 && $counts['outcome']==='partial_failure'
+                && ! str_contains(json_encode($counts),'TEST000');
+        })->once();
+    }
+
+    public function test_scheduled_unknown_is_an_observable_unresolved_result_not_fake_delivery(): void
+    {
+        $this->enable(); config(['speeda.schedule_enabled'=>true]);
+        \Illuminate\Support\Facades\Log::spy(); $this->fake('Unknown');
+        $shipment=$this->shipment(); $shipment->update(['shipped_at'=>now()->subDay()]);
+        $this->artisan('logistics:sync-speeda-delivery',['--scheduled'=>true,'--apply'=>true])->assertExitCode(0);
+        $this->assertNull($shipment->billingEvidence()->first());
+        $this->assertDatabaseCount('audit_records',0);
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('log')->withArgs(fn ($level,$event,$counts) =>
+            $level==='warning' && $event==='speeda.delivery_evidence.poll' && $counts['outcome']==='unresolved_evidence'
+            && $counts['unknown_status']===1 && $counts['applied']===0)->once();
+    }
+
+    public function test_scheduled_total_transport_failure_remains_failure(): void
+    {
+        $this->enable();
+        config(['speeda.schedule_enabled'=>true]);
+        Http::fake(fn () => Http::response([],503));
+        $shipment=$this->shipment(); $shipment->update(['shipped_at'=>now()->subDay()]);
+        $this->artisan('logistics:sync-speeda-delivery',['--scheduled'=>true,'--apply'=>true])->assertExitCode(1);
+        $this->assertNull($shipment->billingEvidence()->first());
+        $this->assertDatabaseCount('audit_records',0);
+    }
+
+    private function shipment(string $number = 'TEST00001'): Shipment
     {
         $order = Order::create([
-            'internal_order_number' => 'SPEEDA-TEST', 'erp_order_id' => 'SPEEDA-TEST-1',
+            'internal_order_number' => 'SPEEDA-'.$number, 'erp_order_id' => 'SPEEDA-'.$number.'-1',
             'source_type' => 'woocommerce', 'order_kind' => 'customer',
-            'external_order_number' => 'SPEEDA-EXT', 'order_date' => '2026-12-01',
+            'external_order_number' => 'SPEEDA-EXT-'.$number, 'order_date' => '2026-12-01',
             'order_status' => 'shipped', 'currency' => 'USD',
         ]);
 
         return $order->shipment()->create([
             'shipment_status' => 'shipped', 'carrier' => '4PX',
-            'tracking_number' => 'TEST00001', 'shipped_at' => '2026-12-01 00:00:00',
+            'tracking_number' => $number, 'shipped_at' => '2026-12-01 00:00:00',
         ]);
     }
 

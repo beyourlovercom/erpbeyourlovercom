@@ -78,8 +78,12 @@ final class SpeedaDeliveryEvidenceGateway implements DeliveryEvidenceGateway
         $history = self::history($row);
         // Do not infer delivery from an old signature or a failed delivery attempt.
         $tag = self::classify($message);
-        if ($tag === null || ! self::validDate($date)) {
-            throw new RuntimeException('SPEEDA_TRACKING_AMBIGUOUS_STATUS');
+        if (! self::validDate($date)) {
+            return ['found' => false, 'reason' => 'speeda_invalid_date'];
+        }
+        if ($tag === null) {
+            return ['found' => false, 'reason' => self::nonConfirming($message)
+                ? 'speeda_non_delivery_status' : 'speeda_unknown_status'];
         }
 
         return [
@@ -156,15 +160,25 @@ final class SpeedaDeliveryEvidenceGateway implements DeliveryEvidenceGateway
         return $tag;
     }
 
+    private static function nonConfirming(string $message): bool
+    {
+        return (bool) preg_match('/will be delivered|to be delivered|delivered to (?:the )?(?:(?:local|last.mile|delivery) )?(?:carrier|delivery partner|service provider|hub|warehouse|post office)|expected.*delivered|预计.*签收|待签收|等待签收|待妥投|等待妥投|签收确认中/iu', $message);
+    }
+
     public static function classify(string $message): ?string
     {
         if (preg_match('/not (?:yet )?delivered|undeliver|delivery (?:failed|attempt|exception|unsuccessful)|failed delivery|returned to sender|拒收|退回|派送失败|未签收|未妥投|投递失败|异常/iu', $message)) {
             return 'Exception';
         }
-        if (preg_match('/will be delivered|to be delivered|delivered to (?:the )?(?:(?:local|last.mile|delivery) )?(?:carrier|delivery partner|service provider|hub|warehouse|post office)|expected.*delivered|预计.*签收/iu', $message)) {
+        if (self::nonConfirming($message)) {
             return null;
         }
-        if (preg_match('/\bdelivered\b|\bdelivery successful\b|已签收|妥投/iu', $message)) {
+        // A terminal statement, not a substring of a future/conditional/handoff status.
+        // The bracketed carrier facility prefix and explicit signature suffix are documented fixture forms.
+        $terminal = trim(preg_replace('/^【[^】]{1,60}】\s*/u', '', trim($message)) ?? '');
+        if (preg_match('/^(?:shipment\s+)?delivered(?:\s*[:;,]?\s*(?:with signature|signed by [^\r\n]{1,100}))?[.!]?$/iu', $terminal)
+            || preg_match('/^delivery successful[.!]?$/iu', $terminal)
+            || preg_match('/^(?:已签收|已妥投|妥投|投递成功|签收成功)[。！!]?$/u', $terminal)) {
             return 'Delivered';
         }
         if (preg_match('/out for delivery|with (?:the )?courier|on board for delivery|loaded on delivery vehicle|派送中|正在派送/iu', $message)) {

@@ -54,7 +54,10 @@ final class DeliveryEvidenceIngestService
 
         $remote = $gateway->inspect($slug, $trackingNumber);
         if (! ($remote['found'] ?? false)) {
-            return $this->blocked($shipment, 'aftership_tracking_not_registered', ['source' => $descriptor, 'remote' => $remote]);
+            $reason = $useSpeeda && in_array($remote['reason'] ?? null,
+                ['speeda_invalid_date', 'speeda_non_delivery_status', 'speeda_unknown_status'], true)
+                ? $remote['reason'] : 'aftership_tracking_not_registered';
+            return $this->blocked($shipment, $reason, ['source' => $descriptor, 'remote' => $remote]);
         }
 
         $deliveryStatus = $this->normalizeTag((string) ($remote['tag'] ?? ''));
