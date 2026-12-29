@@ -40,6 +40,7 @@ use App\Modules\Orders\Application\OrderContactPolicy;
 use App\Modules\Orders\Application\OrderContactProjection;
 use App\Modules\Orders\Application\OrderFieldRegistry;
 use App\Modules\Orders\Application\OrderItemAmendmentPreflight;
+use App\Modules\Orders\Application\OrderIdentityService;
 use App\Modules\Orders\Application\OrderKind;
 use App\Modules\Orders\Application\OrderLogisticsAuthority;
 use App\Modules\Orders\Application\OrderOmsAvailability;
@@ -58,6 +59,7 @@ use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Orders\Infrastructure\Models\OrderCollaborationPartner;
 use App\Modules\Products\Application\ProductOrderItemMetadata;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -368,7 +370,25 @@ final class OrderController
         if ($kind === OrderKind::KolFulfillment && $request->input('address_confirmed') !== null) {
             $request->validate(['address_confirmed' => ['accepted']]);
         }
+        $original = $request->validate([
+            'original_customer_order_number' => $kind === OrderKind::Customer
+                ? ['nullable', 'string', 'regex:'.OrderIdentityService::ORIGINAL_CUSTOMER_NUMBER_PATTERN]
+                : ['prohibited'],
+        ], [
+            'original_customer_order_number.regex' => '请输入 1–50 位有效数字订单号。',
+            'original_customer_order_number.string' => '请输入有效数字订单号。',
+            'original_customer_order_number.prohibited' => '仅手动客户订单支持原始订单号。',
+        ]);
+        $originalCustomerOrderNumber = $kind === OrderKind::Customer && filled($original['original_customer_order_number'] ?? null)
+            ? (string) $original['original_customer_order_number'] : null;
         $orderRules = $this->rules();
+        if ($originalCustomerOrderNumber !== null) {
+            // The displayed ERP number is authoritative on the server. Reuse
+            // external_order_number for the exact source value, just as Woo does.
+            // Duplicate source/ERP identities are checked in the create transaction.
+            $request->merge(['external_order_number' => $originalCustomerOrderNumber]);
+            $orderRules['external_order_number'] = ['required', 'string', 'max:128'];
+        }
         if ($kind === OrderKind::KolFulfillment) {
             $orderRules['order_date'] = ['nullable', 'date'];
         }
@@ -425,7 +445,16 @@ final class OrderController
         if ($kind === OrderKind::Customer) {
             $data['contact_user_id'] ??= OrderContactPolicy::operationsDefault((int) $data['owner_id']);
         }
-        $order = $this->orders->create($data, $items, $request->user());
+        try {
+            $order = $this->orders->create($data, $items, $request->user(), originalCustomerOrderNumber: $originalCustomerOrderNumber);
+        } catch (UniqueConstraintViolationException $exception) {
+            // The unique ERP identity index is the final concurrent-submit guard.
+            // Recheck after rollback; only a real identity conflict becomes a field error.
+            if ($originalCustomerOrderNumber !== null) {
+                app(OrderIdentityService::class)->generateManualCustomer($originalCustomerOrderNumber, (string) $data['order_date']);
+            }
+            throw $exception;
+        }
         if ($kind === OrderKind::KolFulfillment && is_string($token)) {
             OnboardingDraft::forget($request);
         }

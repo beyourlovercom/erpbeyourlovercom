@@ -14,6 +14,8 @@ final class OrderIdentityService
 {
     public const DEFAULT_PREFIX = '007erp';
 
+    public const ORIGINAL_CUSTOMER_NUMBER_PATTERN = '/^(?=[0-9]*[1-9])[0-9]{1,50}$/D';
+
     public function prefix(): string
     {
         return $this->setting()->prefix_token;
@@ -171,10 +173,59 @@ final class OrderIdentityService
         });
     }
 
+    /**
+     * Manual operators may supply the website's visible order number, not its
+     * internal WooCommerce ID. Reuse the same identity format without creating
+     * a provider reference or consuming the unrelated manual order sequence.
+     */
+    public function generateManualCustomer(string $number, string $businessDate): string
+    {
+        if (preg_match(self::ORIGINAL_CUSTOMER_NUMBER_PATTERN, $number) !== 1) {
+            throw ValidationException::withMessages(['original_customer_order_number' => '请输入 1–50 位有效数字订单号。']);
+        }
+
+        $identity = $this->previewWooCustomer($number, '', $businessDate);
+        $occupied = Order::withTrashed()->where(function ($query) use ($number, $identity): void {
+            $query->whereIn('erp_order_id', [$identity, strtolower($identity)])
+                ->orWhereIn('external_order_number', [$number, '#'.$number, $identity, strtolower($identity)]);
+        })->exists();
+
+        if (! $occupied) {
+            // Older imported website orders can have a historical ERP identity,
+            // a suffixed external number, or a Woo ID fallback. Do not confuse
+            // a merely matching prefix (e.g. 472810) with the exact number.
+            $legacyOrders = Order::withTrashed()
+                ->whereNull('fulfillment_parent_id')
+                ->whereIn('source_type', [OrderSourceType::Website->value, OrderSourceType::WooCommerce->value])
+                ->where(function ($query) use ($number): void {
+                    $query->where('external_order_number', 'like', $number.'%')
+                        ->orWhere('external_order_number', 'like', '#'.$number.'%')
+                        ->orWhereHas('externalReferences', fn ($reference) => $reference
+                            ->where('provider', 'woocommerce')->where('reference', $number));
+                })
+                ->get(['id', 'external_order_number']);
+            $occupied = $legacyOrders->contains(function (Order $order) use ($number): bool {
+                if (preg_match('/^#?(\d+)/', trim((string) $order->external_order_number), $matches) === 1) {
+                    return $matches[1] === $number;
+                }
+
+                return $order->externalReferences()->where('provider', 'woocommerce')->where('reference', $number)->exists();
+            });
+        }
+
+        if ($occupied) {
+            throw ValidationException::withMessages([
+                'original_customer_order_number' => '该原始订单号已有 ERP 订单（含归档记录），请先搜索已有订单，避免重复创建。',
+            ]);
+        }
+
+        return $identity;
+    }
+
     public function generateWooCustomer(string $externalOrderNumber, string $providerReference, string $businessDate): string
     {
         $identity = $this->previewWooCustomer($externalOrderNumber, $providerReference, $businessDate);
-        if (Order::query()->where('erp_order_id', $identity)->exists()) {
+        if (Order::withTrashed()->where('erp_order_id', $identity)->exists()) {
             throw new RuntimeException('WooCommerce ERP order identity already exists.');
         }
 

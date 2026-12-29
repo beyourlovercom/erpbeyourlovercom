@@ -51,6 +51,7 @@ type OrderItem = {
 
 const form = useForm<{
   external_order_number: string
+  original_customer_order_number: string
   onboarding_token: string|null
   address_confirmed: boolean|null
   kol_id: number | null
@@ -71,6 +72,7 @@ const form = useForm<{
   items: OrderItem[]
 }>({
   external_order_number: props.generatedExternalOrderNumber,
+  original_customer_order_number: '',
   onboarding_token: props.onboardingToken ?? null,
   address_confirmed: null,
   kol_id: props.defaultOrderKind === 'kol_fulfillment' ? (props.selectedKolId ?? null) : null,
@@ -209,6 +211,15 @@ const numberEditable = ref(false)
 
 const isKol = computed(() => props.defaultOrderKind === 'kol_fulfillment')
 
+const hasOriginalCustomerNumber = computed(() => !isKol.value && form.original_customer_order_number !== '')
+const validOriginalCustomerNumber = computed(() => /^(?=[0-9]*[1-9])[0-9]{1,50}$/.test(form.original_customer_order_number))
+const customerBusinessNumber = computed({
+  get: () => hasOriginalCustomerNumber.value
+    ? (validOriginalCustomerNumber.value ? 'C' + form.original_customer_order_number + '-007' : '')
+    : form.external_order_number,
+  set: (value: string) => { if (!hasOriginalCustomerNumber.value) form.external_order_number = value },
+})
+
 const pageTitle = computed(() => isKol.value ? '新建网红履约订单' : '新建客户订单')
 
 const breadcrumbs = computed(() => isKol.value
@@ -236,7 +247,9 @@ const validationFeedback = (errors: Record<string, string>) => {
     }
   }
 
-  const message = keys.some((key) => key === 'external_order_number')
+  const message = keys.includes('original_customer_order_number')
+    ? '请检查客户原始订单号'
+    : keys.some((key) => key === 'external_order_number')
     ? '请检查业务订单号'
     : keys.some((key) => key === 'order_date')
       ? '请检查订单日期'
@@ -257,6 +270,11 @@ const validationFeedback = (errors: Record<string, string>) => {
 }
 
 const submit = () => {
+  if (hasOriginalCustomerNumber.value && !validOriginalCustomerNumber.value) {
+    form.setError('original_customer_order_number', '请输入 1–50 位有效数字订单号。')
+    publishGlobalFeedback(validationFeedback({original_customer_order_number: '请输入有效数字订单号'}))
+    return
+  }
   if (isKol.value && !form.contact_user_id) {
     form.setError('contact_user_id', '请选择网红联络人（负责人）。')
     publishGlobalFeedback({state:'BLOCKED',title:'请选择网红联络人',message:'网红联络人为必填项。'})
@@ -352,22 +370,30 @@ const submit = () => {
                 </select>
                 <p v-if="form.errors.currency" class="erp-field-error">{{ form.errors.currency }}</p>
               </div>
+              <div v-if="!isKol" class="erp-form-field">
+                <label for="original_customer_order_number" class="erp-form-label">客户原始订单号 <span class="ord-hint-inline">（可选）</span></label>
+                <input id="original_customer_order_number" v-model.trim="form.original_customer_order_number"
+                  type="text" inputmode="numeric" maxlength="50" pattern="[0-9]{1,50}" class="erp-input"
+                  :class="{ 'has-error': form.errors.original_customer_order_number }"
+                  placeholder="例如 47281" @input="form.clearErrors('original_customer_order_number')">
+                <p v-if="form.errors.original_customer_order_number" class="erp-field-error">{{ form.errors.original_customer_order_number }}</p>
+              </div>
               <div v-if="!isKol" class="erp-form-field ord-span-2">
                 <label for="external_order_number" class="erp-form-label">
                   业务订单号 <span class="erp-form-required">*</span>
-                  <span class="ord-hint-inline">（系统已预生成，保存前可修改）</span>
+                  <span class="ord-hint-inline">{{ hasOriginalCustomerNumber ? '（按官网编号规则自动生成）' : '（系统已预生成，保存前可修改）' }}</span>
                 </label>
                 <div class="ord-inline-row">
                   <input
                     id="external_order_number"
-                    v-model="form.external_order_number"
+                    v-model="customerBusinessNumber"
                     class="erp-input"
-                    :class="{ 'erp-input-readonly-style': !numberEditable, 'has-error': form.errors.external_order_number }"
-                    :readonly="!numberEditable"
+                    :class="{ 'erp-input-readonly-style': !numberEditable || hasOriginalCustomerNumber, 'has-error': form.errors.external_order_number }"
+                    :readonly="!numberEditable || hasOriginalCustomerNumber"
                     required
                   >
                   <button
-                    v-if="!numberEditable"
+                    v-if="!numberEditable && !hasOriginalCustomerNumber"
                     type="button"
                     class="erp-btn erp-btn-secondary ord-icon-btn"
                     aria-label="编辑订单号"
