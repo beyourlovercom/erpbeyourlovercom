@@ -715,4 +715,47 @@ class VitaSupportOutboxTest extends TestCase
             ->assertOk()->assertJsonPath('complete',false)->assertJsonPath('reason','sender_unavailable')->assertJsonCount(0,'outgoing');
         $this->actingAs($this->other)->postJson($url,['kind'=>'archive','page'=>0])->assertStatus(409);
     }
+    public function test_native_greta_alias_preserves_signed_cursor_pages_search_and_read_only_scope():void
+    {
+        $greta=User::factory()->create(['is_active'=>true,'email'=>'greta@beyourlover.com']);
+        $owner=str_repeat('a',32);
+        config(['greta_andy_read.enabled'=>true,'byl_mail_center.greta_alias_enabled'=>true,
+            'byl_mail_center.greta_alias_user_id'=>(string)$greta->id,'byl_mail_center.production_address'=>'andy@beyourlover.com',
+            'byl_mail_center.workspace_mailbox'=>$owner,'byl_mail_center.transport'=>'private_tls',
+            'byl_mail_center.private_peer'=>'100.64.0.22','byl_mail_center.private_ca'=>$this->path.'/ca.pem',
+            'byl_mail_center.signing_key'=>'','mail-native.cache_store'=>'array']);
+        $rows=[];for($i=1;$i<=45;$i++)$rows[]=['id'=>str_pad(dechex($i),32,'0',STR_PAD_LEFT),'subject'=>$i===43?'Unique later result':'Synthetic '.$i,'from'=>'buyer@example.invalid'];
+        $pages=[];
+        Http::preventStrayRequests();
+        Http::fake(function(Request $request)use($greta,$rows,&$pages){
+            if(!$request->hasHeader('X-BYL-Actor','erp-'.$greta->id)||$request->method()!=='GET')return Http::response([],403);
+            $path=parse_url($request->url(),PHP_URL_PATH);
+            if(!preg_match('~^/v1/alias/greta/andy-read/(inbox|sent)(?:/before/([a-f0-9]{32}))?$~D',$path,$m))return Http::response([],403);
+            $start=isset($m[2])?hexdec($m[2]):0;
+            $slice=array_slice($rows,$start,20);$next=$start+count($slice)<count($rows)?end($slice)['id']:null;
+            $pages[]=[$m[1],$start];
+            return Http::response(['address'=>'andy@beyourlover.com','folder'=>$m[1],'items'=>$slice,'next'=>$next]);
+        });
+        $reader=app(\App\Modules\Identity\Application\MailNativeReadProjection::class);
+        $accounts=$reader->accounts($greta);
+        self::assertCount(1,$accounts);self::assertFalse($accounts[0]['access']['canSend']);self::assertFalse($accounts[0]['access']['canWrite']);
+        foreach(['inbox','sent'] as $folder){
+            $q=['accountId'=>$owner,'view'=>$folder==='sent'?'sent':'history','folder'=>$folder];
+            $one=$reader->list($greta,$q);
+            self::assertCount(20,$one['emails']);self::assertTrue($one['hasMore']);self::assertSame(20,$one['nextOffset']);
+            $two=$reader->list($greta,$q+['offset'=>$one['nextOffset']]);
+            self::assertCount(20,$two['emails']);self::assertTrue($two['hasMore']);self::assertSame(40,$two['nextOffset']);
+            $three=$reader->list($greta,$q+['offset'=>$two['nextOffset']]);
+            self::assertCount(5,$three['emails']);self::assertFalse($three['hasMore']);
+            self::assertCount(45,array_unique(array_column(array_merge($one['emails'],$two['emails'],$three['emails']),'id')));
+            self::assertStringEndsWith('~'.$folder,$three['emails'][0]['id']);
+            $search=$reader->list($greta,$q+['q'=>'Unique later result']);
+            self::assertCount(1,$search['emails']);self::assertSame('Unique later result',$search['emails'][0]['subject']);self::assertFalse($search['hasMore']);
+        }
+        try{$reader->list($greta,['accountId'=>self::BOX]);self::fail('Cross-mailbox archive access allowed');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(403,$e->getStatusCode());}
+        try{$reader->list($this->other,['accountId'=>$owner]);self::fail('Other actor inherited Greta access');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(403,$e->getStatusCode());}
+        Http::assertNotSent(fn(Request $request)=>$request->method()!=='GET');
+        self::assertContains(['inbox',40],$pages);self::assertContains(['sent',40],$pages);
+    }
+
 }

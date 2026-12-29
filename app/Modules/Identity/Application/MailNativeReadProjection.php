@@ -105,6 +105,74 @@ final class MailNativeReadProjection
             'account' => ['id' => $account['id'], 'email' => $account['email'], 'provider' => 'byl']];
     }
 
+    /**
+     * Greta's existing signed archive is cursor-based (20 originals/page).
+     * Only actor/mailbox/folder-bound opaque cursors are cached; no mail content.
+     */
+    private function gretaList(User $actor, array $account, string $folder, string $view, int $offset, mixed $query): array
+    {
+        abort_unless(is_string($query) && mb_strlen($query) <= 250 && $offset <= 1000, 422);
+        $needle = mb_strtolower(trim($query));
+        $plain = $needle === '' && ! in_array($view, ['new', 'starred'], true);
+        $limit = 20;
+        $cache = Cache::store(config('mail-native.cache_store'));
+        $prefix = 'andy-mail:greta-cursor:'.hash('sha256', $actor->id.'|'.$account['id'].'|'.$folder).':';
+        $cached = $plain && $offset > 0 ? $cache->get($prefix.$offset) : null;
+        $cursor = is_string($cached) && preg_match('/^[a-f0-9]{32}$/D', $cached) ? $cached : null;
+        $skip = $cursor === null ? $offset : 0;
+        $seen = [];
+        $seenCursors = [];
+        $results = [];
+        $more = false;
+        $limited = false;
+        if ($cursor !== null) {
+            $seenCursors[$cursor] = true;
+        }
+        for ($page = 0; $page < 50; $page++) {
+            // The canonical controller independently checks Greta/Andy/folder on every call.
+            $data = $this->json($this->greta->folder($this->request($actor, $account['id']), $folder, $cursor));
+            abort_unless(is_array($data['items'] ?? null) && array_is_list($data['items']) && count($data['items']) <= $limit, 503);
+            $next = $data['next'] ?? null;
+            abort_if($next !== null && (! is_string($next) || ! preg_match('/^[a-f0-9]{32}$/D', $next) || isset($seenCursors[$next]) || ! $data['items']), 503);
+            foreach ($data['items'] as $row) {
+                abort_unless(is_array($row) && is_string($row['id'] ?? null) && ! isset($seen[$row['id']]), 503);
+                $seen[$row['id']] = true;
+                $item = $this->map($row, $account, $folder);
+                if ($view === 'new' && ! $item['isNew'] || $view === 'starred' && ! $item['isFlagged']) {
+                    continue;
+                }
+                if ($needle !== '' && ! str_contains(mb_strtolower(implode(' ', [$item['subject'], $item['fromName'], $item['fromAddress'], $item['to'], $item['snippet']])), $needle)) {
+                    continue;
+                }
+                if ($skip > 0) {
+                    $skip--;
+
+                    continue;
+                }
+                if (count($results) === $limit) {
+                    $more = true;
+                    break 2;
+                }
+                $results[] = $item;
+            }
+            if ($next === null) {
+                break;
+            }
+            if ($plain && count($results) === $limit) {
+                $cache->put($prefix.($offset + count($results)), $next, 300);
+                $more = true;
+                break;
+            }
+            $seenCursors[$next] = true;
+            $cursor = $next;
+            if ($page === 49) {
+                $limited = true;
+            }
+        }
+
+        return ['emails' => $results, 'hasMore' => $more, 'nextOffset' => $offset + count($results), 'limited' => $limited];
+    }
+
     public function list(User $actor, array $query): array
     {
         $accountId = (string) ($query['accountId'] ?? '');
@@ -116,6 +184,9 @@ final class MailNativeReadProjection
         $rows = [];
         if ($view === 'archive') {
             return ['emails' => [], 'hasMore' => false, 'nextOffset' => 0];
+        }
+        if (count($accounts) === 1 && $this->isGreta($actor, $accounts[0]['id'])) {
+            return $this->gretaList($actor, $accounts[0], $folder, $view, $offset, $query['q'] ?? '');
         }
         foreach ($accounts as $account) {
             $m = $account['id'];
