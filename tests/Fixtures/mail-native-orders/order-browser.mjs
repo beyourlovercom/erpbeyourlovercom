@@ -23,7 +23,7 @@ for(const mode of ['desktop','mobile','partial-order']){
    await panel.getByText('推荐暂不可用，可手动搜索或刷新。',{exact:true}).waitFor()
    assert(!(await panel.innerText()).includes('暂无匹配'))
  }else{
-   await panel.getByText('订单号匹配',{exact:false}).waitFor({timeout:10000})
+   await panel.getByText('标题订单号',{exact:false}).waitFor({timeout:10000})
    assert((await panel.innerText()).includes('43875-TW05C'))
    assert(!(await panel.innerText()).includes('暂无匹配'))
  }

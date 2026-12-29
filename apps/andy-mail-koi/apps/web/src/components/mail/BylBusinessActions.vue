@@ -11,7 +11,7 @@ const selected=ref<number[]>([]), query=ref(''), ticketQuery=ref(''), orderRevis
 const orderState=ref<State>('loading'), recommendState=ref<State>('loading'), ticketState=ref<State>('loading'), refreshing=ref(false), searchPending=ref(false), ticketSearchPending=ref(false)
 const searched=ref(false), searchNotice=ref(''), ticketSearchNotice=ref('')
 type Overview={orders:{state:State,items?:Order[],revision?:number,canLink?:boolean},recommend:{state:State,items?:Order[]},tickets:{state:State,items?:Ticket[],revision?:number,boundOrders?:Order[],manualCreateEnabled?:boolean,manualLinksEnabled?:boolean}}
-function matchLabel(match:Order['match']){return match==='exact_order_and_sender'?'订单号 + 发件邮箱':match==='exact_order_number'?'订单号匹配':match==='exact_sender_email'?'发件邮箱匹配':''}
+function matchLabel(match:Order['match']){return match==='exact_order_and_sender'?'两者命中':match==='exact_order_number'?'标题订单号':match==='exact_sender_email'?'发件人邮箱':''}
 const create=ref(false), allowExisting=ref(false), noOrder=ref(false), createOrder=ref<number|null>(null), subject=ref(props.source.subject?.slice(0,120)||'客服咨询'), issue=ref('logistics'), priority=ref('normal'), note=ref('')
 let epoch=0,refreshRun=0,searchRun=0,ticketSearchRun=0
 async function call<T>(object:'orders'|'tickets',body:Record<string,unknown>) {
