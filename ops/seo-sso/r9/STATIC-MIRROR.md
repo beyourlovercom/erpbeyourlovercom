@@ -1,0 +1,10 @@
+# Authenticated native static snapshot
+
+The R9 gateway may optionally serve an exact static snapshot on the ERP origin after existing ERP SEO session verification, safe URI and allowed path checks. Dynamic HTML, JSON application data, POSTs, missing files, unrecognized asset versions, integrity failures and disabled configuration retain the existing signed upstream path and private no-store behavior.
+
+- Set `ANDY_SEO_SSO_STATIC_MIRROR_DIRECTORY` to a non-public, operator-owned directory, and `ANDY_SEO_SSO_STATIC_MIRROR_MANIFEST_SHA256` to the exact snapshot manifest digest.
+- Use a new immutable directory for each native asset release. The `_mirror_manifest.json` format 1 contains exact native paths, original content type, byte size, SHA-256, and exact raw query strings. The browser's bare native version token is matched exactly. No executable PHP, report, database or user-supplied uploads belong in the snapshot.
+- Verify every source byte digest against the native Caddy file response and the destination copy before enabling. Do not enable a mixed or stale snapshot. Disable/replace mirror whenever native asset files or their version tokens are upgraded. A different unknown version falls back to the native origin, but unversioned paths require operator-controlled snapshot rotation.
+- Keep the mirror outside the document root. Authenticated static responses are private and require revalidation; a conditional 304 is produced only after verified ERP grant and exact integrity checks. No public CDN caching, user/grant cookie forwarding or data caching is introduced.
+- Rollback: unset the two optional settings and refresh ERP config via normal coordinated release; original upstream continues unchanged. Do not delete old native assets or the existing protected upstream.
+- Acceptance: authenticated actual CSS/JS and dynamic HTML probes, cold full-page waterfall, repeat navigation, revoked/anonymous and unknown version fallback. Dynamic HTML remains routed to the native host and must be measured separately; this is not a topology migration.
