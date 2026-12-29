@@ -7,6 +7,7 @@ use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
+use App\Modules\Inventory\Infrastructure\UsNyStockClock;
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsInventorySnapshot;
 use App\Modules\Logistics\Infrastructure\Xlwms\WarehouseOpenApiConnection;
 use App\Modules\Products\Application\VerifiedOmsProductIdentityResolver;
@@ -205,15 +206,16 @@ final class XlwmsAuthoritativePhysicalStockSyncService
                         'quantity_on_hand' => $item['oms_qoh'], 'quantity_reserved' => 0,
                         'expected_restock_qty' => 0,
                         'provider_available_quantity' => $item['oms_available'],
-                        'provider_stock_synced_at' => $isDe ? now() : $snapshot->fetched_at,
                     ]);
                 } elseif ($item['changed'] || ! $isDe) {
                     $inventory->forceFill([
                         'quantity_on_hand' => $item['oms_qoh'],
                         'provider_available_quantity' => $item['oms_available'],
-                        'provider_stock_synced_at' => $isDe ? now() : $snapshot->fetched_at,
                     ])->save();
                 }
+                // Every signed, verified snapshot is a new observation, even when quantity is unchanged.
+                // fetched_at has already passed the exact snapshot freshness check above.
+                UsNyStockClock::stamp($inventory, $snapshot->fetched_at);
                 if (! $item['changed']) continue;
                 DB::table('inventory_adjustments')->insert([
                     'warehouse_id' => $warehouse->id, 'product_id' => $item['product_id'],

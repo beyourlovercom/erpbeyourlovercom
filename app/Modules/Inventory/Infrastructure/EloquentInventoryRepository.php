@@ -146,7 +146,7 @@ final class EloquentInventoryRepository implements InventoryRepository
     public function updateWarehouse(Model $warehouse, array $attributes): Model { $warehouse->fill($attributes)->save(); return $warehouse->fresh(); }
     public function warehouseDetail(Model $warehouse): Model
     {
-        $warehouse = $warehouse->load(['inventories.product','inventories.warehouse','serviceRegions'])->loadCount('inventories');
+        $warehouse = $warehouse->load(['inventories' => fn ($relation) => UsNyStockClock::withEpoch($relation->getQuery()), 'inventories.product','inventories.warehouse','serviceRegions'])->loadCount('inventories');
         $this->attachShippedDemand($warehouse->inventories);
         return $warehouse;
     }
@@ -172,7 +172,7 @@ final class EloquentInventoryRepository implements InventoryRepository
                 ? $qty <= 9 : InventoryStockStatus::classify($qty) === $stockStatus));
             $query->whereIntegerInRaw('id', $ids);
         }
-        $page = $query->orderByDesc('inbound_at')->orderBy('id')->paginate($perPage)->withQueryString();
+        $page = UsNyStockClock::withEpoch($query)->orderByDesc('inbound_at')->orderBy('id')->paginate($perPage)->withQueryString();
         $this->attachShippedDemand($page->getCollection());
         return $page;
     }

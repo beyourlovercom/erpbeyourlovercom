@@ -27,7 +27,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: vendor/bin/phpunit tests/Feature/ExternalWarehouseInventoryPolicyV2Test.php tests/Feature/InventoryReservationFoundationTest.php tests/Feature/Logistics/CanadaOutboundBatchTest.php tests/Feature/Logistics/CanadaPhysicalStockSyncTest.php tests/Feature/Logistics/UsNyPhysicalStockSyncTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Inventory/MorePlusInventorySyncTest.php tests/Feature/Inventory/GlobalSkuStockIsolationTest.php
+      - run: vendor/bin/phpunit tests/Feature/ExternalWarehouseInventoryPolicyV2Test.php tests/Feature/InventoryReservationFoundationTest.php tests/Feature/Logistics/CanadaOutboundBatchTest.php tests/Feature/Logistics/CanadaPhysicalStockSyncTest.php tests/Feature/Logistics/UsNyPhysicalStockSyncTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Inventory/MorePlusInventorySyncTest.php tests/Feature/Logistics/DeAuthoritativePhysicalStockSyncTest.php tests/Feature/Logistics/XlwmsInventorySyncServiceTest.php tests/Feature/Inventory/GlobalSkuStockIsolationTest.php
       - run: npm run typecheck
   mysql8-provider-inventory:
     runs-on: ubuntu-24.04
@@ -58,7 +58,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: vendor/bin/phpunit tests/Feature/ExternalWarehouseInventoryPolicyV2Test.php tests/Feature/InventoryReservationFoundationTest.php tests/Feature/Logistics/CanadaOutboundBatchTest.php tests/Feature/Logistics/CanadaPhysicalStockSyncTest.php tests/Feature/Logistics/UsNyPhysicalStockSyncTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Inventory/MorePlusInventorySyncTest.php tests/Feature/Inventory/GlobalSkuStockIsolationTest.php tests/Feature/ExternalWarehouseBatchConcurrencyV2Test.php
+      - run: vendor/bin/phpunit tests/Feature/ExternalWarehouseInventoryPolicyV2Test.php tests/Feature/InventoryReservationFoundationTest.php tests/Feature/Logistics/CanadaOutboundBatchTest.php tests/Feature/Logistics/CanadaPhysicalStockSyncTest.php tests/Feature/Logistics/UsNyPhysicalStockSyncTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/Inventory/MorePlusInventorySyncTest.php tests/Feature/Logistics/DeAuthoritativePhysicalStockSyncTest.php tests/Feature/Logistics/XlwmsInventorySyncServiceTest.php tests/Feature/Inventory/GlobalSkuStockIsolationTest.php tests/Feature/ExternalWarehouseBatchConcurrencyV2Test.php
         env:
           APP_ENV: testing
           DB_CONNECTION: mysql
