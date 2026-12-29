@@ -100,27 +100,43 @@ export function createHandler({auth,upstream,proof,controlStatus=()=>({})}){
 }
 
 /** Single serial, bounded control-plane poller. No request handler calls this. */
-export function startControl({auth,bearer,fetcher=fetch,successMs=15000,retryMs=5000,timeoutMs=8000,log=()=>{}}){
+export function startControl({auth,bearer,fetcher=fetch,successMs=10000,retryMs=5000,timeoutMs=4500,log=()=>{}}){
  if(!HEX.test(bearer))throw Error('invalid control credential');
- let timer,stopped=false,active=null;
- const metrics={attempts:0,accepted:0,failures:0,lastAcceptedAt:null,lastAttemptAt:null,maxAcceptedGapMs:0};
+ if(![successMs,retryMs,timeoutMs].every(x=>Number.isInteger(x)&&x>0)||successMs<retryMs||timeoutMs>=retryMs)throw Error('invalid bounded control cadence');
+ let timer,stopped=false,active=null,previousStart=null;
+ const metrics={attempts:0,accepted:0,failures:0,lastAcceptedAt:null,lastAttemptAt:null,maxAcceptedGapMs:0,
+  lastAttemptDurationMs:0,maxAttemptDurationMs:0,maxAttemptStartGapMs:0,timeoutFailures:0,transportFailures:0,httpFailures:0,invalidFailures:0,lastOutcome:null};
  const run=async()=>{
+  if(stopped||active)return;
+  // Monotonic start-to-start cadence, not delay after response. A slow/failing
+  // WAN request cannot stack its full duration on top of the retry interval.
+  const started=performance.now();if(previousStart!==null)metrics.maxAttemptStartGapMs=Math.max(metrics.maxAttemptStartGapMs,Math.round(started-previousStart));previousStart=started;
   metrics.attempts++;metrics.lastAttemptAt=Date.now();
-  let ok=false;active=new AbortController();const timeout=setTimeout(()=>active?.abort(),timeoutMs);
+  let outcome='transport',controller=new AbortController();active=controller;
+  const timeout=setTimeout(()=>controller.abort(),timeoutMs);
   try{
-   const res=await fetcher(CONTROL,{headers:{authorization:'Bearer '+bearer,accept:'text/plain','cache-control':'no-store'},redirect:'error',cache:'no-store',signal:active.signal});
-   if(res.status===200){const reader=res.body.getReader();let n=0,chunks=[];for(;;){const {done,value}=await reader.read();if(done)break;n+=value.length;if(n>128*1024){await reader.cancel();throw Error('oversize')}chunks.push(Buffer.from(value))}
-    ok=auth.applyProjection(Buffer.concat(chunks).toString('utf8'),{host:HOST});
-   }else await res.body?.cancel();
-  }catch{/* fail closed at signed expiry; never log credential or token */}
+   const res=await fetcher(CONTROL,{headers:{authorization:'Bearer '+bearer,accept:'text/plain','cache-control':'no-store'},redirect:'error',cache:'no-store',signal:controller.signal});
+   if(res.status===200){
+    const reader=res.body.getReader();let n=0,chunks=[];for(;;){const {done,value}=await reader.read();if(done)break;n+=value.length;if(n>128*1024){await reader.cancel();outcome='invalid';throw Error('oversize')}chunks.push(Buffer.from(value))}
+    outcome=auth.applyProjection(Buffer.concat(chunks).toString('utf8'),{host:HOST})?'accepted':'invalid';
+   }else{outcome='http';await res.body?.cancel()}
+  }catch{if(controller.signal.aborted)outcome='timeout' /* never log token, bearer or raw errors */}
   finally{clearTimeout(timeout);active=null}
-  if(ok){const n=Date.now();if(metrics.lastAcceptedAt)metrics.maxAcceptedGapMs=Math.max(metrics.maxAcceptedGapMs,n-metrics.lastAcceptedAt);metrics.lastAcceptedAt=n;metrics.accepted++}else metrics.failures++;
+  const duration=performance.now()-started;
+  if(stopped)return;
+  metrics.lastAttemptDurationMs=Math.round(duration);metrics.maxAttemptDurationMs=Math.max(metrics.maxAttemptDurationMs,metrics.lastAttemptDurationMs);metrics.lastOutcome=outcome;
+  const ok=outcome==='accepted';
+  if(ok){const n=Date.now();if(metrics.lastAcceptedAt)metrics.maxAcceptedGapMs=Math.max(metrics.maxAcceptedGapMs,n-metrics.lastAcceptedAt);metrics.lastAcceptedAt=n;metrics.accepted++}
+  else{metrics.failures++;metrics[outcome+'Failures']++}
   log(ok?'control accepted':'control unavailable or invalid');
-  if(!stopped)timer=setTimeout(run,ok?successMs:retryMs);
+  // One in-flight request only. If OS scheduling is delayed, resume once; never
+  // burst/catch-up or extend signed expiry. Healthy 6/min, failures <=12/min.
+  timer=setTimeout(run,Math.max(0,(ok?successMs:retryMs)-duration));
  };
  void run();
  return{status(){return {...metrics}},stop(){stopped=true;clearTimeout(timer);active?.abort()}};
 }
+
 export function serve(config){
  const {port=4368,upstream=4351,ticketPublicFile,controlPublicFile,bearerFile,proofFile,dbPath}=config;
  if(!Number.isInteger(port)||port!==4368||!dbPath||dbPath===':memory:')throw Error('fixed isolated port and persistent replay store required');

@@ -71,12 +71,68 @@ test('asynchronous signed projection polling retry, fresh then revoke, no untrus
   const sessions=attempt>=3?[]:[user];const snap=token({iss:'erp.beyourlover.com',aud:HOST+':control',iat:now,exp:now+60,seq:++seq,sessions},'andy-seo-projection-v1','control-1',control.privateKey);
   return new Response(snap,{status:200});
  };
- const p=startControl({auth,bearer:'c'.repeat(64),fetcher,successMs:15,retryMs:5,timeoutMs:8,log:x=>logs.push(x)});
+ const p=startControl({auth,bearer:'c'.repeat(64),fetcher,successMs:25,retryMs:10,timeoutMs:8,log:x=>logs.push(x)});
  try{
   const deadline=Date.now()+2000;
   while(attempt<3||logs.length<3){if(Date.now()>deadline)throw Error('poll timeout');await new Promise(r=>setTimeout(r,5));}
-  assert.equal(p.status().accepted,2);assert.equal(p.status().failures,1);assert.equal(p.status().attempts,3);assert(p.status().maxAcceptedGapMs>=15);
+  assert.equal(p.status().accepted,2);assert.equal(p.status().failures,1);assert.equal(p.status().attempts,3);assert(p.status().maxAcceptedGapMs>=20);assert.equal(p.status().transportFailures,1);
   assert.equal(logs[0],'control accepted');assert.equal(logs[1],'control unavailable or invalid');assert.equal(logs[2],'control accepted');assert(auth.controlHealthy());
   now+=60;assert.equal(auth.controlHealthy(),false);
+ }finally{p.stop();await new Promise(r=>setTimeout(r,15));auth.close()}
+});
+
+test('production cadence: two consecutive timed-out WAN attempts recover under 30s with one flight and revoke immediately', {timeout:35000}, async()=>{
+ let seq=0,attempt=0,inFlight=0,maxInFlight=0;const starts=[],logs=[];
+ const now=()=>Math.floor(Date.now()/1000);
+ const auth=new DirectAuth({ticketPublicKey:keys.publicKey,controlPublicKey:control.publicKey,now});
+ const n=now(),launch=token({iss:'erp.beyourlover.com',aud:HOST,iat:n,exp:n+60,jti:'2'.repeat(32),...user,floor:0,session_exp:n+7200},'andy-seo-ticket-v1','ticket-1',keys.privateKey);
+ const cookie=auth.exchange(launch,{host:HOST,origin:ERP}).cookie;
+ const fetcher=async(url,opt)=>{
+  assert.equal(url,ERP+'/internal/seo-direct/projection');
+  attempt++;inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);starts.push(performance.now());
+  try{
+   if(attempt===2||attempt===3){await new Promise((_,reject)=>opt.signal.addEventListener('abort',()=>reject(new Error('injected timeout')),{once:true}));}
+   const at=now(),snap=token({iss:'erp.beyourlover.com',aud:HOST+':control',iat:at,exp:at+60,seq:++seq,sessions:attempt===1?[user]:[]},'andy-seo-projection-v1','control-1',control.privateKey);
+   return new Response(snap,{status:200});
+  }finally{inFlight--}
+ };
+ const p=startControl({auth,bearer:'d'.repeat(64),fetcher,log:x=>logs.push(x)});
+ try{
+  const deadline=Date.now()+30000;
+  while(logs.length<1){await new Promise(r=>setTimeout(r,5));if(Date.now()>deadline)throw Error('initial timeout')}
+  assert.ok(auth.authorize(cookie,{host:HOST,uri:'/andy-content.php'}));
+  const firstExpiry=auth.controlLease().expires;
+  while(logs.length<3){await new Promise(r=>setTimeout(r,50));if(Date.now()>deadline)throw Error('retry timeout')}
+  assert.equal(auth.controlLease().expires,firstExpiry,'failed requests must not renew signed lease');
+  assert.ok(auth.authorize(cookie,{host:HOST,uri:'/andy-content.php'}),'valid unexpired old projection remains usable');
+  while(logs.length<4){await new Promise(r=>setTimeout(r,50));if(Date.now()>deadline)throw Error('recovery timeout')}
+  const m=p.status();
+  assert.equal(maxInFlight,1);assert.equal(m.attempts,4);assert.equal(m.accepted,2);assert.equal(m.failures,2);assert.equal(m.timeoutFailures,2);
+  assert.equal(m.transportFailures+m.httpFailures+m.invalidFailures,0);
+  assert(m.maxAcceptedGapMs<30000,'actual accepted gap '+m.maxAcceptedGapMs);
+  assert(starts[1]-starts[0]>=9500&&starts[1]-starts[0]<11500);
+  assert(starts[2]-starts[1]>=4700&&starts[2]-starts[1]<6500);
+  assert(starts[3]-starts[2]>=4700&&starts[3]-starts[2]<6500);
+  assert.equal(auth.authorize(cookie,{host:HOST,uri:'/andy-content.php'}),null,'new signed revoke takes effect immediately');
+  console.log(JSON.stringify({injectedTimeouts:2,maxInFlight,maxAcceptedGapMs:m.maxAcceptedGapMs,maxAttemptDurationMs:m.maxAttemptDurationMs,revoked:true}));
+ }finally{p.stop();await new Promise(r=>setTimeout(r,20));auth.close()}
+});
+
+test('malformed, replayed and unauthorized projection responses cannot extend lease and are classified',async()=>{
+ let now=30000,attempt=0;const logs=[];
+ const auth=new DirectAuth({ticketPublicKey:keys.publicKey,controlPublicKey:control.publicKey,now:()=>now});
+ const good=token({iss:'erp.beyourlover.com',aud:HOST+':control',iat:now,exp:now+60,seq:1,sessions:[user]},'andy-seo-projection-v1','control-1',control.privateKey);
+ const fetcher=async()=>{
+  attempt++;
+  if(attempt===1||attempt===2)return new Response(good,{status:200});
+  if(attempt===3)return new Response('invalid.signature',{status:200});
+  return new Response(null,{status:403});
+ };
+ const p=startControl({auth,bearer:'e'.repeat(64),fetcher,successMs:30,retryMs:15,timeoutMs:10,log:x=>logs.push(x)});
+ try{
+  const deadline=Date.now()+2000;
+  while(logs.length<4){await new Promise(r=>setTimeout(r,5));if(Date.now()>deadline)throw Error('timeout')}
+  const m=p.status();assert.equal(m.accepted,1);assert.equal(m.invalidFailures,2);assert.equal(m.httpFailures,1);
+  assert.equal(auth.controlLease().expires,30060);now=30060;assert.equal(auth.controlHealthy(),false);
  }finally{p.stop();await new Promise(r=>setTimeout(r,15));auth.close()}
 });
