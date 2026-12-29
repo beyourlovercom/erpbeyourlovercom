@@ -38,8 +38,6 @@ import type {
   MailSignatureItem,
   MailTemplateItem,
   SignaturesResponse,
-  SentMessageItem,
-  SentMessagesResponse,
   TemplatesResponse,
 } from '~/types/mail'
 
@@ -63,13 +61,6 @@ export function useCompose() {
   const draftSaveError = ref('')
   const lastDraftSavedAt = ref<string | null>(null)
   const deletingDraftId = ref<string | null>(null)
-  const retryingSentMessageId = ref<string | null>(null)
-  const sentFilters = ref<SentMessageFilters>({
-    status: 'all',
-    hasAttachment: 'all',
-    hasPdf: 'all',
-    q: '',
-  })
   const initializedQueryKey = ref('')
   const appliedDefaultSignatureKey = ref('')
   const compose = ref<ComposeState>(createEmptyCompose())
@@ -90,18 +81,6 @@ export function useCompose() {
   const accountsFetch = useFetch<AccountsResponse>('/api/accounts', {
     default: () => ({ accounts: [] }),
   })
-  const sentMessagesFetch = useFetch<SentMessagesResponse>('/api/sent', {
-    query: computed(() => ({
-      accountId: selectedAccountId.value ?? undefined,
-      status: sentFilters.value.status,
-      hasAttachment: sentFilters.value.hasAttachment === 'all' ? undefined : sentFilters.value.hasAttachment,
-      hasPdf: sentFilters.value.hasPdf === 'all' ? undefined : sentFilters.value.hasPdf,
-      q: sentFilters.value.q.trim() || undefined,
-      take: 20,
-    })),
-    watch: [selectedAccountId, sentFilters],
-    default: () => ({ messages: [] }),
-  })
   const draftMessagesFetch = useFetch<DraftMessagesResponse>('/api/drafts', {
     query: computed(() => ({
       accountId: selectedAccountId.value ?? undefined,
@@ -121,16 +100,14 @@ export function useCompose() {
   })
   const [
     { data: accountsData, refresh: refreshAccounts },
-    { data: sentMessagesData, refresh: refreshSentMessages },
     { data: draftMessagesData, refresh: refreshDraftMessages },
     { data: contactsData, refresh: refreshContacts },
     { data: signaturesData, refresh: refreshSignatures },
     { data: templatesData, refresh: refreshTemplates },
-  ] = [accountsFetch, sentMessagesFetch, draftMessagesFetch, contactsFetch, signaturesFetch, templatesFetch]
+  ] = [accountsFetch, draftMessagesFetch, contactsFetch, signaturesFetch, templatesFetch]
 
   const accounts = computed(() => accountsData.value?.accounts ?? [])
   const composeAccount = computed(() => accounts.value.find((account) => account.id === composeAccountId.value) ?? null)
-  const sentMessages = computed(() => sentMessagesData.value?.messages ?? [])
   const draftMessages = computed(() => draftMessagesData.value?.drafts.filter(d=>d.sendState!=='accepted').slice(0,10)??[])
   const contacts = computed(() => contactsData.value?.contacts ?? [])
   const signatures = computed(() => signaturesData.value?.signatures ?? [])
@@ -467,59 +444,6 @@ export function useCompose() {
     }
   }
 
-  async function retrySentMessage(message: SentMessageItem) {
-    retryingSentMessageId.value = message.id
-    try {
-      const response = await $fetch<{
-        message?: SentMessageItem
-        result?: { messageId?: string, appendOnly?: boolean, remoteAppend?: { ok: boolean, folder?: string, error?: string } }
-        messageId?: string
-        appendOnly?: boolean
-        remoteAppend?: { ok: boolean, folder?: string, error?: string }
-      }>(`/api/sent/${message.id}/retry`, {
-        method: 'POST',
-      })
-      const result = response.result ?? response
-      operationNotice.value = result.appendOnly
-        ? result.remoteAppend?.ok
-          ? `已保存发送副本到 ${result.remoteAppend.folder ?? '已发送'}`
-          : `发送副本仍仅保存在本地${result.remoteAppend?.error ? `（${result.remoteAppend.error}）` : ''}`
-        : result.remoteAppend?.ok
-          ? `邮件已重新发送并保存到 ${result.remoteAppend.folder ?? '已发送'}`
-          : `邮件已重新发送；本地发送记录已更新${result.remoteAppend?.error ? `（${result.remoteAppend.error}）` : ''}`
-      await refreshSentMessages()
-    } catch (error) {
-      operationNotice.value = `重试失败：${getErrorMessage(error)}`
-      await refreshSentMessages()
-    } finally {
-      retryingSentMessageId.value = null
-    }
-  }
-
-  function editSentMessage(message: SentMessageItem) {
-    pendingRecoverySnapshot.value = null
-    recoveryConflict.value = null
-    composeAccountId.value = message.accountId
-    selectedAccountId.value = message.accountId
-    compose.value = {
-      draftId: '',
-      to: message.to,
-      cc: message.cc ?? '',
-      bcc: message.bcc ?? '',
-      subject: message.subject,
-      bodyText: message.bodyText ?? '',
-      bodyHtml: message.bodyHtml || textToHtml(message.bodyText||''),
-      attachments: message.attachments?.map(mapStoredAttachmentToCompose) ?? [],
-      inReplyTo: undefined,
-      references: [],
-    }
-    retryableAttachmentFiles.clear()
-    initializedQueryKey.value = `sent:${message.id}`
-    appliedDefaultSignatureKey.value = 'sent-edit'
-    operationNotice.value = '已载入发送记录，可修改后重新发送'
-    void router.replace({ query: { accountId: message.accountId } })
-  }
-
   async function addAttachments(_files: FileList | File[]) {
     operationNotice.value='当前 Vita 发件身份不允许附件。'
   }
@@ -848,10 +772,7 @@ export function useCompose() {
     draftSaveError,
     lastDraftSavedAt,
     deletingDraftId,
-    retryingSentMessageId,
-    sentFilters,
     compose,
-    sentMessages,
     draftMessages,
     recoveryConflict,
     contacts,
@@ -862,8 +783,6 @@ export function useCompose() {
     saveDraft,
     sendMessage,
     deleteDraft,
-    retrySentMessage,
-    editSentMessage,
     resolveRecoveryConflict,
     addAttachments,
     removeAttachment,

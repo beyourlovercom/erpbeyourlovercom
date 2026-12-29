@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
+import BylSentReceipts from '~/components/mail/BylSentReceipts.vue'
 import { AlertCircle, ArrowLeft, CheckCircle2, Clock, Loader2, PanelRight, X } from 'lucide-vue-next'
 import { showToast } from '~/composables/useToast'
 
@@ -16,10 +18,7 @@ const {
   draftSaveStatus,
   draftSaveLabel,
   deletingDraftId,
-  retryingSentMessageId,
-  sentFilters,
   compose,
-  sentMessages,
   draftMessages,
   recoveryConflict,
   contacts,
@@ -30,8 +29,6 @@ const {
   saveDraft,
   sendMessage,
   deleteDraft,
-  retrySentMessage,
-  editSentMessage,
   resolveRecoveryConflict,
   addAttachments,
   removeAttachment,
@@ -47,6 +44,7 @@ const {
 const route = useRoute()
 const router = useRouter()
 const sideTab = ref<'drafts' | 'sent'>('drafts')
+const desktopSidePaneAvailable=useMediaQuery('(min-width: 1280px)')
 const showDesktopSidePane = ref(true)
 const showMobileSidePane = ref(false)
 const showSettingsModal = ref(false)
@@ -98,9 +96,9 @@ function handleLoadDraft(message: Parameters<typeof loadDraft>[0]) {
   showMobileSidePane.value = false
 }
 
-function handleEditSentMessage(message: Parameters<typeof editSentMessage>[0]) {
-  editSentMessage(message)
-  showMobileSidePane.value = false
+function openReceiptOriginal(id:string) {
+  if (!/^[a-f0-9]{32}~[a-f0-9]{32}~sent$/.test(id)) return
+  void router.push({path:'/',query:{view:'sent',emailId:id}})
 }
 
 function draftStatusClass(status: string) {
@@ -160,7 +158,7 @@ function draftStatusClass(status: string) {
           type="button"
           class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           :class="(showDesktopSidePane || showMobileSidePane) ? 'text-foreground' : ''"
-          @click="toggleSidePane"
+          aria-label="草稿与记录" @click="toggleSidePane"
         >
           <PanelRight class="size-3.5" />
           <span class="hidden sm:inline">草稿与记录</span>
@@ -224,7 +222,7 @@ function draftStatusClass(status: string) {
         />
 
         <!-- Desktop Inline Right Sidebar for Drafts & Sent (xl+) -->
-        <aside v-if="showDesktopSidePane" class="koi-stream hidden min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl xl:flex xl:h-full">
+        <aside v-if="showDesktopSidePane && desktopSidePaneAvailable" class="koi-stream hidden min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl xl:flex xl:h-full">
           <div class="flex shrink-0 items-end gap-5 border-b border-border/70 px-4 pt-3">
             <button
               type="button"
@@ -241,8 +239,7 @@ function draftStatusClass(status: string) {
               :class="sideTab === 'sent' ? 'border-foreground text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'"
               @click="sideTab = 'sent'"
             >
-              已发送
-              <span class="ml-1 tabular-nums text-muted-foreground">{{ sentMessages.length }}</span>
+              发件回执
             </button>
           </div>
 
@@ -255,21 +252,17 @@ function draftStatusClass(status: string) {
               @delete="deleteDraft"
             />
 
-            <SentList
-              v-else
-              :sent-messages="sentMessages"
-              :retrying-sent-message-id="retryingSentMessageId"
-              v-model:filters="sentFilters"
-              @retry="retrySentMessage"
-              @edit="editSentMessage"
-            />
+            <template v-else>
+              <BylSentReceipts :accounts="accounts" @open="openReceiptOriginal" />
+              <p v-if="!accounts.some(a=>a.access?.canSend)" class="p-3 text-xs text-muted-foreground">当前账号没有发件回执权限。已同步邮件请查看已发送。</p>
+            </template>
           </div>
         </aside>
       </div>
     </div>
 
     <!-- Narrow Screen Slide-Over Drawer for Drafts & Sent (< xl) -->
-    <div v-if="showMobileSidePane" class="fixed inset-0 z-40 flex justify-end xl:hidden">
+    <div v-if="showMobileSidePane && !desktopSidePaneAvailable" class="fixed inset-0 z-40 flex justify-end xl:hidden">
       <div class="fixed inset-0 bg-black/30 backdrop-blur-[1px]" @click="showMobileSidePane = false" />
       <aside class="koi-stream relative z-10 flex h-full w-[348px] max-w-[90vw] flex-col overflow-hidden border-l border-border/70 shadow-2xl">
         <div class="flex shrink-0 items-end justify-between border-b border-border/70 px-4 pt-3">
@@ -289,8 +282,7 @@ function draftStatusClass(status: string) {
               :class="sideTab === 'sent' ? 'border-foreground text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'"
               @click="sideTab = 'sent'"
             >
-              已发送
-              <span class="ml-1 tabular-nums text-muted-foreground">{{ sentMessages.length }}</span>
+              发件回执
             </button>
           </div>
           <button
@@ -312,14 +304,10 @@ function draftStatusClass(status: string) {
             @delete="deleteDraft"
           />
 
-          <SentList
-            v-else
-            :sent-messages="sentMessages"
-            :retrying-sent-message-id="retryingSentMessageId"
-            v-model:filters="sentFilters"
-            @retry="retrySentMessage"
-            @edit="handleEditSentMessage"
-          />
+          <template v-else>
+              <BylSentReceipts :accounts="accounts" @open="openReceiptOriginal" />
+              <p v-if="!accounts.some(a=>a.access?.canSend)" class="p-3 text-xs text-muted-foreground">当前账号没有发件回执权限。已同步邮件请查看已发送。</p>
+            </template>
         </div>
       </aside>
     </div>
