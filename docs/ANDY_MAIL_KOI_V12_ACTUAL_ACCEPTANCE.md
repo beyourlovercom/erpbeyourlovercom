@@ -28,4 +28,3 @@ The staged manifest covered 26 source files; precisely two differed. The exact d
 ## Remaining acceptance boundaries
 
 The 50-feature real-account gate remains incomplete. Actual controlled writes (draft/save, read state, sync, send, order/ticket fixture) require the already-defined narrow explicit fixtures. No actual customer mail was sent, no actual order/ticket was associated or created by this check. Existing ordinary ERP Mail fallback remains. The generic draft reliability changes are separately regression-tested before the next full CI and candidate browser validation. The remote-image isolated helper scope remains conditional on explicit approval and real browser verification; no broad CSP relaxation.
-
