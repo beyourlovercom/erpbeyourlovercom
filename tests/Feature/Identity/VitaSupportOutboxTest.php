@@ -609,7 +609,7 @@ class VitaSupportOutboxTest extends TestCase
         $this->actingAs($this->vita)->postJson($url,['page'=>0])->assertStatus(409);
     }
 
-    public function test_order_recommendations_require_exact_number_segment_and_verified_sender_no_write(): void
+    public function test_order_recommendations_rank_independent_exact_number_and_verified_sender_no_write(): void
     {
         $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
         $this->vita->forceFill(['permission_mode'=>'custom'])->save();
@@ -622,16 +622,18 @@ class VitaSupportOutboxTest extends TestCase
         };
         $a=$mk('RECOMMEND-A','WEB-43503','buyer@example.test');
         $b=$mk('RECOMMEND-B','43503-VA617A','Buyer@example.test');
-        $mk('RECOMMEND-C','WEB-143503','buyer@example.test');
-        $mk('RECOMMEND-D','WEB-43503','other@example.test');
-        $mk('RECOMMEND-E','WEB-43999','buyer@example.test');
+        $numericSubstringSender=$mk('RECOMMEND-C','WEB-143503','buyer@example.test');
+        $numberOnly=$mk('RECOMMEND-D','WEB-43503','other@example.test');
+        $emailOnly=$mk('RECOMMEND-E','WEB-43999','buyer@example.test');
         $mid=str_repeat('7',32);
         $mail=['id'=>$mid,'from'=>'Buyer <BUYER@example.test>','subject'=>'Re: Order #43503','text'=>'Please check my shipment.'];
         Http::fake(fn(Request $x)=>str_ends_with($x->url(),'/messages/'.$mid)?Http::response($mail):Http::response([],404));
         $url='/account/mailboxes/'.self::BOX.'/workspace/messages/'.$mid.'/orders';
-        $res=$this->actingAs($this->vita->fresh())->postJson($url,['op'=>'recommend','query'=>'43999'])->assertOk()->assertJsonCount(2,'orders')->json('orders');
-        self::assertEqualsCanonicalizing([$a,$b],array_column($res,'id'));
-        self::assertSame(['exact_order_and_sender','exact_order_and_sender'],array_column($res,'match'));
+        $res=$this->actingAs($this->vita->fresh())->postJson($url,['op'=>'recommend','query'=>'43999'])->assertOk()->assertJsonCount(5,'orders')->json('orders');
+        self::assertEqualsCanonicalizing([$a,$b],array_column(array_slice($res,0,2),'id'));
+        self::assertSame($numberOnly,$res[2]['id']);
+        self::assertEqualsCanonicalizing([$emailOnly,$numericSubstringSender],array_column(array_slice($res,3),'id'));
+        self::assertSame(['exact_order_and_sender','exact_order_and_sender','exact_order_number','exact_sender_email','exact_sender_email'],array_column($res,'match'));
         $this->assertDatabaseCount('mail_business_links',0);
         $this->actingAs($this->other)->postJson($url,['op'=>'recommend'])->assertForbidden();
         $this->assertDatabaseCount('mail_business_links',0);

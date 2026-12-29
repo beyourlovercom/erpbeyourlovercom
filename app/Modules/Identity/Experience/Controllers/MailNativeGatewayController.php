@@ -170,6 +170,9 @@ final class MailNativeGatewayController
 
                 return $res;
             }
+            if ($method === 'GET' && preg_match('#\\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)/byl-business-overview\\z#D', $path, $overview)) {
+                return $this->json(app(MailNativeBusiness::class)->overview($actor, $overview[1]));
+            }
             if ($method === 'POST' && preg_match('#\\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)/byl-(orders|tickets)\\z#D', $path, $m)) {
                 if ($request->header('Origin') !== $origin || strlen($request->getContent()) > 16000) {
                     return $this->deny(403);

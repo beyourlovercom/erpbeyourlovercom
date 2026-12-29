@@ -19,27 +19,7 @@ final class MailOrderLinks
         $links = DB::table('mail_business_links')->where($scope)->whereNull('removed_at');
         $op = $input['op'];
         if ($op === 'recommend') {
-            // Trusted source is the same mailbox-authorized read already required by this route.
-            // Recommendations never mutate links, and both criteria are exact and bounded.
-            $from = trim((string) ($verifiedMail['from'] ?? ''));
-            if (preg_match('/^[^<>]*<([^<>]+)>$/D', $from, $matched)) $from = trim($matched[1]);
-            if (!filter_var($from, FILTER_VALIDATE_EMAIL)) return [];
-            $email = mb_strtolower($from);
-            $text = mb_substr((string) ($verifiedMail['subject'] ?? '')."\n".(string) ($verifiedMail['text'] ?? ''), 0, 64000);
-            preg_match_all('/(?<![\pL\pN])(?:#)?([0-9]{4,12})(?![\pL\pN])/u', $text, $numbers);
-            $tokens = array_slice(array_values(array_unique($numbers[1] ?? [])), 0, 20);
-            if (!$tokens) return [];
-            $orders->where(fn ($q) => $q
-                    ->whereHas('customer', fn ($c) => $c->whereRaw('LOWER(email) = ?', [$email]))
-                    ->orWhereHas('address', fn ($a) => $a->whereRaw('LOWER(email) = ?', [$email])))
-                ->where(function ($q) use ($tokens) {
-                    foreach ($tokens as $token) {
-                        $q->orWhere('external_order_number', $token)
-                            ->orWhereRaw("external_order_number LIKE ?", ['%-'.$token])
-                            ->orWhereRaw("external_order_number LIKE ?", [$token.'-%'])
-                            ->orWhereRaw("external_order_number LIKE ?", ['%-'.$token.'-%']);
-                    }
-                })->whereNotIn('id', (clone $links)->select('object_id'))->limit(20);
+            return $this->recommend($orders, $links, $user, $verifiedMail ?? []);
         } elseif ($op === 'search') {
             // Keep the existing linkable parent-order scope. Match literal fragments
             // across the public number, both email sources and actual shipment history.
@@ -73,7 +53,7 @@ final class MailOrderLinks
                         $link = (clone $links)->where('object_id', $target->id);
                         if ($op === 'remove') {
                             $link->update(['removed_by' => $user->id, 'removed_at' => now()]);
-                        } elseif (!$link->exists()) {
+                        } elseif (! $link->exists()) {
                             DB::table('mail_business_links')->insert($scope + [
                                 'object_id' => $target->id, 'actor_id' => $user->id, 'linked_at' => now(),
                             ]);
@@ -83,11 +63,101 @@ final class MailOrderLinks
             }
             $orders->whereIn('id', $links->select('object_id'));
         }
-        return $orders->latest('order_date')->orderByDesc('id')->get()->map(function (Order $order) use ($user, $op) {
-            KolOrderAccessScope::authorize($user, $order);
-            return ['id' => $order->id, 'number' => $order->external_order_number,
-                'customer' => $order->customer?->name, 'date' => $order->order_date?->format('Y-m-d'),
-                'status' => $order->order_status->value, 'url' => route('orders.show', $order)] + ($op === 'recommend' ? ['match' => 'exact_order_and_sender'] : []);
-        })->all();
+
+        return $orders->latest('order_date')->orderByDesc('id')->get()->map(fn (Order $order) => $this->project($order, $user))->all();
+    }
+
+    private function project(Order $order, User $user, ?string $match = null): array
+    {
+        KolOrderAccessScope::authorize($user, $order);
+
+        return ['id' => $order->id, 'number' => $order->external_order_number,
+            'customer' => $order->customer?->name, 'date' => $order->order_date?->format('Y-m-d'),
+            'status' => $order->order_status->value, 'url' => route('orders.show', $order)] + ($match === null ? [] : ['match' => $match]);
+    }
+
+    /** Exact source subject and sender are independent evidence. Return a
+     * bounded union in rank order, never mutate or authorize outside the
+     * existing customer/root-order scope. Internal notifications may use
+     * company addresses; do not suggest all orders sharing that address. */
+    private function recommend($orders, $links, User $user, array $mail): array
+    {
+        $from = trim((string) ($mail['from'] ?? ''));
+        if (preg_match('/^[^<>]*<([^<>]+)>$/D', $from, $matched)) {
+            $from = trim($matched[1]);
+        }
+        $email = filter_var($from, FILTER_VALIDATE_EMAIL) ? mb_strtolower($from) : null;
+        $domain = $email === null ? '' : substr(strrchr($email, '@'), 1);
+        if ($domain === 'beyourlover.com' || str_ends_with($domain, '.beyourlover.com')) {
+            $email = null;
+        }
+        // Title, not arbitrary tracking numbers, prices or SKU digits in body.
+        $subject = mb_substr((string) ($mail['subject'] ?? ''), 0, 1000);
+        preg_match_all('/(?<![\pL\pN])#?([a-z0-9]+(?:-[a-z0-9]+){0,4})(?![\pL\pN])/iu', $subject, $parts);
+        $full = [];
+        $numbers = [];
+        foreach (array_slice($parts[1] ?? [], 0, 100) as $part) {
+            if (strlen($part) > 80 || ! preg_match_all('/(?:^|-)[ck]?([0-9]{4,12})(?=-|$)/i', $part, $digits)) {
+                continue;
+            }
+            $full[] = strtolower($part);
+            // A prefixed multi-segment number such as 007-0910-40414 uses
+            // the longest significant numeric segment (last on a tie).
+            $best = '';
+            foreach ($digits[1] as $digit) {
+                if (strlen($digit) >= strlen($best)) {
+                    $best = $digit;
+                }
+            }
+            $numbers[] = $best;
+        }
+        $full = array_slice(array_values(array_unique($full)), 0, 20);
+        $numbers = array_slice(array_values(array_unique($numbers)), 0, 20);
+        if (! $numbers && $email === null) {
+            return [];
+        }
+        $base = (clone $orders)->whereNotIn('id', (clone $links)->select('object_id'));
+        $numberFilter = static function ($q) use ($full, $numbers) {
+            if ($full) {
+                $q->whereIn(DB::raw('LOWER(external_order_number)'), $full);
+            }
+            foreach ($numbers as $token) {
+                foreach (['', 'c', 'k'] as $prefix) {
+                    $value = $prefix.$token;
+                    $q->orWhereRaw('LOWER(external_order_number) = ?', [$value])
+                        ->orWhereRaw('LOWER(external_order_number) LIKE ?', [$value.'-%'])
+                        ->orWhereRaw('LOWER(external_order_number) LIKE ?', ['%-'.$value])
+                        ->orWhereRaw('LOWER(external_order_number) LIKE ?', ['%-'.$value.'-%']);
+                }
+            }
+        };
+        $emailFilter = static fn ($q) => $q->whereHas('customer', fn ($c) => $c->whereRaw('LOWER(email) = ?', [$email]))
+            ->orWhereHas('address', fn ($a) => $a->whereRaw('LOWER(email) = ?', [$email]));
+        $result = [];
+        $seen = [];
+        $append = function ($query, string $match, bool $rankExact) use (&$result, &$seen, $full, $user) {
+            if (count($result) >= 20) {
+                return;
+            }
+            $query->whereNotIn('id', $seen);
+            if ($rankExact && $full) {
+                $query->orderByRaw('CASE WHEN LOWER(external_order_number) IN ('.implode(',', array_fill(0, count($full), '?')).') THEN 0 ELSE 1 END', $full);
+            }
+            foreach ($query->latest('order_date')->orderByDesc('id')->limit(20 - count($result))->get() as $order) {
+                $seen[] = $order->id;
+                $result[] = $this->project($order, $user, $match);
+            }
+        };
+        if ($numbers && $email !== null) {
+            $append((clone $base)->where($numberFilter)->where($emailFilter), 'exact_order_and_sender', true);
+        }
+        if ($numbers) {
+            $append((clone $base)->where($numberFilter), 'exact_order_number', true);
+        }
+        if ($email !== null) {
+            $append((clone $base)->where($emailFilter), 'exact_sender_email', false);
+        }
+
+        return $result;
     }
 }

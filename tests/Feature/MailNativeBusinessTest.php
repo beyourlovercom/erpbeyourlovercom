@@ -51,12 +51,16 @@ final class MailNativeBusinessTest extends TestCase
             $e => ['id' => $e, 'folder' => 'inbox', 'from' => 'other@example.invalid', 'subject' => 'Shipping update #58241', 'text' => 'Independent', 'reply_target' => null, 'reply_target_error' => 'reply_target_ambiguous', 'sort_at' => 400],
         ];
         $ghost = false;
+        $sourceReads = 0;
+        $settingsReads = 0;
         Http::preventStrayRequests();
-        Http::fake(function ($req) use ($a, $b, $c, $d, $e, $vita, $rows, &$ghost) {
+        Http::fake(function ($req) use ($a, $b, $c, $d, $e, $vita, $rows, &$ghost, &$sourceReads, &$settingsReads) {
             if (! $req->hasHeader('X-BYL-Actor', 'erp-'.$vita->id)) {
                 return Http::response([], 403);
             }
             if (str_ends_with($req->url(), '/settings')) {
+                $settingsReads++;
+
                 return Http::response(['mailboxes' => [['id' => $a, 'address' => 'support@beyourlover.com', 'enabled' => true, 'read' => true]]]);
             }
             if (str_ends_with($req->url(), '/folders/all_mail/search')) {
@@ -75,6 +79,8 @@ final class MailNativeBusinessTest extends TestCase
             }
             foreach ($rows as $id => $row) {
                 if (str_ends_with($req->url(), '/messages/'.$id)) {
+                    $sourceReads++;
+
                     return Http::response($row);
                 }
             }
@@ -104,8 +110,20 @@ final class MailNativeBusinessTest extends TestCase
         $ghost = false;
         [$status,$body] = $call($id($b).'/byl-orders', 'POST', ['op' => 'recommend']);
         $this->assertSame(200, $status);
-        $this->assertSame([$order], array_column($body['orders'], 'id'));
-        $this->assertSame([], $call($id($e).'/byl-orders', 'POST', ['op' => 'recommend'])[1]['orders']);
+        $this->assertSame([$order, $other], array_column($body['orders'], 'id'));
+        $this->assertSame(['exact_order_and_sender', 'exact_sender_email'], array_column($body['orders'], 'match'));
+        $this->assertSame([$order], array_column($call($id($e).'/byl-orders', 'POST', ['op' => 'recommend'])[1]['orders'], 'id'));
+        $sourceReads = $settingsReads = 0;
+        [$overviewStatus,$overview] = $call($id($b).'/byl-business-overview');
+        $this->assertSame(200, $overviewStatus);
+        $this->assertSame('ready', $overview['orders']['state']);
+        $this->assertSame('ready', $overview['recommend']['state']);
+        $this->assertSame([$order, $other], array_column($overview['recommend']['items'], 'id'));
+        $this->assertSame('ready', $overview['tickets']['state']);
+        $this->assertTrue($overview['tickets']['manualCreateEnabled']);
+        $this->assertSame(1, $sourceReads, 'one canonical original body read');
+        $this->assertSame(1, $settingsReads, 'one exact source mailbox grant read');
+        $this->assertSame([$order], array_column($call($id($b).'/byl-orders', 'POST', ['op' => 'search', 'query' => '58241'])[1]['orders'], 'id'));
         $this->assertDatabaseCount('mail_business_links', 0);
         // SQLite normally erases FOR UPDATE; emulate the real MySQL
         // READ ONLY rejection while preserving the exact controller.
@@ -162,6 +180,7 @@ final class MailNativeBusinessTest extends TestCase
         $this->assertSame(403, $call($id($b), 'PATCH', ['folder' => 'Archive'])[0]); // canonical archive mutation is not authorized.
         config(['mail-native.business_enabled' => false]);
         $this->assertSame(403, $call($id($b).'/byl-orders', 'POST', ['op' => 'recommend'])[0]);
+        $this->assertSame(403, $call($id($b).'/byl-business-overview')[0]);
         $this->assertSame(403, $call('/api/send', 'POST', [])[0]);
     }
 }
