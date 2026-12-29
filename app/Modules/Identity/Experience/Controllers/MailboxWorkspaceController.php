@@ -22,6 +22,9 @@ final class MailboxWorkspaceController
     public function home(Request $request): Response
     {
         $user = $this->internalUser($request);
+        if ($request->path() === 'mail' && !$request->has('view') && \App\Modules\Identity\Application\MailNativeSession::origin() && \App\Modules\Identity\Application\MailNativeSession::permits($user)) {
+            return app(MailNativeGatewayController::class)->launch($request);
+        }
         $canSwitch = SupportTriageAccess::canSwitch($user);
         $directory = $request->query('view') === 'mailboxes';
         abort_if($directory && ! $canSwitch, 403);
@@ -75,6 +78,12 @@ final class MailboxWorkspaceController
             ->toResponse($request)->header('Cache-Control', 'no-store, private');
     }
 
+    /** Native mail reader reuses the exact existing per-actor mailbox directory. */
+    public function nativeDirectoryRows(User $user): array
+    {
+        return $this->directoryRows($user);
+    }
+
     private function directoryRows(User $user): array
     {
         $regular = $this->gateway->workspaceEnabled($user);
@@ -124,6 +133,13 @@ final class MailboxWorkspaceController
             $row['support_readonly'] = true;
             $row['support_sync'] = $this->gateway->supportWorkspaceEnabled($request->user(), $mailbox)
                 && ($result['data']['support_sync'] ?? false) === true;
+        }
+        $source=$request->query('message');
+        if(config('mail-native.business_enabled')===true&&$request->query('view')!=='legacy'&&is_string($source)
+            &&preg_match('/^[a-f0-9]{32}$/D',$source)
+            && \App\Modules\Identity\Application\MailNativeSession::origin()
+            && \App\Modules\Identity\Application\MailNativeSession::permits($request->user())){
+            return app(MailNativeGatewayController::class)->launch($request,$mailbox.'~'.$source.'~inbox');
         }
         return \Inertia\Inertia::render('Identity/Account/MailWorkspace', [
             'account' => array_intersect_key($row, array_flip(['id','address','manage','send','sync_days','enabled','support_readonly','support_sync','send_address'])),

@@ -162,6 +162,7 @@ const props = withDefaults(defineProps<{
   order: Order
   deliveryTracking?: TrackingParcel[]
   ticketWorkbenchUrl?: string | null
+  nativeMailLinks?: {id:string;subject:string;url:string}[]
   orderNavigation?: { previous_url: string | null; next_url: string | null }
   inventoryAvailability?: Record<number, Availability[]>
   packagingReferences?: Record<number, PackagingReference>
@@ -1248,6 +1249,10 @@ onBeforeUnmount(() => {
             <p v-if="editMode" class="erp-form-subtitle">{{ isDerivedOrder ? (canEditReplacementItems ? '可调整未提交仓库的补发商品及收件地址；不改变原订单及销售金额。' : '子订单仅编辑收件与地址；SKU、金额及履约信息保持不变。') : '人工确认后可直接保存商品变更。' }}</p>
           </div>
           <div class="erp-form-header-actions page-header-actions">
+            <details v-if="nativeMailLinks?.length" class="erp-btn erp-btn-secondary">
+              <summary>关联邮件（{{nativeMailLinks.length}}）</summary>
+              <div class="grid gap-2 mt-2"><a v-for="mail in nativeMailLinks" :key="mail.id" :href="mail.url" target="_blank" rel="noopener noreferrer">{{mail.subject||'(无主题)'}}</a></div>
+            </details>
             <Link v-if="ticketWorkbenchUrl" :href="ticketWorkbenchUrl" class="erp-btn erp-btn-secondary">关联工单</Link>
             <div class="ord-adjacent-navigation" role="group" aria-label="订单快速切换">
               <button type="button" class="erp-btn erp-btn-secondary ord-nav-icon-btn" data-testid="order-previous"

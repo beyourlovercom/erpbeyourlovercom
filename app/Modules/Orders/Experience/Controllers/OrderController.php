@@ -473,9 +473,10 @@ final class OrderController
         KolOrderAccessScope::authorize($request->user(), $target);
 
         if ($request->expectsJson() && $request->query('preview') === '1') {
-            abort_unless($order->archived_at === null && in_array($order->order_kind, [OrderKind::Customer, OrderKind::KolFulfillment], true), 404);
+            abort_unless($order->archived_at === null && $target->archived_at === null
+                && in_array($target->order_kind, [OrderKind::Customer, OrderKind::KolFulfillment], true), 404);
             return response()->json(app(\App\Modules\Orders\Application\OrderQuickViewProjection::class)
-                ->for($request->user(), $order, $this->statusLabel($order->order_status->value), $this->sourceLabel($order->source_type)))
+                ->for($request->user(), $order, $this->statusLabel($order->order_status->value), $this->sourceLabel($order->source_type), $target))
                 ->header('Cache-Control', 'private, no-store');
         }
 
@@ -525,6 +526,7 @@ final class OrderController
                 && $order->archived_at === null && $authority->archived_at === null
                 && ! $authority->isOperationallyArchived(),
             'orderNavigation' => $this->adjacentOrderNavigation($request, $order),
+            'nativeMailLinks' => config('mail-native.business_enabled')===true?app(\App\Modules\Identity\Application\MailNativeBusiness::class)->orderBacklinks($request->user(),(int)$order->id):[],
             'ticketWorkbenchUrl' => \App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess::orderAllowed($request->user(), $order) ? route('ticket-os.index', ['order' => $order->id]) : null,
             'wooAdminEditUrl' => $isDerived ? null : $this->wooAdminLink->forOrder($order),
             'inventoryAvailability' => $inventoryAvailability,

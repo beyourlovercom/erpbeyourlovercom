@@ -7,6 +7,7 @@ use App\Modules\Logistics\Infrastructure\SpeedaDeliveryEvidenceGateway;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 final class SyncSpeedaDeliveryCommand extends Command
@@ -55,7 +56,7 @@ final class SyncSpeedaDeliveryCommand extends Command
                 $q->whereIn('s.id', $ids);
             }
             $selected = $q->orderBy('s.id')->limit(25)->get(['s.id','s.tracking_number']);
-            $counts = ['selected' => count($selected), 'change' => 0, 'noop' => 0, 'blocked' => 0, 'applied' => 0, 'failed' => 0, 'not_due' => 0];
+            $counts = ['selected' => count($selected), 'change' => 0, 'noop' => 0, 'blocked' => 0, 'applied' => 0, 'failed' => 0, 'not_due' => 0, 'non_delivery' => 0, 'unknown_status' => 0, 'invalid_date' => 0, 'not_registered' => 0, 'reasons' => []];
             if (! $scheduled && count($selected) !== count($ids)) {
                 $counts['blocked'] += count($ids) - count($selected);
             }
@@ -67,9 +68,23 @@ final class SyncSpeedaDeliveryCommand extends Command
                     $preview = $service->preview((int) $id, true);
                     $decision = $preview['decision'] ?? 'blocked';
                     if (! in_array($decision, ['change', 'noop'], true) || ($preview['source']['source'] ?? '') !== 'speeda_hualei_api') {
-                        $counts['blocked']++;
+                        $reason = match ($preview['reason'] ?? null) {
+                            'speeda_non_delivery_status' => 'non_delivery',
+                            'speeda_unknown_status' => 'unknown_status',
+                            'speeda_invalid_date' => 'invalid_date',
+                            'aftership_tracking_not_registered' => 'not_registered',
+                            'speeda_existing_manual_evidence' => 'manual_evidence_preserved',
+                            'speeda_delivered_regression' => 'delivered_evidence_preserved',
+                            'speeda_stale_checkpoint' => 'stale_checkpoint',
+                            default => 'source_or_scope_mismatch',
+                        };
+                        if (in_array($reason, ['non_delivery', 'unknown_status', 'invalid_date', 'not_registered'], true)) {
+                            $counts[$reason]++;
+                        } else {
+                            $counts['blocked']++;
+                        }
+                        $counts['reasons'][$reason] = ($counts['reasons'][$reason] ?? 0) + 1;
                         if ($scheduled && $this->option('apply')) Cache::put($dueKey, true, now()->addHour());
-                        $this->warn('shipment_id='.$id.' reason='.($preview['reason'] ?? 'SPEEDA_SOURCE_MISMATCH'));
 
                         continue;
                     }
@@ -88,15 +103,40 @@ final class SyncSpeedaDeliveryCommand extends Command
                 } catch (Throwable $e) {
                     $counts['failed']++;
                     if ($scheduled && $this->option('apply')) Cache::put($dueKey, true, now()->addHour());
-                    $this->warn('shipment_id='.$id.' SPEEDA_SYNC_FAILED '.get_class($e));
+                    $reason = match ($e->getMessage()) {
+                        'SPEEDA_TRACKING_HTTP_FAILED' => 'tracking_http_failed',
+                        'SPEEDA_TRACKING_INVALID_RESPONSE' => 'tracking_invalid_response',
+                        'SPEEDA_TRACKING_NOT_AUTHORIZED' => 'tracking_not_authorized',
+                        default => $e instanceof \Illuminate\Http\Client\ConnectionException
+                            ? 'tracking_connection_failed' : 'evidence_processing_failed',
+                    };
+                    $counts['reasons'][$reason] = ($counts['reasons'][$reason] ?? 0) + 1;
                 }
             }
-            if ($scheduled) {
+            $due = $counts['selected'] - $counts['not_due'];
+            $counts['outcome'] = match (true) {
+                $due > 0 && $counts['failed'] === $due => 'failed',
+                $counts['failed'] > 0 => 'partial_failure',
+                ($counts['blocked'] || $counts['unknown_status'] || $counts['invalid_date']) > 0 => 'unresolved_evidence',
+                default => 'completed',
+            };
+            if ($scheduled && $this->option('apply')) {
                 Cache::put($cursorKey, count($selected) < 25 ? 0 : $selected->max('id'), now()->addDays(7));
+                $hasWarnings = $counts['failed'] || $counts['blocked'] || $counts['unknown_status'] || $counts['invalid_date'];
+                // The scheduler discards BOTH stdout and stderr. Use the existing rotating
+                // daily file channel explicitly, even when the application default is stderr.
+                // Only bounded, identifier-free counters and allowlisted reason codes are written.
+                Log::channel('daily')->log($hasWarnings ? 'warning' : 'info', 'speeda.delivery_evidence.poll', $counts);
             }
             $this->line(json_encode($counts, JSON_THROW_ON_ERROR));
 
-            return ($counts['failed'] || $counts['blocked']) ? self::FAILURE : self::SUCCESS;
+            if (! $scheduled) {
+                return ($counts['failed'] || $counts['blocked'] || $counts['non_delivery'] || $counts['unknown_status']
+                    || $counts['invalid_date'] || $counts['not_registered']) ? self::FAILURE : self::SUCCESS;
+            }
+            // Return a real error only after all candidate rows have been independently processed.
+            // Unclassified evidence is surfaced as unresolved; no status is fabricated.
+            return $counts['failed'] ? self::FAILURE : self::SUCCESS;
         } finally {
             $lock->release();
         }

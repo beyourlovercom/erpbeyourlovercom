@@ -1,0 +1,12 @@
+<?php
+
+return [
+    'send_enabled' => env('ANDY_MAIL_NATIVE_SEND_ENABLED', false),
+    'business_enabled' => env('ANDY_MAIL_NATIVE_BUSINESS_ENABLED', false),
+    'enabled' => env('ANDY_MAIL_NATIVE_ENABLED', false),
+    'transport_verified' => env('ANDY_MAIL_NATIVE_TRANSPORT_VERIFIED', false),
+    'public_origin' => env('ANDY_MAIL_NATIVE_ORIGIN', 'https://mail.beyourlover.com'),
+    'cache_store' => env('ANDY_MAIL_NATIVE_CACHE_STORE', 'redis'),
+    // Destination-local bindings: login => ['erp_user_id' => immutable ID, 'password_hash' => independent hash].
+    'bindings' => json_decode((string) env('ANDY_MAIL_NATIVE_BINDINGS', '{}'), true) ?: [],
+];

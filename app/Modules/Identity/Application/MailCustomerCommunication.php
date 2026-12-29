@@ -158,6 +158,6 @@ final class MailCustomerCommunication
         return ['status'=>200,'data'=>['items'=>$d['items'],'member_ids'=>$members,'all_member_ids'=>$all,'total'=>count($members),'next'=>$next,
             'choices'=>array_keys($choices),'address'=>$selected,'outgoing'=>$cards,'order_options'=>array_values($orderOptions),
             'complete'=>$d['customer_complete']&&$senderAvailable,'reason'=>$senderAvailable?($d['customer_reason']??null):'sender_unavailable',
-            'sender_recent_only'=>$this->outbox->applies($actor,$mailbox)]];
+            'sender_recent_only'=>$this->outbox->applies($actor,$mailbox),'archive_links'=>$receiptLinks]];
     }
 }

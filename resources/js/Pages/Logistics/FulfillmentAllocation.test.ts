@@ -24,6 +24,8 @@ vi.mock('../../Layouts/AuthenticatedLayout.vue', () => ({
 }))
 // The read-only price panel has its own focused tests; isolate existing submission fetch contracts.
 vi.mock('../../Components/Logistics/AllocationRatePreview.vue', () => ({default:{template:'<div data-testid="allocation-rate-preview" />'}}))
+vi.mock('../../Components/Orders/OrderQuickView.vue',()=>({default:{props:['path','number'],emits:['close'],template:`<div data-testid="quick-view-stub" :data-path="path"><span>{{number}}</span><button data-testid="quick-view-close" @click="$emit('close')">关闭快看</button></div>`}}))
+
 vi.mock('../../Components/DataGrid/GlobalGrid.vue', () => ({
   __esModule: true,
   default: {
@@ -391,6 +393,11 @@ describe('Vita Fulfillment Allocation V1.1', () => {
     expect(document.body.textContent).toContain('SKU 履约分配')
     expect(document.body.textContent).toContain('先确认发货仓，再确认物流商')
     expect(document.body.textContent).toContain('当前将生成 2 个履约订单')
+    const disclosure=document.body.querySelector<HTMLDetailsElement>('[data-testid="fulfillment-groups-disclosure"]')!
+    expect(disclosure.open).toBe(false)
+    disclosure.open=true
+    expect(disclosure.open).toBe(true)
+
     expect(document.body.textContent).toContain('007-0911-40414A')
     expect(document.body.textContent).toContain('007-0911-40414B')
     expect(document.body.textContent).toContain('USPS / 美国邮政')
@@ -399,6 +406,22 @@ describe('Vita Fulfillment Allocation V1.1', () => {
     expect(optionTexts).toContain('中国工厂')
     expect(optionTexts).toContain('美西MorePlus')
     expect(optionTexts.join(' ')).not.toContain('007')
+  })
+
+  it('hides single fulfillment, opens the canonical right quick view, and preserves allocation state', async()=>{
+    const single={...manualOrder,item_count:1,items:[itemA]}
+    const wrapper=mountPage({...props,orders:{...props.orders,data:[single],total:1}})
+    await wrapper.findAll('button').find(button=>button.text()==='查看方案')!.trigger('click')
+    await flushPromises()
+    const dialog=document.body.querySelector('.plan-modal')!
+    const select=dialog.querySelector<HTMLSelectElement>('.primary-allocation tbody tr select')!
+    select.value='FACTORY';select.dispatchEvent(new Event('change',{bubbles:true}));await flushPromises()
+    expect(dialog.querySelector('[data-testid="fulfillment-groups-disclosure"]')).toBeNull()
+    ;(dialog.querySelector('[data-testid="allocation-order-quick-view"]') as HTMLButtonElement).click();await flushPromises()
+    expect(document.body.querySelector('[data-testid="quick-view-stub"]')?.getAttribute('data-path')).toBe('/orders/'+single.id)
+    ;(document.body.querySelector('[data-testid="quick-view-close"]') as HTMLButtonElement).click();await flushPromises()
+    expect(dialog.querySelector<HTMLSelectElement>('.primary-allocation tbody tr select')?.value).toBe('FACTORY')
+    expect(document.body.querySelector('[data-testid="quick-view-stub"]')).toBeNull()
   })
 
   it('previews A/B/C grouping for three independent warehouse sources', async () => {
@@ -1106,6 +1129,14 @@ it('reuses the full allocation dialog for review with immutable submitted choice
   const dialog=document.body.querySelector('[data-testid="cost-review-dialog"]')!
   expect(dialog).not.toBeNull()
   expect(dialog.textContent).toContain('SKU 履约分配')
+  expect(dialog.querySelector('[data-testid="fulfillment-groups-disclosure"]')).toBeNull()
+  const quick=dialog.querySelector<HTMLButtonElement>('[data-testid="allocation-order-quick-view"]')!
+  quick.click();await flushPromises()
+  expect(document.body.querySelector('[data-testid="quick-view-stub"]')?.getAttribute('data-path')).toBe('/orders/'+reviewed.id)
+  ;(document.body.querySelector('[data-testid="quick-view-close"]') as HTMLButtonElement).click();await flushPromises()
+  expect(document.body.querySelector('[data-testid="quick-view-stub"]')).toBeNull()
+  expect(document.body.querySelector('[data-testid="cost-review-dialog"]')).not.toBeNull()
+
   expect(dialog.textContent).toContain('MF414A-ACTUAL')
   expect(dialog.textContent).toContain('SD经济挂号-带电')
   expect(dialog.textContent).toContain('123 West Test Ave')
