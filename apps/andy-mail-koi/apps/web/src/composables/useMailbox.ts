@@ -1188,7 +1188,9 @@ export function useMailbox() {
   }
 
   function openComposeDialog() {
-    const accountId = selectedAccountId.value ?? accounts.value[0]?.id
+    const selected=accounts.value.find(a=>a.id===selectedAccountId.value&&a.access?.canSend)
+    const accountId=selected?.id??accounts.value.find(a=>a.access?.canSend)?.id
+    if(!accountId)return
     void router.push({
       name: 'compose',
       query: {

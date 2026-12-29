@@ -35,7 +35,9 @@ final class MailNativeReadProjection
             if (($row['enabled'] ?? false) !== true || ! preg_match('/\A[a-f0-9]{32}\z/D', (string) ($row['id'] ?? ''))) {
                 continue;
             }
-            $send = app(MailNativeCanonicalSender::class)->allowed($actor, $row['id']);
+            $sender = app(MailNativeCanonicalSender::class);
+            $send = $sender->allowed($actor, $row['id']);
+            $generic = $send ? $sender->genericProfile($actor, $row['id']) : null;
             // Existing authorized legacy composer remains available without
             // silently widening the frozen native sender role.
             $legacyUrl = ($row['legacy_send'] ?? false) === true
@@ -46,7 +48,8 @@ final class MailNativeReadProjection
                 $legacyUrl = MailNativeSession::ERP_ORIGIN.'/exmail/greta';
             }
 
-            $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'bylSenderAddress' => $send ? VitaSupportOutbox::ADDRESS : null, 'bylLegacyComposeUrl' => $legacyUrl, 'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0,
+            $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'bylSenderAddress' => $send ? ($generic['address'] ?? VitaSupportOutbox::ADDRESS) : null,
+                'bylComposeCapabilities' => ['attachments' => $generic !== null, 'inlineImages' => ($generic['inlineImages'] ?? false) === true, 'multipleRecipients' => $generic !== null], 'bylLegacyComposeUrl' => $legacyUrl, 'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0,
                 'syncEnabled' => false, 'idleEnabled' => false, 'bylSyncFolders' => $row['sync_folders'] ?? [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => MailNativeBusiness::allowed($actor, $row['id']) && app(MailCenterStatus::class)->enabled($actor, $row['id']), 'canSend' => $send, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 

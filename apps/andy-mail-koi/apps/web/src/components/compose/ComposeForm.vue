@@ -18,6 +18,7 @@ const props = defineProps<{
   templates: MailTemplateItem[]
   isSavingDraft: boolean
   isSending: boolean
+  addInlineImage?:(file:File)=>Promise<ComposeState['attachments'][number]|null>
 }>()
 
 const emit = defineEmits<{
@@ -34,6 +35,18 @@ const emit = defineEmits<{
   retryAttachment: [index: number]
 }>()
 
+const genericCompose=computed(()=>props.composeAccount?.bylComposeCapabilities?.multipleRecipients===true)
+const attachmentAllowed=computed(()=>props.composeAccount?.bylComposeCapabilities?.attachments===true)
+const inlinePreviews=computed(()=>Object.fromEntries(compose.value.attachments.filter(a=>a.cid).map(a=>[a.cid!,a.contentBase64?'data:'+a.contentType+';base64,'+a.contentBase64:compose.value.draftId&&a.id?'/api/drafts/'+compose.value.draftId+'/inline/'+a.id:''])))
+async function pasteInline(event:ClipboardEvent){
+  const files=Array.from(event.clipboardData?.items??[]).filter(x=>x.kind==='file').map(x=>x.getAsFile()).filter((x):x is File=>!!x)
+  if(!files.length)return
+  event.preventDefault();event.stopPropagation()
+  if(!props.composeAccount?.bylComposeCapabilities?.inlineImages||!props.addInlineImage){showToast('当前发件身份不允许内嵌图片，未上传文件。',{type:'error'});return}
+  const source=compose.value
+  for(const file of files){const a=await props.addInlineImage(file);if(a?.cid&&compose.value===source)richTextEditor.value?.insertInlineRaster(a.cid,a.filename)}
+}
+function removeExactAttachment(index:number){const a=compose.value.attachments[index];if(a?.cid)richTextEditor.value?.removeInlineRaster(a.cid);emit('removeAttachment',index)}
 const focusedRecipientField = ref<'to' | 'cc' | 'bcc'>('to')
 const showCcField = ref(false)
 const isEditorExpanded = ref(false)
@@ -448,15 +461,19 @@ function isValidRecipient(value: string) {
 }
 
 function addRecipientValues(field: RecipientField, values: string[]) {
-  if(field!=='to'||(compose.value.sourceNativeId&&compose.value.kind!=='forward')) return
-  const candidate=values.map(getRecipientEmail).filter(Boolean)
-  if(candidate.length!==1){showToast('当前身份只允许一个收件人',{type:'error'});return}
-  compose.value.to=candidate[0]!
-
+  if(!genericCompose.value){
+    if(field!=='to'||(compose.value.sourceNativeId&&compose.value.kind!=='forward'))return
+    const candidate=values.map(getRecipientEmail).filter(Boolean)
+    if(candidate.length!==1){showToast('当前身份只允许一个收件人',{type:'error'});return}
+    compose.value.to=candidate[0]!;return
+  }
+  const next=[...getRecipientChips(field)]
+  for(const val of values.map(getRecipientEmail).filter(Boolean))if(!next.some(x=>x.toLowerCase()===val.toLowerCase()))next.push(val)
+  compose.value[field]=next.join(', ')
 }
 
 function removeRecipientChip(field: RecipientField, index: number) {
-  if(compose.value.sourceNativeId&&compose.value.kind!=='forward')return
+  if(!genericCompose.value&&compose.value.sourceNativeId&&compose.value.kind!=='forward')return
   const next = getRecipientChips(field)
   next.splice(index, 1)
   compose.value[field] = next.join(', ')
@@ -532,14 +549,15 @@ function hasDraggedFiles(event: DragEvent) {
 function onFormDragEnter(event: DragEvent) {
   if (!hasDraggedFiles(event)) return
   event.preventDefault()
-  if(event.dataTransfer)event.dataTransfer.dropEffect='none'
+  if(event.dataTransfer)event.dataTransfer.dropEffect=attachmentAllowed.value?'copy':'none'
+  if(attachmentAllowed.value){dragDepth++;isDraggingAttachment.value=true}
 }
 
 function onFormDragOver(event: DragEvent) {
   if (!hasDraggedFiles(event)) return
   event.preventDefault()
   if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = 'none'
+    event.dataTransfer.dropEffect = attachmentAllowed.value?'copy':'none'
   }
 }
 
@@ -559,7 +577,7 @@ function onDropAttachments(event: DragEvent) {
   event.preventDefault()
   const files = event.dataTransfer?.files
   if (files?.length) {
-    showToast('当前发件身份不允许附件或内嵌图片，未上传文件。',{type:'error'})
+    if(attachmentAllowed.value)emit('addAttachments',files);else showToast('当前发件身份不允许附件或内嵌图片，未上传文件。',{type:'error'})
   }
 }
 
@@ -660,6 +678,7 @@ function insertSelectedSignature(signature: MailSignatureItem) {
 }
 
 function attachmentStatusLabel(attachment: ComposeState['attachments'][number]) {
+  if(attachment.status==='local')return '待保存'
   if (attachment.status === 'queued') return '等待上传'
   if (attachment.status === 'uploading') return `上传中${attachment.progress ? ` ${attachment.progress}%` : ''}`
   if (attachment.status === 'scanning') return '扫描中'
@@ -761,7 +780,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     @dragenter="onFormDragEnter"
     @dragover="onFormDragOver"
     @dragleave="onFormDragLeave"
-    @drop="onDropAttachments" @paste.capture="event=>{if(Array.from(event.clipboardData?.items??[]).some(item=>item.kind==='file')){event.preventDefault();event.stopPropagation();showToast('当前发件身份不允许内嵌图片，未上传文件。',{type:'error'})}}"
+    @drop="onDropAttachments" @paste.capture="pasteInline"
   >
     <!-- Full-Form Drag & Drop Overlay -->
     <Transition
@@ -789,7 +808,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
       <div class="flex items-center gap-3 py-2.5">
         <span class="w-12 shrink-0 text-xs font-medium text-muted-foreground">发件人</span>
         <div class="min-w-0 flex-1">
-          <Select v-model="composeAccountId">
+          <Select v-model="composeAccountId" :disabled="!!compose.sourceNativeId||!!compose.draftId||compose.attachments.length>0">
             <SelectTrigger class="h-8 border-0 bg-transparent px-1 text-[13px] shadow-none focus:ring-0">
               <div class="flex min-w-0 items-center gap-2">
                 <Mail class="size-3.5 shrink-0 text-muted-foreground" />
@@ -798,7 +817,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             </SelectTrigger>
             <SelectContent class="rounded-xl">
               <SelectGroup>
-                <SelectItem v-for="account in props.accounts" :key="account.id" :value="account.id" class="cursor-pointer rounded-lg">
+                <SelectItem v-for="account in props.accounts.filter(a=>a.access?.canSend)" :key="account.id" :value="account.id" class="cursor-pointer rounded-lg">
                   <div class="min-w-0">
                     <div class="truncate text-xs font-medium">{{ account.bylSenderAddress || account.email }}</div>
                     <div class="truncate text-[11px] text-muted-foreground">{{ account.provider }} · {{ formatAccountStatus(account.status) }}</div>
@@ -810,7 +829,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         </div>
         <div class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
           <button
-            v-if="false"
+            v-if="genericCompose"
             type="button"
             class="rounded px-1.5 py-0.5 transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
             @click="showCcField = true; focusedRecipientField = 'cc'"
@@ -818,7 +837,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             抄送
           </button>
           <button
-            v-if="false"
+            v-if="genericCompose"
             type="button"
             class="rounded px-1.5 py-0.5 transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
             @click="showBccField = true; focusedRecipientField = 'bcc'"
@@ -848,14 +867,14 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             <button
               type="button"
               class="rounded-full text-muted-foreground hover:text-foreground"
-              v-if="!compose.sourceNativeId||compose.kind==='forward'" aria-label="移除收件人"
+              v-if="genericCompose||!compose.sourceNativeId||compose.kind==='forward'" aria-label="移除收件人"
               @click.stop="removeRecipientChip(field.id, index)"
             >
               <X class="size-3" />
             </button>
           </span>
           <input
-            v-model="recipientDrafts[field.id]" :disabled="!!compose.sourceNativeId&&compose.kind!=='forward'"
+            v-model="recipientDrafts[field.id]" :disabled="!genericCompose&&!!compose.sourceNativeId&&compose.kind!=='forward'"
             class="min-w-[160px] flex-1 bg-transparent px-1 py-1 text-[13px] outline-none placeholder:text-muted-foreground/70"
             :placeholder="getRecipientChips(field.id).length ? '' : field.placeholder"
             @focus="focusedRecipientField = field.id"
@@ -1056,7 +1075,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3.5 sm:p-4">
       <RichTextEditor
         ref="richTextEditor"
-        v-model:body-html="compose.bodyHtml"
+        v-model:body-html="compose.bodyHtml" :inline-previews="inlinePreviews"
         v-model:body-text="compose.bodyText"
         class="flex min-h-[260px] flex-1 flex-col"
         :min-height-class="isEditorExpanded ? 'min-h-[260px] flex-1' : 'min-h-[160px] flex-1'"
@@ -1066,8 +1085,10 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         <MailBody :html="compose.quoteHtml||textToHtml(compose.quoteText||'')" compact/>
         <button type="button" class="mt-2 text-xs text-muted-foreground hover:underline" @click="compose.quoteHtml='';compose.quoteText=''">移除引用</button>
       </details>
-      <div v-if="!compose.attachments.length" class="flex items-center gap-2 text-xs text-muted-foreground">
-        <button type="button" disabled aria-label="附件未授权" title="当前发件身份不允许附件或内嵌图片" class="rounded-md p-1 opacity-60"><Paperclip class="size-4" /></button><span>当前发件身份不允许附件或内嵌图片</span>
+      <div class="flex items-center gap-2 text-xs text-muted-foreground">
+        <label v-if="attachmentAllowed" class="cursor-pointer rounded-md p-1 hover:bg-muted" title="添加附件" aria-label="添加附件"><Paperclip class="size-4"/><input type="file" multiple class="sr-only" @change="event=>{const input=event.target as HTMLInputElement;if(input.files?.length)emit('addAttachments',input.files);input.value=''}"/></label>
+        <button v-else type="button" disabled aria-label="附件未授权" title="当前发件身份不允许附件或内嵌图片" class="rounded-md p-1 opacity-60"><Paperclip class="size-4"/></button>
+        <span>{{attachmentAllowed?'附件：最多8个，合计5MiB；拖拽即可添加。':'当前发件身份不允许附件或内嵌图片'}}</span>
       </div>
       <div v-if="compose.attachments.length"
         v-show="!isEditorExpanded || compose.attachments.length"
@@ -1137,7 +1158,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             </div>
             <div class="flex shrink-0 items-center gap-1">
               <button
-                v-if="attachment.id && attachment.status === 'saved'"
+                v-if="false"
                 type="button"
                 class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-amber-600 hover:bg-muted dark:text-amber-400"
                 title="AI 文件检查"
@@ -1169,7 +1190,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
                 <Download class="h-4 w-4" />
               </a>
               <label
-                v-if="attachment.id && attachment.status === 'saved'"
+                v-if="false"
                 class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
                 aria-label="重新上传附件"
                 title="重新上传附件"
@@ -1187,7 +1208,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
               >
                 <RotateCcw class="h-4 w-4" />
               </Button>
-              <Button variant="ghost" size="icon" class="h-8 w-8 rounded-lg" aria-label="移除附件" @click="emit('removeAttachment', index)">
+              <Button variant="ghost" size="icon" class="h-8 w-8 rounded-lg" aria-label="移除附件" @click="removeExactAttachment(index)">
                 <X class="h-4 w-4" />
               </Button>
             </div>

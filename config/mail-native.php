@@ -2,6 +2,7 @@
 
 return [
     'send_enabled' => env('ANDY_MAIL_NATIVE_SEND_ENABLED', false),
+    'generic_send_enabled' => env('ANDY_MAIL_NATIVE_GENERIC_SEND_ENABLED', false),
     'business_enabled' => env('ANDY_MAIL_NATIVE_BUSINESS_ENABLED', false),
     'enabled' => env('ANDY_MAIL_NATIVE_ENABLED', false),
     'transport_verified' => env('ANDY_MAIL_NATIVE_TRANSPORT_VERIFIED', false),

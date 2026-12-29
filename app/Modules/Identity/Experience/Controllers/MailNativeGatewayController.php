@@ -176,11 +176,16 @@ final class MailNativeGatewayController
 
                 return $response;
             }
+            if ($method === 'GET' && preg_match('#\A/api/drafts/([a-f0-9]{32})/inline/([a-f0-9]{32})\z#D', $path, $inline)) {
+                abort_unless(config('mail-native.generic_send_enabled') === true, 403);
+
+                return app(MailNativeDrafts::class)->inline($actor, $inline[1], $inline[2]);
+            }
             if ($path === '/api/drafts' || preg_match('#\A/api/drafts/([a-f0-9]{32})(?:/(send|recover|new))?\z#D', $path, $draftMatch)) {
                 if (config('mail-native.send_enabled') !== true) {
                     return $this->deny(403);
                 }
-                if ($method !== 'GET' && ($request->header('Origin') !== $origin || strlen($request->getContent()) > 550000)) {
+                if ($method !== 'GET' && ($request->header('Origin') !== $origin || strlen($request->getContent()) > (config('mail-native.generic_send_enabled') === true ? 8000000 : 550000))) {
                     return $this->deny(403);
                 }
                 $drafts = app(MailNativeDrafts::class);

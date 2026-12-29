@@ -7,6 +7,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 /** Encrypted, actor-bound UI drafts. Operation metadata fences one call to the authoritative sender. */
@@ -53,19 +54,21 @@ final class MailNativeDrafts
     private function projection(object $row): array
     {
         $content = $this->payload($row);
+        $content['attachments'] = array_map(fn ($a) => ['id' => $a['id'], 'filename' => $a['name'], 'contentType' => $a['mime'] ?? 'application/octet-stream', 'size' => $a['size'],
+            'status' => 'saved', 'cid' => $a['cid'] ?? null, 'inline' => isset($a['cid'])], $content['attachments'] ?? []);
 
         return $content + ['id' => $row->id, 'accountId' => $row->mailbox, 'sourceId' => $row->source_id, 'sourceNativeId' => $row->source_id ? $row->mailbox.'~'.$row->source_id.'~inbox' : null,
             'revision' => (int) $row->revision, 'sendState' => $row->state, 'attachments' => [], 'createdAt' => $row->created_at, 'updatedAt' => $row->updated_at];
     }
 
-    private function validatePayload(array $input): array
+    private function validatePayload(array $input, bool $generic): array
     {
         $v = Validator::make($input, [
             'accountId' => 'required|string|regex:/^[a-f0-9]{32}$/D',
             'sourceNativeId' => 'nullable|string|regex:/^[a-f0-9]{32}~[a-f0-9]{32}~inbox$/D',
             'kind' => 'sometimes|in:compose,reply,forward',
             'revision' => 'nullable|integer|min:0',
-            'to' => 'present|nullable|string|max:254',
+            'to' => $generic ? 'present|nullable|string|max:5200' : 'present|nullable|string|max:254',
             'subject' => 'present|nullable|string|max:250',
             'bodyText' => 'present|nullable|string|max:250000',
             'bodyHtml' => 'nullable|string|max:250000',
@@ -73,14 +76,97 @@ final class MailNativeDrafts
             'quoteText' => 'nullable|string|max:250000',
             'includeSignature' => 'sometimes|boolean',
             // Vita's existing canonical transport explicitly prohibits these.
-            'cc' => 'prohibited', 'bcc' => 'prohibited', 'attachments' => 'prohibited', 'draftAttachmentIds' => 'prohibited',
+            'cc' => $generic ? 'nullable|string|max:5200' : 'prohibited', 'bcc' => $generic ? 'nullable|string|max:5200' : 'prohibited',
+            'attachments' => $generic ? 'sometimes|array|list|max:8' : 'prohibited', 'draftAttachmentIds' => $generic ? 'sometimes|array|list|max:8' : 'prohibited',
+            'attachments.*' => 'array:id,filename,contentBase64,contentType,size,cid,inline',
+            'attachments.*.id' => 'required|string|regex:/^[a-f0-9]{32}$/D',
+            'attachments.*.filename' => 'required|string|max:200', 'attachments.*.contentBase64' => 'required|string|max:6990512',
+            'attachments.*.contentType' => 'required|string|max:120', 'attachments.*.size' => 'required|integer|min:1|max:5242880',
+            'attachments.*.cid' => 'nullable|string|regex:/^byl-[a-f0-9]{32}@inline\\.local$/D',
+            'attachments.*.inline' => 'sometimes|boolean', 'draftAttachmentIds.*' => 'string|distinct|regex:/^[a-f0-9]{32}$/D',
             'scheduledAt' => 'prohibited', 'followUpAt' => 'prohibited', 'from' => 'prohibited', 'sender' => 'prohibited',
         ])->validate();
-        if (! empty($v['to'])) {
+        if ($generic) {
+            $this->addresses($v);
+        } elseif (! empty($v['to'])) {
             abort_unless(filter_var(trim($v['to']), FILTER_VALIDATE_EMAIL), 422);
         }
 
         return $v;
+    }
+
+    private function addresses(array $v): array
+    {
+        $out = [];
+        $seen = [];
+        foreach (['to', 'cc', 'bcc'] as $field) {
+            $values = array_values(array_filter(array_map('trim', preg_split('/[,;]/', (string) ($v[$field] ?? '')) ?: []), fn ($x) => $x !== ''));
+            foreach ($values as $val) {
+                abort_unless(strlen($val) <= 254 && filter_var($val, FILTER_VALIDATE_EMAIL) && ! isset($seen[strtolower($val)]), 422);
+                $seen[strtolower($val)] = true;
+            }
+            $out[$field] = $values;
+        }
+        abort_if(count($seen) > 20, 422);
+
+        return $out;
+    }
+
+    /** Only opaque attachment identities from this exact encrypted draft are
+     * accepted for retained files; no native upload store or parallel queue. */
+    private function attachments(array $input, array $previous, bool $inlineAllowed): array
+    {
+        $old = array_column($previous, null, 'id');
+        $items = [];
+        foreach ($input['draftAttachmentIds'] ?? [] as $id) {
+            abort_unless(isset($old[$id]) && ! isset($items[$id]), 422);
+            $items[$id] = $old[$id];
+        }
+        foreach ($input['attachments'] ?? [] as $a) {
+            $id = $a['id'];
+            $name = $a['filename'];
+            $raw = base64_decode($a['contentBase64'], true);
+            abort_unless(! isset($items[$id]) && ! isset($old[$id]) && $raw !== false && strlen($raw) === $a['size']
+                && strlen($name) <= 200 && ! preg_match('~[[:cntrl:]/\\\\]~u', $name) && ! in_array($name, ['.', '..'], true), 422);
+            $item = ['id' => $id, 'name' => $name, 'data' => base64_encode($raw), 'size' => strlen($raw)];
+            if (($a['inline'] ?? false) === true || isset($a['cid'])) {
+                $magic = ['image/png' => "\x89PNG\r\n\x1a\n", 'image/jpeg' => "\xff\xd8\xff", 'image/gif' => 'GIF8'];
+                $mime = $a['contentType'];
+                $cid = $a['cid'] ?? null;
+                abort_unless($inlineAllowed && is_string($cid) && preg_match('/^byl-[a-f0-9]{32}@inline\.local$/D', $cid) && isset($magic[$mime]) && str_starts_with($raw, $magic[$mime]), 422);
+                $item += ['cid' => $cid, 'mime' => $mime];
+            }
+            $items[$id] = $item;
+        }
+        $cids = array_column($items, 'cid');
+        abort_unless(count($items) <= 8 && array_sum(array_column($items, 'size')) <= 5242880 && count($cids) === count(array_unique($cids)) && ($inlineAllowed || ! $cids), 422);
+
+        return array_values($items);
+    }
+
+    public function inline(User $actor, string $draft, string $part): Response
+    {
+        $row = $this->row($actor, $draft);
+        abort_unless($this->sender->genericProfile($actor, $row->mailbox) !== null, 403);
+        $data = collect($this->payload($row)['attachments'] ?? [])->firstWhere('id', $part);
+        abort_unless(is_array($data) && isset($data['cid'],$data['mime']), 404);
+        $bytes = base64_decode($data['data'], true);
+        abort_unless(is_string($bytes) && strlen($bytes) === $data['size'] && strlen($bytes) <= 5242880, 503);
+
+        return response($bytes, 200, ['Content-Type' => $data['mime'], 'Cache-Control' => 'no-store, private', 'X-Content-Type-Options' => 'nosniff', 'Content-Security-Policy' => "default-src 'none'; sandbox"]);
+    }
+
+    private function boundedSealed(User $actor, object $row, array $contents): string
+    {
+        $sealed = $this->seal($row, $contents);
+        // Bound all opaque draft bytes per actor, including retained files and
+        // unrelated unresolved drafts. Serialize with actor lock so concurrent
+        // editors cannot overrun the ERP PHP memory / encrypted storage budget.
+        $used = (int) DB::table('mail_native_drafts')->where('actor_id', $actor->id)->where('id', '<>', $row->id)
+            ->selectRaw('COALESCE(SUM(LENGTH(sealed)),0) as byte_count')->value('byte_count');
+        abort_unless($used + strlen($sealed) <= 32 * 1024 * 1024, 409, '草稿总存储已达上限，请先处理旧草稿。');
+
+        return $sealed;
     }
 
     public function listing(User $actor): array
@@ -102,31 +188,45 @@ final class MailNativeDrafts
 
     public function save(User $actor, array $input, ?string $id = null): array
     {
-        $v = $this->validatePayload($input);
-        $mailbox = $v['accountId'];
-        $native = $v['sourceNativeId'] ?? null;
+        $mailbox = $input['accountId'] ?? null;
+        abort_unless(is_string($mailbox) && preg_match('/^[a-f0-9]{32}$/D', $mailbox), 422);
         $this->authorized($actor, $mailbox);
+        $generic = $this->sender->genericProfile($actor, $mailbox);
+        $v = $this->validatePayload($input, $generic !== null);
+        $native = $v['sourceNativeId'] ?? null;
         $source = null;
         $target = null;
+        $replyAll = [];
         $kind = $v['kind'] ?? ($native ? 'reply' : 'compose');
         abort_unless(($kind === 'compose') === ($native === null), 422);
         if ($native) {
             [$account,$source,$folder] = $this->reader->exact($actor, $native);
             abort_unless($account['id'] === $mailbox && $folder === 'inbox', 403);
-            $target = $this->reader->detail($actor, $native)['email']['bylReplyTarget'];
+            $detail = $this->reader->detail($actor, $native)['email'];
+            $target = $detail['bylReplyTarget'];
+            $replyAll = $detail['bylReplyAll'] ?? [];
         }
         $to = trim((string) ($v['to'] ?? ''));
         // Reply target is canonical even for incomplete drafts; no fallback to From.
         if ($source && $kind === 'reply') {
-            abort_unless($target && ($to === '' || strcasecmp($target, $to) === 0), 422);
-            $to = $target;
+            abort_unless($target, 422);
+            if ($generic !== null) {
+                $recipients = $this->addresses($v);
+                $allowed = array_map('strtolower', array_merge([$target], $replyAll));
+                abort_unless((! $recipients['to'] || in_array(strtolower($target), array_map('strtolower', $recipients['to']), true)) && ! array_diff(array_map('strtolower', array_merge($recipients['to'], $recipients['cc'])), $allowed), 422);
+                $to = $to === '' ? $target : $to;
+            } else {
+                abort_unless($to === '' || strcasecmp($target, $to) === 0, 422);
+                $to = $target;
+            }
         }
         $contents = ['kind' => $kind, 'to' => $to, 'subject' => (string) ($v['subject'] ?? ''), 'bodyText' => (string) ($v['bodyText'] ?? ''),
             'bodyHtml' => (string) ($v['bodyHtml'] ?? ''),
-            'quoteHtml' => $source ? (string) ($v['quoteHtml'] ?? '') : '', 'quoteText' => $source ? (string) ($v['quoteText'] ?? '') : '', 'includeSignature' => (bool) ($v['includeSignature'] ?? false), 'cc' => '', 'bcc' => ''];
+            'quoteHtml' => $source ? (string) ($v['quoteHtml'] ?? '') : '', 'quoteText' => $source ? (string) ($v['quoteText'] ?? '') : '', 'includeSignature' => (bool) ($v['includeSignature'] ?? false), 'cc' => $generic !== null ? (string) ($v['cc'] ?? '') : '', 'bcc' => $generic !== null ? (string) ($v['bcc'] ?? '') : ''];
         $scope = $this->scope($actor, $mailbox, $source, $kind);
 
-        return DB::transaction(function () use ($actor, $id, $mailbox, $source, $scope, $v, $contents) {
+        return DB::transaction(function () use ($actor, $id, $mailbox, $source, $scope, $v, $contents, $generic) {
+            User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
             $row = $id ? $this->row($actor, $id, true) : ($source ? DB::table('mail_native_drafts')->where('active_scope', $scope)->lockForUpdate()->first() : null);
             if ($row) {
                 abort_unless($row->mailbox === $mailbox && $row->source_id === $source && ($this->payload($row)['kind'] ?? ($source ? 'reply' : 'compose')) === $contents['kind'], 409);
@@ -136,14 +236,20 @@ final class MailNativeDrafts
                 }
                 abort_unless($row->state === 'draft', 409);
                 abort_unless(isset($v['revision']) && (int) $v['revision'] === (int) $row->revision, 409);
-                DB::table('mail_native_drafts')->where('id', $row->id)->update(['sealed' => $this->seal($row, $contents), 'revision' => $row->revision + 1, 'updated_at' => now()]);
+                if ($generic !== null) {
+                    $contents['attachments'] = $this->attachments($v, $this->payload($row)['attachments'] ?? [], $generic['inlineImages']);
+                }
+                DB::table('mail_native_drafts')->where('id', $row->id)->update(['sealed' => $this->boundedSealed($actor, $row, $contents), 'revision' => $row->revision + 1, 'updated_at' => now()]);
             } else {
                 abort_if($id !== null, 404);
                 User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
                 abort_if(DB::table('mail_native_drafts')->where('actor_id', $actor->id)->whereIn('state', ['draft', 'pending', 'uncertain', 'failed'])->whereNotNull('active_scope')->count() >= 30, 409);
                 $row = (object) ['id' => bin2hex(random_bytes(16)), 'actor_id' => $actor->id, 'mailbox' => $mailbox, 'source_id' => $source, 'active_scope' => $scope, 'state' => 'draft', 'revision' => 0];
+                if ($generic !== null) {
+                    $contents['attachments'] = $this->attachments($v, [], $generic['inlineImages']);
+                }
                 try {
-                    DB::table('mail_native_drafts')->insert((array) $row + ['sealed' => $this->seal($row, $contents), 'created_at' => now(), 'updated_at' => now()]);
+                    DB::table('mail_native_drafts')->insert((array) $row + ['sealed' => $this->boundedSealed($actor, $row, $contents), 'created_at' => now(), 'updated_at' => now()]);
                 } catch (QueryException $e) {
                     abort(409);
                 }
@@ -187,7 +293,7 @@ final class MailNativeDrafts
             }
             DB::table('mail_native_drafts')->where('id', $id)->update(['active_scope' => null]);
             $row = (object) ['id' => bin2hex(random_bytes(16)), 'actor_id' => $actor->id, 'mailbox' => $old->mailbox, 'source_id' => $old->source_id, 'active_scope' => $old->active_scope, 'state' => 'draft', 'revision' => 0];
-            DB::table('mail_native_drafts')->insert((array) $row + ['sealed' => $this->seal($row, $content), 'created_at' => now(), 'updated_at' => now()]);
+            DB::table('mail_native_drafts')->insert((array) $row + ['sealed' => $this->boundedSealed($actor, $row, $content), 'created_at' => now(), 'updated_at' => now()]);
 
             return ['draft' => $this->projection($this->row($actor, $row->id))];
         }, 3);
@@ -203,11 +309,23 @@ final class MailNativeDrafts
             }
             abort_unless((int) $row->revision === $revision, 409);
             $content = $this->payload($row);
-            abort_unless(filter_var($content['to'], FILTER_VALIDATE_EMAIL) && trim($content['subject']) !== '' && trim($content['bodyText'].$content['bodyHtml'].($content['quoteText'] ?? '').($content['quoteHtml'] ?? '')) !== '', 422);
+            $generic = $this->sender->genericProfile($actor, $row->mailbox);
+            $address = $this->addresses($content);
+            abort_unless($address['to'] && trim($content['subject']) !== '' && (trim($content['bodyText'].$content['bodyHtml'].($content['quoteText'] ?? '').($content['quoteHtml'] ?? '')) !== '' || ($generic !== null && ! empty($content['attachments']))), 422);
+            if ($generic === null) {
+                abort_unless(count($address['to']) === 1 && ! $address['cc'] && ! $address['bcc'] && empty($content['attachments']), 403);
+            }
             if ($row->source_id) {
                 $detail = $this->reader->detail($actor, $row->mailbox.'~'.$row->source_id.'~inbox')['email'];
                 if (($content['kind'] ?? 'reply') === 'reply') {
-                    abort_unless($detail['bylReplyTarget'] && strcasecmp($detail['bylReplyTarget'], $content['to']) === 0, 422);
+                    $target = $detail['bylReplyTarget'];
+                    abort_unless($target, 422);
+                    if ($generic !== null) {
+                        $allowed = array_map('strtolower', array_merge([$target], $detail['bylReplyAll'] ?? []));
+                        abort_unless(in_array(strtolower($target), array_map('strtolower', $address['to']), true) && ! array_diff(array_map('strtolower', array_merge($address['to'], $address['cc'])), $allowed), 422);
+                    } else {
+                        abort_unless(strcasecmp($target, $content['to']) === 0, 422);
+                    }
                 }
             }
             if (($content['includeSignature'] ?? false) === true) {
@@ -228,6 +346,13 @@ final class MailNativeDrafts
                 $content['bodyText'] .= "\n\n".($content['quoteText'] ?? '');
             }
             abort_unless(strlen($content['bodyHtml']) <= 250000 && strlen($content['bodyText']) <= 250000, 422);
+            if ($generic !== null) {
+                foreach ($content['attachments'] ?? [] as $a) {
+                    if (isset($a['cid'])) {
+                        abort_unless($generic['inlineImages'] && str_contains($content['bodyHtml'], 'cid:'.$a['cid']), 422);
+                    }
+                }
+            }
             $key = bin2hex(random_bytes(32));
             DB::table('mail_native_drafts')->where('id', $id)->update(['state' => 'pending', 'operation_key' => $key, 'revision' => $row->revision + 1, 'updated_at' => now()]);
             $row->operation_key = $key;
@@ -240,7 +365,16 @@ final class MailNativeDrafts
             return $this->read($actor, $id);
         }
         $c = $row->content;
-        $body = ['idempotency_key' => $row->operation_key, 'message' => ['to' => [$c['to']], 'subject' => $c['subject'], 'body' => $c['bodyText']]];
+        $address = $this->addresses($c);
+        $body = ['idempotency_key' => $row->operation_key, 'message' => ['to' => $address['to'], 'subject' => $c['subject'], 'body' => $c['bodyText']]];
+        foreach (['cc', 'bcc'] as $field) {
+            if ($address[$field]) {
+                $body['message'][$field] = $address[$field];
+            }
+        }
+        if (! empty($c['attachments'])) {
+            $body['message']['attachments'] = array_map(fn ($a) => array_intersect_key($a, array_flip(['name', 'data', 'cid', 'mime'])), $c['attachments']);
+        }
         if ($c['bodyHtml'] !== '') {
             $body['message']['body_html'] = $c['bodyHtml'];
         }
