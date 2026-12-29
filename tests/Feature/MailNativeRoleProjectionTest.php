@@ -102,7 +102,7 @@ final class MailNativeRoleProjectionTest extends TestCase
             $reader->ticketDetail($other->fresh(), $id, $ticket);
             $this->fail('Unauthorized ticket detail allowed');
         } catch (HttpExceptionInterface $e) {
-            $this->assertSame(403,$e->getStatusCode());
+            $this->assertSame(403, $e->getStatusCode());
         }
     }
 }

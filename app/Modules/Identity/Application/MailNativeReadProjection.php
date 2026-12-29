@@ -220,10 +220,10 @@ final class MailNativeReadProjection
     public function attachment(User $actor, string $nativeId, string $part): Response
     {
         abort_unless(preg_match('/\A[1-9][0-9]{0,5}\z/D', $part), 404);
-        [$account,$message,$folder] = $this->exact($actor,$nativeId);
+        [$account,$message,$folder] = $this->exact($actor, $nativeId);
         $m = $account['id'];
-        $req = $this->request($actor,$m);
+        $req = $this->request($actor, $m);
 
-        return $this->isGreta($actor,$m) ? $this->greta->attachment($req,$folder,$message,$part) : $this->workspace->attachment($req,$m,$message,$part);
+        return $this->isGreta($actor, $m) ? $this->greta->attachment($req, $folder, $message, $part) : $this->workspace->attachment($req, $m, $message, $part);
     }
 }

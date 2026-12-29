@@ -108,9 +108,9 @@ final class MailNativeGatewayTest extends TestCase
         $available = false;
         $this->assertSame(503, $g->gateway($this->req('/api/accounts', 'GET', [], $erp))->getStatusCode());
         $this->assertSame(404, $g->gateway($this->req('/api/accounts', 'GET', [], $erp, 'https://mail.beyourlover.com', 'erp.beyourlover.com'))->getStatusCode());
-        DB::table('sessions')->where('id',$sid)->delete();
-        $this->assertSame(401,$g->gateway($this->req('/api/accounts','GET',[],$erp))->getStatusCode());
-        $this->assertSame(200,$g->gateway($this->req('/api/auth/me','GET',[],$independent))->getStatusCode());
-        $this->assertDatabaseCount('mail_business_links',1);
+        DB::table('sessions')->where('id', $sid)->delete();
+        $this->assertSame(401, $g->gateway($this->req('/api/accounts', 'GET', [], $erp))->getStatusCode());
+        $this->assertSame(200, $g->gateway($this->req('/api/auth/me', 'GET', [], $independent))->getStatusCode());
+        $this->assertDatabaseCount('mail_business_links', 1);
     }
 }
