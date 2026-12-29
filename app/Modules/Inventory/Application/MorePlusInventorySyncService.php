@@ -10,6 +10,7 @@ use App\Modules\Inventory\Infrastructure\Models\WarehouseInventory;
 use App\Modules\Inventory\Infrastructure\Models\WarehouseInventoryLot;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionInventoryAudit;
 use App\Modules\Products\Infrastructure\Models\Product;
+use App\Modules\Inventory\Infrastructure\UsNyStockClock;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
@@ -232,6 +233,7 @@ final class MorePlusInventorySyncService
         return DB::transaction(function () use ($warehouse, $fresh, $actor): array {
             Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
             $updated = $created = 0;
+            $observedAt = CarbonImmutable::parse($fresh['last_read_captured_at'])->utc();
             $changes = [];
             foreach ($fresh['rows'] as $row) {
                 if ($row['status'] === 'blocked') {
@@ -255,8 +257,7 @@ final class MorePlusInventorySyncService
                 }
                 if ($row['status'] === 'unchanged') {
                     // Verification time is distinct from the last quantity change.
-                    $local->timestamps = false;
-                    $local->update(['provider_stock_synced_at' => now()]);
+                    UsNyStockClock::stamp($local, $observedAt);
                     continue;
                 }
                 // Keep lot, FIFO consumption and P9 historical records unchanged.
@@ -277,20 +278,19 @@ final class MorePlusInventorySyncService
                     $local->update([
                         'quantity_on_hand' => $row['provider_physical'],
                         'provider_available_quantity' => $row['provider_available'],
-                        'provider_stock_synced_at' => now(),
                     ]);
                     $updated++;
                 } else {
-                    WarehouseInventory::query()->create([
+                    $local = WarehouseInventory::query()->create([
                         'warehouse_id' => $warehouse->id,
                         'product_id' => $row['product_id'],
                         'quantity_on_hand' => $row['provider_physical'],
                         'quantity_reserved' => 0,
                         'provider_available_quantity' => $row['provider_available'],
-                        'provider_stock_synced_at' => now(),
                     ]);
                     $created++;
                 }
+                UsNyStockClock::stamp($local, $observedAt);
             }
             $absentZeroed = 0;
             if ($fresh['absent_zero_eligible']) {
@@ -317,8 +317,8 @@ final class MorePlusInventorySyncService
                     $local->update([
                         'quantity_on_hand' => 0,
                         'provider_available_quantity' => 0,
-                        'provider_stock_synced_at' => now(),
                     ]);
+                    UsNyStockClock::stamp($local, $observedAt);
                     $updated++;
                     $absentZeroed++;
                 }
