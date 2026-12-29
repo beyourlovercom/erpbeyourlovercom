@@ -15,6 +15,7 @@ const labels: Record<string, string> = {
   'order.created': '创建订单',
   'order.inbound_created': '同步并创建订单',
   'order.inbound_updated': '更新同步订单信息',
+  'order.website_refresh': '手动更新网站信息',
   'order.inbound_items_conflict_preserved': '同步时保留人工修改的商品',
   'order.updated': '修改订单信息',
   'order.contact_changed': '修改订单联络人',

@@ -27,12 +27,15 @@ use App\Modules\Logistics\Application\OverseaWarehouseReviewService;
 use App\Modules\Logistics\Application\ParentFulfillmentReallocationService;
 use App\Modules\Logistics\Application\PendingAllocationEntryPolicy;
 use App\Modules\Logistics\Application\ShipmentCompletionSemantics;
+use App\Modules\Logistics\Application\TrackingProgress;
 use App\Modules\Logistics\Application\UnsubmittedFulfillmentEvidence;
 use App\Modules\Logistics\Application\WarehouseSkuPresentation;
 use App\Modules\Orders\Application\Amazon\AmazonFbmAdapter;
 use App\Modules\Orders\Application\ChunyiWorkspaceQuote;
 use App\Modules\Orders\Application\CollaborationShipmentTracking;
 use App\Modules\Orders\Application\DomesticShippingHold;
+use App\Modules\Orders\Application\Inbound\WooCommerceInboundService;
+use App\Modules\Orders\Application\Inbound\WooOrderManualSyncAccess;
 use App\Modules\Orders\Application\KolOrderAccessScope;
 use App\Modules\Orders\Application\ManualOrderItemAmendment;
 use App\Modules\Orders\Application\OrderAuxiliaryStatusService;
@@ -514,7 +517,7 @@ final class OrderController
                 && $order->order_status->value !== 'cancelled',
             'contactOptions' => $canEditContact ? OrderContactPolicy::manualOptions() : [],
             'order' => $this->orderData($order, collaboration: $isVisibleCollaboration),
-            'deliveryTracking' => \App\Modules\Logistics\Application\TrackingProgress::detail($order),
+            'deliveryTracking' => TrackingProgress::detail($order),
             'warehouseRouteOptions' => app(OrderWarehouseRouting::class)->options(),
             'canEditWarehouseRoute' => ! $order->isOperationallyArchived() && $order->archived_at === null
                 && OrderLogisticsAuthority::allows($request->user()),
@@ -529,6 +532,9 @@ final class OrderController
             'nativeMailLinks' => config('mail-native.business_enabled')===true?app(\App\Modules\Identity\Application\MailNativeBusiness::class)->orderBacklinks($request->user(),(int)$order->id):[],
             'ticketWorkbenchUrl' => \App\Modules\Support\Application\TicketOS\TicketWorkbenchAccess::orderAllowed($request->user(), $order) ? route('ticket-os.index', ['order' => $order->id]) : null,
             'wooAdminEditUrl' => $isDerived ? null : $this->wooAdminLink->forOrder($order),
+            'canRefreshWebsite' => ! $isDerived
+                && app(WooOrderManualSyncAccess::class)->allows($request->user())
+                && app(WooCommerceInboundService::class)->existingReference($order) !== null,
             'inventoryAvailability' => $inventoryAvailability,
             'allocationUi' => $allocationUi,
             'packagingReferences' => $this->packagingReferences->forOrder($order),
