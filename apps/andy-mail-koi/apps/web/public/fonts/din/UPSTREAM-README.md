@@ -70,7 +70,7 @@ Plus ISO 8859-15 characters missing in the above.
 
 Information for Contributors
 ----------------------------
-Copyright © 2017 Datto Inc. 
+Copyright © 2017 Datto Inc.
 https://www.datto.com/fonts/
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
@@ -86,6 +86,3 @@ Acknowledgements
 -------------------------
 This font is based on a Monotype-font that Datto acquired to be open
 sourced. Design: Charles Nix (Monotype).
-
-
-
