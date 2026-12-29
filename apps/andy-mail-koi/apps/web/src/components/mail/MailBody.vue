@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DOMPurify from 'dompurify'
+import { signatureIconData } from '../../../../../../../resources/js/Pages/Identity/Account/mailSignatureImages'
 import { linkifyElement } from '~/lib/linkify'
 import { useReadingPreferences } from '~/composables/useReadingPreferences'
 
@@ -156,13 +157,24 @@ function renderEmailBody() {
   shadowRoot ||= host.value.attachShadow({ mode: 'open' })
   const fragment = DOMPurify.sanitize(props.html || '', {
     RETURN_DOM_FRAGMENT: true,
-    ADD_ATTR: ['target', 'rel', 'data-koi-blocked-image'],
+    ADD_ATTR: ['target', 'rel', 'data-koi-blocked-image', 'data-byl-signature-icon'],
     FORBID_TAGS: ['script','style','iframe','object','embed','form','svg','math','audio','video','source','link','meta','base'],
     FORBID_ATTR: ['srcset','background','ping','srcdoc','poster'],
   })
   // Never load resource URLs from received HTML, even same-origin paths. Only
   // inert raster bytes already validated by canonical MIME parsing are displayed.
   for(const element of fragment.querySelectorAll('*')){
+    // Use the exact previously validated company PNG bytes, never its remote
+    // URL. Unknown/non-image markers remain inert; arbitrary remote pictures
+    // continue to be blocked by the native CSP.
+    if(element.hasAttribute('data-byl-signature-icon')){
+      const marker=element.getAttribute('data-byl-signature-icon')||''
+      element.removeAttribute('data-byl-signature-icon')
+      if(element.tagName==='IMG'){
+        const data=signatureIconData(marker)
+        if(data)element.setAttribute('src',data)
+      }
+    }
     if(element.hasAttribute('src')){
       const src=element.getAttribute('src')||''
       if(element.tagName!=='IMG'||!/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(src)||src.length>350000)element.removeAttribute('src')
