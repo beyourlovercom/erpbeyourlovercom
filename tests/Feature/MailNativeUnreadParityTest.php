@@ -176,4 +176,60 @@ final class MailNativeUnreadParityTest extends TestCase
             }
         }
     }
+
+    public function test_sent_detail_verifies_exact_folder_membership_and_matches_list_read_state(): void
+    {
+        $actor = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
+        $actor->customPermissions()->attach(Permission::firstOrCreate(['key' => 'customers.view'], ['label' => 'view']));
+        $mb = str_repeat('a', 32);
+        $sent = str_repeat('b', 32);
+        $inbox = str_repeat('c', 32);
+        config(['byl_mail_center.pilot' => true, 'byl_mail_center.workspace_pilot' => true, 'byl_mail_center.support_workspace' => true,
+            'byl_mail_center.endpoint' => 'http://127.0.0.1:19876', 'byl_mail_center.signing_key' => base64_encode(str_repeat('x', 32)),
+            'support_triage.enabled' => true, 'support_triage.vita_actor_id' => $actor->id, 'support_triage.mailbox' => $mb, 'mail-native.cache_store' => 'array']);
+        $malformed = false;
+        $bodyReads = 0;
+        Http::preventStrayRequests();
+        Http::fake(function ($r) use ($actor, $mb, $sent, $inbox, &$malformed, &$bodyReads) {
+            $this->assertTrue($r->hasHeader('X-BYL-Actor', 'erp-'.$actor->id));
+            if (str_ends_with($r->url(), '/settings')) {
+                return Http::response(['mailboxes' => [['id' => $mb, 'address' => 'support@beyourlover.com', 'enabled' => true, 'read' => true]]]);
+            }
+            if (str_ends_with($r->url(), '/folders/sent/search')) {
+                $this->assertSame('POST', $r->method());
+                $this->assertSame('', $r->data()['query']);
+                $ids = $r->data()['include_ids'] ?? [$sent];
+                $items = in_array($sent, $ids, true) ? [['id' => $sent, 'folder' => $malformed ? 'inbox' : 'sent', 'subject' => 'Synthetic sent']] : [];
+
+                return Http::response(['items' => $items, 'total' => count($items), 'next' => null]);
+            }
+            if (str_ends_with($r->url(), '/messages/'.$sent) || str_ends_with($r->url(), '/messages/'.$inbox)) {
+                $this->assertSame('GET', $r->method());
+                $bodyReads++;
+
+                // Exact raw provider response deliberately has no folder/unread field.
+                return Http::response(['subject' => 'Synthetic body', 'text' => 'Body retained']);
+            }
+
+            return Http::response([], 403);
+        });
+        $reader = app(MailNativeReadProjection::class);
+        $list = $reader->list($actor, ['accountId' => $mb, 'view' => 'sent']);
+        $this->assertTrue($list['emails'][0]['isRead']);
+        $detail = $reader->detail($actor, $mb.'~'.$sent.'~sent')['email'];
+        $this->assertTrue($detail['isRead']);
+        $this->assertFalse($detail['isNew']);
+        $this->assertSame('Body retained', $detail['bodyText']);
+        $this->assertFalse($reader->detail($actor, $mb.'~'.$inbox.'~inbox')['email']['isRead']);
+        $this->assertSame(2, $bodyReads);
+        foreach ([false, true] as $malformed) {
+            try {
+                $reader->detail($actor, $mb.'~'.($malformed ? $sent : $inbox).'~sent');
+                $this->fail('unproven Sent direction must not be accepted');
+            } catch (HttpExceptionInterface $e) {
+                $this->assertSame($malformed ? 503 : 404, $e->getStatusCode());
+            }
+        }
+        $this->assertSame(2, $bodyReads, 'No body GET for a fabricated or malformed Sent identity');
+    }
 }

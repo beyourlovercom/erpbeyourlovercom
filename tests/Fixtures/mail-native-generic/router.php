@@ -44,7 +44,7 @@ Illuminate\Support\Facades\Http::fake(function($r)use($actor,$mb,$rows){
  }
  if(str_ends_with($r->url(),'/sync/inbox'))return Illuminate\Support\Facades\Http::response(['state'=>'queued','requested'=>1766400000,'completed'=>1766399999,'pending_count'=>0],$r->method()==='POST'?202:200);
  if(str_ends_with($r->url(),'/folders/inbox/search')){$inbox=array_values(array_filter($rows,fn($x)=>$x['folder']==='inbox'));return Illuminate\Support\Facades\Http::response(['items'=>$inbox,'total'=>count($inbox),'next'=>null]);}
- if(str_ends_with($r->url(),'/folders/sent/search')){$sent=array_values(array_filter($rows,fn($x)=>$x['folder']==='sent'));return Illuminate\Support\Facades\Http::response(['items'=>$sent,'total'=>count($sent),'next'=>null]);}
+ if(str_ends_with($r->url(),'/folders/sent/search')){$sent=array_values(array_filter($rows,fn($x)=>$x['folder']==='sent'&&(!isset($r->data()['include_ids'])||in_array($x['id'],$r->data()['include_ids'],true))));return Illuminate\Support\Facades\Http::response(['items'=>$sent,'total'=>count($sent),'next'=>null]);}
  if(str_ends_with($r->url(),'/folders/all_mail/search')){
    $request=$r->data();
    if(isset($request['customer_context'])){

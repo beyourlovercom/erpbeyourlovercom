@@ -525,8 +525,17 @@ final class MailNativeReadProjection
             unset($data['reply_all_addresses'], $data['linked_orders'], $data['ticket_association']);
             $data['unread'] = false;
         } else {
-            $response = $this->isGreta($actor, $m) ? $this->greta->message($req, $folder, $message) : $this->workspace->message($req, $m, $message);
+            $greta = $this->isGreta($actor, $m);
+            if ($folder === 'sent' && ! $greta) {
+                $this->workspace->assertNativeSentMembership($req, $m, $message);
+            }
+            $response = $greta ? $this->greta->message($req, $folder, $message) : $this->workspace->message($req, $m, $message);
             $data = $this->json($response);
+            // The raw body endpoint has no folder/read bit; the exact Sent proof above
+            // (or delegated folder-specific endpoint) makes Sent permanently read-only.
+            if ($folder === 'sent') {
+                $data['unread'] = false;
+            }
             if ($timings !== null) {
                 $timings = MailNativeDetailTiming::canonical($response->headers->get('Server-Timing'));
             }

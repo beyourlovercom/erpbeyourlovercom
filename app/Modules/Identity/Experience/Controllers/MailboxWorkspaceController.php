@@ -481,6 +481,26 @@ final class MailboxWorkspaceController
         }catch(\Throwable){return [];}
     }
 
+    /** Native-only direction proof: the original body endpoint does not identify a folder.
+     * Verify exact current Sent membership before treating a detail as already read.
+     * No route, marker, cache or permission change is introduced here.
+     */
+    public function assertNativeSentMembership(Request $request, string $mailbox, string $message): void
+    {
+        abort_unless(preg_match('/^[a-f0-9]{32}$/D', $message), 404);
+        $result = $this->call($request, $mailbox, 'POST', 'folders/sent/search', [
+            'query' => '', 'page' => 0, 'limit' => 20, 'sort' => 'desc', 'include_ids' => [$message],
+        ]);
+        abort_unless($result['status'] === 200, in_array($result['status'], [403, 404], true) ? $result['status'] : 503);
+        $data = $result['data'] ?? [];
+        $items = $data['items'] ?? null;
+        abort_unless(is_array($items) && array_is_list($items) && is_int($data['total'] ?? null)
+            && array_key_exists('next', $data) && $data['next'] === null, 503);
+        abort_if($data['total'] === 0 && $items === [], 404);
+        abort_unless($data['total'] === 1 && count($items) === 1 && ($items[0]['id'] ?? null) === $message
+            && ($items[0]['folder'] ?? null) === 'sent', 503);
+    }
+
     public function message(Request $request, string $mailbox, string $message): JsonResponse
     {
         $started=hrtime(true);

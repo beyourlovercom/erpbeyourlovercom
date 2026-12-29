@@ -600,8 +600,21 @@ export function useMailbox() {
   watch(selectedAccountId,(id,previous)=>{
     if(!previous||id===previous)return
     // A mailbox switch cannot retain previously opened body markup.
+    const original=selectedEmailId.value,actor=currentAuthUserId()
     invalidateBodyScope()
-    bodyScope=bodyPreviewScope(currentAuthUserId(),selectedEmailId.value)
+    const epoch=cacheEpoch
+    bodyScope=bodyPreviewScope(actor,original)
+    // In a global list or deep link, the selected original can remain the same
+    // while the sidebar account changes. Invalidation then has no selected-id
+    // watcher to start a replacement GET. Revalidate once, only the exact
+    // unchanged original after all synchronous route/list effects settle.
+    void nextTick().then(()=>{
+      if(!original||!actor||epoch!==cacheEpoch||id!==selectedAccountId.value
+        ||original!==selectedEmailId.value||actor!==currentAuthUserId()||!pageVisible.value
+        ||detailVerified.value||detailError.value
+        ||!accounts.value.some(a=>a.id===original.split('~')[0]&&a.access?.canRead===true))return
+      void refreshDetail().catch(()=>undefined)
+    })
   },{flush:'sync'})
   watch(accounts,(list)=>{
     const id=selectedEmailId.value
