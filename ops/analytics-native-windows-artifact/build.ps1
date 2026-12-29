@@ -44,7 +44,7 @@ try {
  & "$env:PGBIN\initdb.exe" -D $pgdata -U native_uat -A scram-sha-256 --pwfile=$pw -E UTF8 --locale=C
  if($LASTEXITCODE -ne 0){throw 'pg init'}
  Remove-Item $pw -Force
- & "$env:PGBIN\pg_ctl.exe" start -D $pgdata -l (Join-Path $env:RUNNER_TEMP 'analytics-synthetic-pg.log') -o "-h 127.0.0.1 -p 55446 -c shared_buffers=64MB -c max_connections=10" -w -t 30
+ & "$env:PGBIN\pg_ctl.exe" start -D $pgdata -l (Join-Path $env:RUNNER_TEMP 'analytics-synthetic-pg.log') -o "-h 127.0.0.1 -p 55446 -c shared_buffers=64MB -c max_connections=24" -w -t 30
  if($LASTEXITCODE -ne 0){throw 'pg start'};$pgStarted=$true
  $listen=@(Get-NetTCPConnection -State Listen -LocalPort 55446)
  if($listen.Count -ne 1 -or $listen[0].LocalAddress -ne '127.0.0.1'){throw 'pg listener'}
