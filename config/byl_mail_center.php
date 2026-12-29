@@ -15,6 +15,10 @@ return [
         'warm_enabled' => env('BYL_MAIL_CENTER_HOT_CACHE_WARM_ENABLED', false),
         'store' => env('BYL_MAIL_CENTER_HOT_CACHE_STORE', 'mail_hot'),
     ],
+    'greta_compose_enabled' => env('BYL_MAIL_CENTER_GRETA_COMPOSE_ENABLED', false),
+    'greta_manual_share_enabled' => env('BYL_MAIL_CENTER_GRETA_MANUAL_SHARE_ENABLED', false),
+    'greta_alias_enabled' => env('BYL_MAIL_CENTER_GRETA_ALIAS_ENABLED', false),
+    'greta_alias_user_id' => env('BYL_MAIL_CENTER_GRETA_ALIAS_USER_ID', ''),
     // Independent deployment gate. Never inherit enablement from authentication.
     'support_workspace' => env('BYL_MAIL_CENTER_SUPPORT_WORKSPACE', false),
     'support_read' => [

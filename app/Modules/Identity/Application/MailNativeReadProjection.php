@@ -1,0 +1,405 @@
+<?php
+
+namespace App\Modules\Identity\Application;
+
+use App\Modules\Identity\Experience\Controllers\GretaAndyReadController;
+use App\Modules\Identity\Experience\Controllers\MailboxWorkspaceController;
+use App\Modules\Identity\Infrastructure\Models\User;
+use App\Modules\Logistics\Application\TrackingProgress;
+use App\Modules\Orders\Application\KolOrderAccessScope;
+use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Support\Application\SupportMailTicketPreview;
+use Illuminate\Http\Request;
+use Illuminate\Routing\Route;
+use Illuminate\Support\Facades\Cache;
+use Symfony\Component\HttpFoundation\Response;
+
+/** No native mailbox database, no sync, no mutation. Uses exact canonical controller and its existing gates. */
+final class MailNativeReadProjection
+{
+    public function __construct(private readonly MailboxWorkspaceController $workspace, private readonly GretaAndyReadController $greta) {}
+
+    public function accounts(User $actor): array
+    {
+        [$state,$rows] = $this->workspace->nativeDirectoryRows($actor);
+        if (GretaAndyReadController::allows($actor)) {
+            $id = (string) config('byl_mail_center.workspace_mailbox');
+            if (preg_match('/\A[a-f0-9]{32}\z/D', $id)) {
+                $rows[] = ['id' => $id, 'address' => 'andy@beyourlover.com', 'enabled' => true, 'greta' => true];
+            }
+        }
+        abort_if($state === 'offline' && ! $rows, 503);
+        $items = [];
+        foreach ($rows as $row) {
+            if (($row['enabled'] ?? false) !== true || ! preg_match('/\A[a-f0-9]{32}\z/D', (string) ($row['id'] ?? ''))) {
+                continue;
+            }
+            $send = app(MailNativeCanonicalSender::class)->allowed($actor, $row['id']);
+            $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'bylSenderAddress' => $send ? VitaSupportOutbox::ADDRESS : null, 'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0,
+                'syncEnabled' => false, 'idleEnabled' => false, 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => MailNativeBusiness::allowed($actor, $row['id']) && app(MailCenterStatus::class)->enabled($actor, $row['id']), 'canSend' => $send, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
+        }
+
+        return array_values($items);
+    }
+
+    public function account(User $actor, string $id): array
+    {
+        foreach ($this->accounts($actor) as $account) {
+            if ($account['id'] === $id) {
+                return $account;
+            }
+        }
+        abort(403);
+    }
+
+    public function request(User $actor, string $mailbox, array $params = []): Request
+    {
+        $req = Request::create('/native-mail-read', 'POST', $params);
+        $req->setUserResolver(fn () => $actor);
+        $route = new Route(['POST'], 'native-mail-read/{mailbox}', fn () => null);
+        $route->bind(Request::create('/native-mail-read/'.$mailbox));
+        $req->setRouteResolver(fn () => $route);
+
+        return $req;
+    }
+
+    public function json(Response $res): array
+    {
+        abort_unless($res->getStatusCode() === 200, in_array($res->getStatusCode(), [403, 404, 422], true) ? $res->getStatusCode() : 503);
+        $decoded = json_decode($res->getContent(), true);
+        abort_unless(is_array($decoded), 503);
+
+        return $decoded;
+    }
+
+    public function isGreta(User $actor, string $mailbox): bool
+    {
+        return GretaAndyReadController::allows($actor) && $mailbox === (string) config('byl_mail_center.workspace_mailbox');
+    }
+
+    private function map(array $row, array $account, string $folder): array
+    {
+        $id = (string) ($row['id'] ?? '');
+        abort_unless(preg_match('/\A[a-f0-9]{32}\z/D', $id), 503);
+        $address = (string) ($row['from'] ?? '');
+        $name = '';
+        if (preg_match('/^(.*?)<([^<>]+)>$/D', $address, $matches)) {
+            $name = trim($matches[1]);
+            $address = trim($matches[2]);
+        }
+        $date = null;
+        if (is_numeric($row['sort_at'] ?? null) && (float) $row['sort_at'] > 0) {
+            $date = gmdate('c', (int) $row['sort_at']);
+        } elseif (is_string($row['date_header'] ?? null) && str_contains($row['date_header'], '+')) {
+            try {
+                $date = (new \DateTimeImmutable($row['date_header']))->format('c');
+            } catch (\Throwable) {
+            }
+        }
+
+        return ['id' => $account['id'].'~'.$id.'~'.$folder, 'accountId' => $account['id'], 'originalMailboxId' => $account['id'], 'originalMessageId' => $id,
+            'messageId' => (string) ($row['message_id'] ?? ''), 'subject' => (string) ($row['subject'] ?? ''), 'fromName' => $name, 'fromAddress' => $address,
+            'to' => (string) ($row['to'] ?? ''), 'date' => $date ?? '', 'isRead' => ($row['unread'] ?? true) !== true, 'isNew' => ($row['unread'] ?? true) === true,
+            'isFlagged' => ($row['starred'] ?? false) === true, 'isDeleted' => false, 'folder' => $folder, 'labels' => [],
+            'hasAttachment' => (int) ($row['files'] ?? 0) > 0, 'snippet' => (string) ($row['snippet'] ?? ''),
+            'account' => ['id' => $account['id'], 'email' => $account['email'], 'provider' => 'byl']];
+    }
+
+    /**
+     * Greta's existing signed archive is cursor-based (20 originals/page).
+     * Only actor/mailbox/folder-bound opaque cursors are cached; no mail content.
+     */
+    private function gretaList(User $actor, array $account, string $folder, string $view, int $offset, mixed $query): array
+    {
+        abort_unless(is_string($query) && mb_strlen($query) <= 250 && $offset <= 1000, 422);
+        $needle = mb_strtolower(trim($query));
+        $plain = $needle === '' && ! in_array($view, ['new', 'starred'], true);
+        $limit = 20;
+        $cache = Cache::store(config('mail-native.cache_store'));
+        $prefix = 'andy-mail:greta-cursor:'.hash('sha256', $actor->id.'|'.$account['id'].'|'.$folder).':';
+        $cached = $plain && $offset > 0 ? $cache->get($prefix.$offset) : null;
+        $cursor = is_string($cached) && preg_match('/^[a-f0-9]{32}$/D', $cached) ? $cached : null;
+        $skip = $cursor === null ? $offset : 0;
+        $seen = [];
+        $seenCursors = [];
+        $results = [];
+        $more = false;
+        $limited = false;
+        if ($cursor !== null) {
+            $seenCursors[$cursor] = true;
+        }
+        for ($page = 0; $page < 50; $page++) {
+            // The canonical controller independently checks Greta/Andy/folder on every call.
+            $data = $this->json($this->greta->folder($this->request($actor, $account['id']), $folder, $cursor));
+            abort_unless(is_array($data['items'] ?? null) && array_is_list($data['items']) && count($data['items']) <= $limit, 503);
+            $next = $data['next'] ?? null;
+            abort_if($next !== null && (! is_string($next) || ! preg_match('/^[a-f0-9]{32}$/D', $next) || isset($seenCursors[$next]) || ! $data['items']), 503);
+            foreach ($data['items'] as $row) {
+                abort_unless(is_array($row) && is_string($row['id'] ?? null) && ! isset($seen[$row['id']]), 503);
+                $seen[$row['id']] = true;
+                $item = $this->map($row, $account, $folder);
+                if ($view === 'new' && ! $item['isNew'] || $view === 'starred' && ! $item['isFlagged']) {
+                    continue;
+                }
+                if ($needle !== '' && ! str_contains(mb_strtolower(implode(' ', [$item['subject'], $item['fromName'], $item['fromAddress'], $item['to'], $item['snippet']])), $needle)) {
+                    continue;
+                }
+                if ($skip > 0) {
+                    $skip--;
+
+                    continue;
+                }
+                if (count($results) === $limit) {
+                    $more = true;
+                    break 2;
+                }
+                $results[] = $item;
+            }
+            if ($next === null) {
+                break;
+            }
+            if ($plain && count($results) === $limit) {
+                $cache->put($prefix.($offset + count($results)), $next, 300);
+                $more = true;
+                break;
+            }
+            $seenCursors[$next] = true;
+            $cursor = $next;
+            if ($page === 49) {
+                $limited = true;
+            }
+        }
+
+        return ['emails' => $results, 'hasMore' => $more, 'nextOffset' => $offset + count($results), 'limited' => $limited];
+    }
+
+    public function list(User $actor, array $query): array
+    {
+        $accountId = (string) ($query['accountId'] ?? '');
+        $accounts = $accountId !== '' ? [$this->account($actor, $accountId)] : $this->accounts($actor);
+        $view = (string) ($query['view'] ?? 'history');
+        $folder = ($view === 'sent' || ($query['folder'] ?? '') === 'sent') ? 'sent' : 'inbox';
+        $offset = max(0, min(10000, (int) ($query['offset'] ?? 0)));
+        $limit = 50;
+        $rows = [];
+        if ($view === 'archive') {
+            return ['emails' => [], 'hasMore' => false, 'nextOffset' => 0];
+        }
+        if (count($accounts) === 1 && $this->isGreta($actor, $accounts[0]['id'])) {
+            return $this->gretaList($actor, $accounts[0], $folder, $view, $offset, $query['q'] ?? '');
+        }
+        foreach ($accounts as $account) {
+            $m = $account['id'];
+            if ($this->isGreta($actor, $m)) {
+                // Existing read-only delegation only, never impersonate Andy.
+                if ($offset !== 0 || ! empty($query['q'])) {
+                    continue;
+                }
+                $data = $this->json($this->greta->folder($this->request($actor, $m), $folder));
+            } else {
+                $params = ['query' => (string) ($query['q'] ?? ''), 'page' => intdiv($offset, $limit), 'limit' => $limit, 'sort' => 'desc'];
+                if ($view === 'new' && ($account['access']['canWrite'] ?? false)) {
+                    $session = $query['unreadSession'] ?? null;
+                    $folder = 'inbox';
+                    if (is_string($session) && preg_match('/\A[a-f0-9]{32}\z/D', $session)) {
+                        $cache = Cache::store(config('mail-native.cache_store'));
+                        $key = 'andy-mail:unread:'.hash('sha256', $actor->id.'|'.$m.'|'.$session);
+                        $ids = $cache->get($key);
+                        if (! is_array($ids)) {
+                            $capture = $this->json($this->workspace->folderSearch($this->request($actor, $m, ['query' => '', 'page' => 0, 'limit' => $limit, 'sort' => 'desc', 'unread_only' => true, 'capture_unread_session' => true]), $m, 'all_mail'));
+                            $ids = $capture['unread_session_ids'];
+                            $cache->add($key, $ids, 7200);
+                        }
+                        $params['unread_session_ids'] = $ids;
+                    } else {
+                        $params['unread_only'] = true;
+                    }
+                    $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, 'all_mail'));
+                } else {
+                    $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, $folder));
+                }
+            }
+            foreach (($data['items'] ?? []) as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $item = $this->map($row, $account, $folder);
+                if ($view === 'new' && ! $item['isNew'] && ! (($account['access']['canWrite'] ?? false) && ! empty($query['unreadSession'])) || $view === 'starred' && ! $item['isFlagged']) {
+                    continue;
+                }
+                $rows[] = $item;
+            }
+        }
+        usort($rows, fn ($a, $b) => strcmp($b['date'], $a['date']));
+
+        return ['emails' => array_slice($rows, 0, $limit), 'hasMore' => count($accounts) === 1 && count($rows) === $limit, 'nextOffset' => $offset + $limit];
+    }
+
+    public function exact(User $actor, string $nativeId): array
+    {
+        abort_unless(preg_match('/\A([a-f0-9]{32})~([a-f0-9]{32})~(inbox|sent)\z/D', $nativeId, $parts), 404);
+        $account = $this->account($actor, $parts[1]);
+
+        return [$account, $parts[2], $parts[3]];
+    }
+
+    public function detail(User $actor, string $nativeId): array
+    {
+        [$account,$message,$folder] = $this->exact($actor, $nativeId);
+        $m = $account['id'];
+        $req = $this->request($actor, $m);
+        $data = $this->json($this->isGreta($actor, $m) ? $this->greta->message($req, $folder, $message) : $this->workspace->message($req, $m, $message));
+        abort_if(isset($data['id']) && $data['id'] !== $message, 503);
+        // Canonical exact-message routes authenticate the requested key; raw detail itself omits the database ID.
+        $data['id'] = $message;
+        $email = $this->map($data, $account, $folder);
+        // Use only the authoritative inert HTML projection; raw source never reaches this renderer.
+        $email['bodyText'] = (string) ($data['text'] ?? '');
+        $email['bodyHtml'] = ($data['html_not_rendered'] ?? null) === false && is_string($data['body_html'] ?? null) && strlen($data['body_html']) <= 500000 ? $data['body_html'] : null;
+        $email['remoteImages'] = [];
+        $email['relatedEmails'] = [];
+        // Only the canonical parser may choose a reply address. Missing or conflicting
+        // header evidence is not a license to use From as a fallback.
+        $target = $data['reply_target'] ?? null;
+        $email['bylReplyTarget'] = is_string($target) && filter_var($target, FILTER_VALIDATE_EMAIL)
+            && array_key_exists('reply_target_error', $data) && $data['reply_target_error'] === null ? $target : null;
+        $email['bylReplyError'] = $email['bylReplyTarget'] === null ? 'reply_target_unverified' : null;
+        $self = mb_strtolower($account['email']);
+        $sender = $account['id'] === SupportTriageAccess::mailbox() ? mb_strtolower(VitaSupportOutbox::ADDRESS) : $self;
+        $addresses = $data['reply_all_addresses'] ?? null;
+        $email['bylReplyAll'] = [];
+        if ($email['bylReplyTarget'] !== null && is_array($addresses) && array_is_list($addresses) && count($addresses) <= 20) {
+            foreach (array_merge([$email['bylReplyTarget']], $addresses) as $address) {
+                if (! is_string($address) || ! filter_var($address, FILTER_VALIDATE_EMAIL)) {
+                    $email['bylReplyAll'] = [];
+                    break;
+                }
+                $key = mb_strtolower($address);
+                if ($key !== $self && $key !== $sender) {
+                    $email['bylReplyAll'][$key] = $address;
+                }
+            }
+            $email['bylReplyAll'] = array_values($email['bylReplyAll']);
+        }
+        $email['bylCustomerAvailable'] = config('byl_mail_center.customer_communication_enabled') === true && ! $this->isGreta($actor, $m);
+        $email['bylConversationAvailable'] = config('byl_mail_center.conversation_enabled') === true && ! $this->isGreta($actor, $m);
+
+        $email['bylCanManageBusiness'] = MailNativeBusiness::allowed($actor, $m) && $folder === 'inbox' && $actor->can('orders.view') && $actor->hasPermission('customers.operate');
+        $email['bylOrders'] = [];
+        // Same canonical order scope already enforced by MailOrderLinks. Re-check each bound root,
+        // and reuse the order detail's existing cached-only TrackingProgress projection.
+        if ($actor->can('orders.view')) {
+            foreach ((array) ($data['linked_orders'] ?? []) as $linked) {
+                if (! is_array($linked) || ! is_numeric($linked['id'] ?? null)) {
+                    continue;
+                }
+                try {
+                    $order = Order::query()
+                        ->whereNull('archived_at')->whereNull('fulfillment_parent_id')->find((int) $linked['id']);
+                    if (! $order) {
+                        continue;
+                    }
+                    KolOrderAccessScope::authorize($actor, $order);
+                    $order->load(['shipment.billingEvidence', 'shipment.warehouse', 'fulfillmentChildren.shipment.billingEvidence', 'fulfillmentChildren.shipment.warehouse']);
+                    $linked['url'] = MailNativeSession::ERP_ORIGIN.route('orders.show', $order, false);
+                    $linked['shipping'] = TrackingProgress::detail($order);
+                    $email['bylOrders'][] = $linked;
+                } catch (\Throwable) {
+                    // A failed business projection cannot hide an otherwise authorized mail.
+                    $email['bylBusinessUnavailable'] = true;
+                }
+            }
+        }
+        $ticket = $data['ticket_association'] ?? null;
+        $email['bylTicket'] = is_array($ticket) ? ['tickets' => array_values((array) ($ticket['tickets'] ?? []))] : null;
+        if (isset($email['bylTicket']['tickets'])) {
+            foreach ($email['bylTicket']['tickets'] as &$linkedTicket) {
+                if (is_array($linkedTicket) && is_numeric($linkedTicket['id'] ?? null)) {
+                    $linkedTicket['url'] = MailNativeSession::ERP_ORIGIN.route('ticket-os.show', ['ticket' => (int) $linkedTicket['id']], false);
+                }
+            }
+        }
+        unset($linkedTicket);
+        $email['attachments'] = array_values(array_map(fn ($a) => ['id' => $nativeId.'~'.(string) ($a['part'] ?? ''), 'filename' => (string) ($a['name'] ?? 'attachment'), 'contentType' => 'application/octet-stream', 'size' => null, 'downloadable' => true], array_filter((array) ($data['attachments'] ?? []), fn ($a) => is_array($a) && preg_match('/\A[1-9][0-9]{0,5}\z/D', (string) ($a['part'] ?? '')))));
+
+        return ['email' => $email];
+    }
+
+    /** Exact RFC members, authorised by the existing original-message route.
+     * Business-related and customer-history rows never become RFC members.
+     */
+    public function conversation(User $actor, string $nativeId, int $page): array
+    {
+        [$account,$message,$folder] = $this->exact($actor, $nativeId);
+        $m = $account['id'];
+        abort_unless(! $this->isGreta($actor, $m) && $page >= 0 && $page <= 50, 403);
+        $this->detail($actor, $nativeId);
+        $data = $this->json($this->workspace->conversation($this->request($actor, $m, ['page' => $page]), $m, $message));
+        $items = [];
+        foreach ($data['items'] as $row) {
+            $items[] = $this->map($row, $account, $row['folder']);
+        }
+        usort($items, fn ($a, $b) => strcmp($a['date'], $b['date']) ?: strcmp($a['id'], $b['id']));
+
+        return ['items' => $items, 'total' => $data['total'], 'next' => $data['next'], 'complete' => $data['complete'],
+            'outgoing' => array_map(fn ($x) => ['jobId' => $x['job_id'], 'sourceMessageId' => $x['source_id'], 'date' => gmdate('c', $x['accepted_at']), 'state' => 'accepted'], $data['outgoing'])];
+    }
+
+    public function customer(User $actor, string $nativeId, array $query): array
+    {
+        [$account,$message] = $this->exact($actor, $nativeId);
+        $m = $account['id'];
+        abort_unless(! $this->isGreta($actor, $m), 403);
+        $this->detail($actor, $nativeId);
+        $data = $this->json($this->workspace->customerCommunication($this->request($actor, $m, [
+            'kind' => 'archive', 'page' => $query['page'] ?? 0, 'address' => $query['address'] ?? null,
+        ]), $m, $message));
+        $items = [];
+        foreach ($data['items'] as $row) {
+            $items[] = $this->map($row, $account, $row['folder']);
+        }
+
+        return ['items' => $items, 'choices' => $data['choices'], 'address' => $data['address'], 'next' => $data['next'],
+            'complete' => $data['complete'], 'total' => $data['total']];
+    }
+
+    public function state(User $actor, string $nativeId, array $patch): array
+    {
+        [$account,$message,$folder] = $this->exact($actor, $nativeId);
+        abort_unless(($account['access']['canWrite'] ?? false) && $folder === 'inbox', 403);
+        abort_unless($patch && array_diff(array_keys($patch), ['isRead', 'isNew', 'isFlagged']) === [], 403);
+        $m = $account['id'];
+        $this->detail($actor, $nativeId);
+        if (array_key_exists('isRead', $patch)) {
+            abort_unless(is_bool($patch['isRead']), 422);
+            $this->json($this->workspace->markRead($this->request($actor, $m, ['read' => $patch['isRead']]), $m, $message));
+        }
+        if (array_key_exists('isFlagged', $patch)) {
+            abort_unless(is_bool($patch['isFlagged']), 422);
+            $this->json($this->workspace->star($this->request($actor, $m, ['starred' => $patch['isFlagged']]), $m, $message));
+        }
+
+        return $this->detail($actor, $nativeId);
+    }
+
+    public function ticketDetail(User $actor, string $nativeId, int $ticket): array
+    {
+        abort_unless(SupportTriageAccess::allows($actor), 403);
+        [$account,$message,$folder] = $this->exact($actor, $nativeId);
+        abort_unless($folder === 'inbox' && SupportTriageAccess::allows($actor) && $account['id'] === SupportTriageAccess::mailbox(), 403);
+        // First prove the original mail is still available through the canonical read service.
+        $this->detail($actor, $nativeId);
+
+        return app(SupportMailTicketPreview::class)->detail($actor, $account['id'], $message, $ticket);
+    }
+
+    public function attachment(User $actor, string $nativeId, string $part): Response
+    {
+        abort_unless(preg_match('/\A[1-9][0-9]{0,5}\z/D', $part), 404);
+        [$account,$message,$folder] = $this->exact($actor, $nativeId);
+        $m = $account['id'];
+        $req = $this->request($actor, $m);
+
+        return $this->isGreta($actor, $m) ? $this->greta->attachment($req, $folder, $message, $part) : $this->workspace->attachment($req, $m, $message, $part);
+    }
+}

@@ -643,7 +643,7 @@ class VitaSupportOutboxTest extends TestCase
     public function test_customer_context_matches_actual_to_receipts_and_keeps_orders_separate():void
     {
         $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class);
-        config(['byl_mail_center.conversation_enabled'=>true,'byl_mail_center.customer_communication_enabled'=>true]);
+        config(['byl_mail_center.conversation_enabled'=>true,'byl_mail_center.customer_communication_enabled'=>true,'mail-native.send_enabled'=>true]);
         $this->vita->forceFill(['permission_mode'=>'custom'])->save();
         $this->vita->customPermissions()->attach(\App\Modules\Identity\Infrastructure\Models\Permission::query()->firstOrCreate(['key'=>'orders.view'],['label'=>'Orders']));
         $db=\Illuminate\Support\Facades\DB::class;
@@ -656,7 +656,7 @@ class VitaSupportOutboxTest extends TestCase
         $db::table('mail_center_action_receipts')->insert(['mailbox'=>self::BOX,'actor_id'=>$this->vita->id,'job_id'=>$job,'source_message_id'=>$a,'kind'=>'reply','state'=>'accepted','accepted_at'=>$time,'created_at'=>now()]);
         $mk=fn($id,$to,$state='accepted')=>['id'=>$id,'state'=>$state,'to'=>$to,'subject'=>'Synthetic job','accepted_at'=>$state==='accepted'?$time:null,'created_at'=>$time];
         $jobs=[$mk($job,['Buyer@example.test']),$mk($copy,['Buyer@EXAMPLE.TEST']),$mk($wrong,['Other@example.test']),
-            $mk($pending,['Buyer@example.test'],'queued'),$mk($compose,['Buyer@example.test','Second@example.test'])];
+            $mk($pending,['Buyer@example.test'],'uncertain'),$mk($compose,['Buyer@example.test','Second@example.test'])];
         $last=[];$senderDown=false;
         Http::fake(function(Request $x)use($a,$b,$sent,$jobs,$copy,$job,$compose,$time,&$last,&$senderDown){
             if(str_starts_with($x->url(),self::URL)){
@@ -665,6 +665,8 @@ class VitaSupportOutboxTest extends TestCase
                 $id=basename($x->url());$row=collect($jobs)->firstWhere('id',$id);
                 return $row?Http::response($row):Http::response([],404);
             }
+            if(str_ends_with($x->url(),'/settings'))return Http::response(['mailboxes'=>[['id'=>self::BOX,'enabled'=>true,'read'=>true,'address'=>'support@beyourlover.com']]]);
+            if(str_ends_with($x->url(),'/messages/'.$sent))return Http::response(['id'=>$sent,'folder'=>'sent','subject'=>'Canonical archive fixture','from'=>'vita@beyourlover.com']);
             if(!str_ends_with($x->url(),'/folders/all_mail/search'))return Http::response([],503);
             $last=$x['customer_context'];
             if(!isset($last['address']))return Http::response(['customer_choices'=>$last['kind']==='receipt'?['Buyer@example.test','Second@example.test']:['Buyer@example.test'],
@@ -694,9 +696,66 @@ class VitaSupportOutboxTest extends TestCase
             ->assertJsonPath('choices',['Buyer@example.test','Second@example.test']);
         $this->assertDatabaseCount('mail_center_read_marks',0);
         Http::assertNotSent(fn(Request $x)=>str_starts_with($x->url(),self::URL)&&$x->method()==='POST');
+        $native=app(\App\Modules\Identity\Application\MailNativeCanonicalSender::class);
+        $receiptRows=$native->receipts($this->vita->fresh(),self::BOX);
+        self::assertTrue($receiptRows['recentOnly']);
+        self::assertCount(5,$receiptRows['items']);
+        $indexed=collect($receiptRows['items'])->keyBy('id');
+        self::assertSame('accepted',$indexed[$copy]['state']);
+        self::assertSame('uncertain',$indexed[$pending]['state']);
+        self::assertNull($indexed[$pending]['acceptedAt']);
+        self::assertSame(['state'=>'archived','originalId'=>self::BOX.'~'.$sent.'~sent'],$native->receiptArchive($this->vita->fresh(),self::BOX,$copy));
+        self::assertSame(['state'=>'pending_archive'],$native->receiptArchive($this->vita->fresh(),self::BOX,$job));
+        self::assertSame(['state'=>'unverified'],$native->receiptArchive($this->vita->fresh(),self::BOX,$compose));
+        try{$native->receipts($this->other,self::BOX);self::fail('read-only actor cannot access Vita receipts');}catch(\Symfony\Component\HttpKernel\Exception\HttpException $ex){self::assertSame(403,$ex->getStatusCode());}
+        try{$native->receiptArchive($this->vita->fresh(),self::BOX,$pending);self::fail('uncertain is not sent');}catch(\Symfony\Component\HttpKernel\Exception\HttpException $ex){self::assertSame(409,$ex->getStatusCode());}
+        Http::assertNotSent(fn(Request $x)=>str_starts_with($x->url(),self::URL)&&$x->method()==='POST');
         $senderDown=true;
         $this->postJson($url,['kind'=>'archive','address'=>'Buyer@example.test','page'=>0])
             ->assertOk()->assertJsonPath('complete',false)->assertJsonPath('reason','sender_unavailable')->assertJsonCount(0,'outgoing');
         $this->actingAs($this->other)->postJson($url,['kind'=>'archive','page'=>0])->assertStatus(409);
     }
+    public function test_native_greta_alias_preserves_signed_cursor_pages_search_and_read_only_scope():void
+    {
+        $greta=User::factory()->create(['is_active'=>true,'email'=>'greta@beyourlover.com']);
+        $owner=str_repeat('a',32);
+        config(['greta_andy_read.enabled'=>true,'byl_mail_center.greta_alias_enabled'=>true,
+            'byl_mail_center.greta_alias_user_id'=>(string)$greta->id,'byl_mail_center.production_address'=>'andy@beyourlover.com',
+            'byl_mail_center.workspace_mailbox'=>$owner,'byl_mail_center.transport'=>'private_tls',
+            'byl_mail_center.private_peer'=>'100.64.0.22','byl_mail_center.private_ca'=>$this->path.'/ca.pem',
+            'byl_mail_center.signing_key'=>'','mail-native.cache_store'=>'array']);
+        $rows=[];for($i=1;$i<=45;$i++)$rows[]=['id'=>str_pad(dechex($i),32,'0',STR_PAD_LEFT),'subject'=>$i===43?'Unique later result':'Synthetic '.$i,'from'=>'buyer@example.invalid'];
+        $pages=[];
+        Http::preventStrayRequests();
+        Http::fake(function(Request $request)use($greta,$rows,&$pages){
+            if(!$request->hasHeader('X-BYL-Actor','erp-'.$greta->id)||$request->method()!=='GET')return Http::response([],403);
+            $path=parse_url($request->url(),PHP_URL_PATH);
+            if(!preg_match('~^/v1/alias/greta/andy-read/(inbox|sent)(?:/before/([a-f0-9]{32}))?$~D',$path,$m))return Http::response([],403);
+            $start=isset($m[2])?hexdec($m[2]):0;
+            $slice=array_slice($rows,$start,20);$next=$start+count($slice)<count($rows)?end($slice)['id']:null;
+            $pages[]=[$m[1],$start];
+            return Http::response(['address'=>'andy@beyourlover.com','folder'=>$m[1],'items'=>$slice,'next'=>$next]);
+        });
+        $reader=app(\App\Modules\Identity\Application\MailNativeReadProjection::class);
+        $accounts=$reader->accounts($greta);
+        self::assertCount(1,$accounts);self::assertFalse($accounts[0]['access']['canSend']);self::assertFalse($accounts[0]['access']['canWrite']);
+        foreach(['inbox','sent'] as $folder){
+            $q=['accountId'=>$owner,'view'=>$folder==='sent'?'sent':'history','folder'=>$folder];
+            $one=$reader->list($greta,$q);
+            self::assertCount(20,$one['emails']);self::assertTrue($one['hasMore']);self::assertSame(20,$one['nextOffset']);
+            $two=$reader->list($greta,$q+['offset'=>$one['nextOffset']]);
+            self::assertCount(20,$two['emails']);self::assertTrue($two['hasMore']);self::assertSame(40,$two['nextOffset']);
+            $three=$reader->list($greta,$q+['offset'=>$two['nextOffset']]);
+            self::assertCount(5,$three['emails']);self::assertFalse($three['hasMore']);
+            self::assertCount(45,array_unique(array_column(array_merge($one['emails'],$two['emails'],$three['emails']),'id')));
+            self::assertStringEndsWith('~'.$folder,$three['emails'][0]['id']);
+            $search=$reader->list($greta,$q+['q'=>'Unique later result']);
+            self::assertCount(1,$search['emails']);self::assertSame('Unique later result',$search['emails'][0]['subject']);self::assertFalse($search['hasMore']);
+        }
+        try{$reader->list($greta,['accountId'=>self::BOX]);self::fail('Cross-mailbox archive access allowed');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(403,$e->getStatusCode());}
+        try{$reader->list($this->other,['accountId'=>$owner]);self::fail('Other actor inherited Greta access');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(403,$e->getStatusCode());}
+        Http::assertNotSent(fn(Request $request)=>$request->method()!=='GET');
+        self::assertContains(['inbox',40],$pages);self::assertContains(['sent',40],$pages);
+    }
+
 }

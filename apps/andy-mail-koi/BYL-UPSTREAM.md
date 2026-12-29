@@ -1,0 +1,4 @@
+# Koi Mail native UI baseline
+Upstream https://github.com/vhhgx/koi-mail/tree/v0.1.0, exact commit 31406ab099e46409345bfc3ffb0a114f62382183.
+Original MIT license retained. Font directories retain their separate D-DIN / JetBrains Mono OFL and Alibaba PuHuiTi commercial-use notices. Use npm ci --ignore-scripts, then npm run build:web. Do not start Koi's native backend, Prisma, mailbox sync, outbound queue, AI or automation; all ERP data goes through the canonical BYL Mail service via ERP.
+Owner visual PASS: 2026-12-29 10:58 CST, China Mac real native source build; visual package SHA256 7e06114b0c862726eed630d6dc9e13638f840dd3aa89fcb22e704bca5e1d1e3a. Preserve native navigation, layout, fonts, responsive behavior, interaction. ERP read-only adapter to be added separately. No production release, UAT, or real data authorization claimed by this baseline.
