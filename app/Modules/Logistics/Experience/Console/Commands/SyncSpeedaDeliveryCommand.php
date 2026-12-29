@@ -123,8 +123,10 @@ final class SyncSpeedaDeliveryCommand extends Command
             if ($scheduled && $this->option('apply')) {
                 Cache::put($cursorKey, count($selected) < 25 ? 0 : $selected->max('id'), now()->addDays(7));
                 $hasWarnings = $counts['failed'] || $counts['blocked'] || $counts['unknown_status'] || $counts['invalid_date'];
-                // Scheduler discards command stdout; persist bounded, identifier-free diagnostics.
-                Log::log($hasWarnings ? 'warning' : 'info', 'speeda.delivery_evidence.poll', $counts);
+                // The scheduler discards BOTH stdout and stderr. Use the existing rotating
+                // daily file channel explicitly, even when the application default is stderr.
+                // Only bounded, identifier-free counters and allowlisted reason codes are written.
+                Log::channel('daily')->log($hasWarnings ? 'warning' : 'info', 'speeda.delivery_evidence.poll', $counts);
             }
             $this->line(json_encode($counts, JSON_THROW_ON_ERROR));
 

@@ -144,7 +144,8 @@ final class SpeedaDeliveryEvidenceGatewayTest extends TestCase
     {
         $this->enable();
         config(['speeda.schedule_enabled'=>true]);
-        \Illuminate\Support\Facades\Log::spy();
+        $logger=\Mockery::spy(\Psr\Log\LoggerInterface::class);
+        \Illuminate\Support\Facades\Log::shouldReceive('channel')->with('daily')->once()->andReturn($logger);
         $shipments = [];
         foreach (['TEST00001','TEST00002','TEST00003','TEST00004','TEST00005','TEST00006'] as $number) {
             $shipment = $this->shipment($number);
@@ -166,7 +167,7 @@ final class SpeedaDeliveryEvidenceGatewayTest extends TestCase
         $this->assertSame('in_transit',$shipments[3]->billingEvidence()->firstOrFail()->delivery_status);
         $this->assertSame('delivered',$shipments[5]->billingEvidence()->firstOrFail()->delivery_status);
         $this->assertDatabaseCount('audit_records',2);
-        \Illuminate\Support\Facades\Log::shouldHaveReceived('log')->withArgs(function ($level,$event,$counts) {
+        $logger->shouldHaveReceived('log')->withArgs(function ($level,$event,$counts) {
             return $level==='warning' && $event==='speeda.delivery_evidence.poll'
                 && $counts['selected']===6 && $counts['applied']===2 && $counts['unknown_status']===1
                 && $counts['invalid_date']===1 && $counts['non_delivery']===1 && $counts['failed']===1
@@ -178,12 +179,14 @@ final class SpeedaDeliveryEvidenceGatewayTest extends TestCase
     public function test_scheduled_unknown_is_an_observable_unresolved_result_not_fake_delivery(): void
     {
         $this->enable(); config(['speeda.schedule_enabled'=>true]);
-        \Illuminate\Support\Facades\Log::spy(); $this->fake('Unknown');
+        $logger=\Mockery::spy(\Psr\Log\LoggerInterface::class);
+        \Illuminate\Support\Facades\Log::shouldReceive('channel')->with('daily')->once()->andReturn($logger);
+        $this->fake('Unknown');
         $shipment=$this->shipment(); $shipment->update(['shipped_at'=>now()->subDay()]);
         $this->artisan('logistics:sync-speeda-delivery',['--scheduled'=>true,'--apply'=>true])->assertExitCode(0);
         $this->assertNull($shipment->billingEvidence()->first());
         $this->assertDatabaseCount('audit_records',0);
-        \Illuminate\Support\Facades\Log::shouldHaveReceived('log')->withArgs(fn ($level,$event,$counts) =>
+        $logger->shouldHaveReceived('log')->withArgs(fn ($level,$event,$counts) =>
             $level==='warning' && $event==='speeda.delivery_evidence.poll' && $counts['outcome']==='unresolved_evidence'
             && $counts['unknown_status']===1 && $counts['applied']===0)->once();
     }
