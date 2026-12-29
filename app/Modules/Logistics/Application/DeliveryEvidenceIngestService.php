@@ -81,7 +81,12 @@ final class DeliveryEvidenceIngestService
                 return $this->blocked($shipment, 'speeda_stale_checkpoint');
             }
         }
-        $decision = $billing?->delivery_status === $deliveryStatus && $currentEvidence === $evidence ? 'noop' : 'change';
+        // MySQL native JSON can reorder object keys on persistence. Object order is not evidence;
+        // strict scalar types and list order remain significant. Scope the compatibility fix to Speeda.
+        $sameEvidence = $useSpeeda
+            ? self::canonicalEvidence($currentEvidence) === self::canonicalEvidence($evidence)
+            : $currentEvidence === $evidence;
+        $decision = $billing?->delivery_status === $deliveryStatus && $sameEvidence ? 'noop' : 'change';
         $fingerprintPayload = [
             'shipment_id' => (int) $shipment->getKey(),
             'shipment_status' => $shipment->shipment_status,
@@ -188,6 +193,14 @@ final class DeliveryEvidenceIngestService
             'woo_status' => $aggregate['woo_status'],
             'woo_status_sync' => $statusSync['status'] ?? null,
         ];
+    }
+
+    private static function canonicalEvidence(mixed $value): mixed
+    {
+        if (! is_array($value)) return $value;
+        $recursed = array_map(self::canonicalEvidence(...), $value);
+        if (! array_is_list($recursed)) ksort($recursed, SORT_STRING);
+        return $recursed;
     }
 
     /** @return array<string,mixed> */
