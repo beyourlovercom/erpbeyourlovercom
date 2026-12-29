@@ -83,7 +83,7 @@ final class MailNativeDrafts
     public function listing(User $actor): array
     {
         $drafts = [];
-        foreach (DB::table('mail_native_drafts')->where('actor_id', $actor->id)->whereIn('state', ['draft', 'pending', 'uncertain', 'failed', 'accepted'])->whereNotNull('active_scope')->latest('updated_at')->limit(30)->get() as $row) {
+        foreach (DB::table('mail_native_drafts')->where('actor_id', $actor->id)->whereIn('state', ['draft', 'pending', 'uncertain', 'failed', 'accepted'])->whereNotNull('active_scope')->orderByRaw("CASE WHEN state = 'accepted' THEN 1 ELSE 0 END")->latest('updated_at')->limit(30)->get() as $row) {
             try {
                 $this->authorized($actor, $row->mailbox);
                 $drafts[] = $this->projection($row);
@@ -133,6 +133,8 @@ final class MailNativeDrafts
                 DB::table('mail_native_drafts')->where('id', $row->id)->update(['sealed' => $this->seal($row, $contents), 'revision' => $row->revision + 1, 'updated_at' => now()]);
             } else {
                 abort_if($id !== null, 404);
+                User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+                abort_if(DB::table('mail_native_drafts')->where('actor_id', $actor->id)->whereIn('state', ['draft', 'pending', 'uncertain', 'failed'])->whereNotNull('active_scope')->count() >= 30, 409);
                 $row = (object) ['id' => bin2hex(random_bytes(16)), 'actor_id' => $actor->id, 'mailbox' => $mailbox, 'source_id' => $source, 'active_scope' => $scope, 'state' => 'draft', 'revision' => 0];
                 try {
                     DB::table('mail_native_drafts')->insert((array) $row + ['sealed' => $this->seal($row, $contents), 'created_at' => now(), 'updated_at' => now()]);
@@ -168,6 +170,8 @@ final class MailNativeDrafts
         return DB::transaction(function () use ($actor, $id, $revision) {
             $old = $this->row($actor, $id, true);
             abort_unless(in_array($old->state, ['accepted', 'failed'], true) && (int) $old->revision === $revision && $old->active_scope, 409);
+            User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            abort_if($old->state === 'accepted' && DB::table('mail_native_drafts')->where('actor_id', $actor->id)->whereIn('state', ['draft', 'pending', 'uncertain', 'failed'])->whereNotNull('active_scope')->count() >= 30, 409);
             $content = $this->payload($old);
             if ($old->state === 'accepted' && $old->source_id) {
                 $source = $this->reader->detail($actor, $old->mailbox.'~'.$old->source_id.'~inbox')['email'];
