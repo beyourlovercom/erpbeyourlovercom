@@ -24,6 +24,44 @@ final class DomesticBusinessReviewTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_review_copies_only_exact_published_storefront_product_links(): void
+    {
+        $this->withoutVite();
+        config()->set('services.woocommerce.url', 'https://www.beyourlover.com');
+        config()->set('services.woocommerce.connection_key', 'beyourlover.com');
+        $actor = $this->userWith(['logistics.view', 'domestic.review']);
+        $order = $this->order();
+        foreach ([
+            ['LINK-A', 'product', 'publish', null, 'https://www.beyourlover.com/lippy/'],
+            ['LINK-B', 'product', 'publish', 'LINK-B', 'https://www.beyourlover.com/rugos/'],
+            ['LINK-VARIANT', 'variation', 'publish', null, 'https://www.beyourlover.com/parent/'],
+            ['LINK-DRAFT', 'product', 'draft', null, 'https://www.beyourlover.com/draft/'],
+            ['LINK-OTHER', 'product', 'publish', 'OTHER-SKU', 'https://www.beyourlover.com/other/'],
+            ['LINK-ADMIN', 'product', 'publish', null, 'https://www.beyourlover.com/wp-admin/edit.php'],
+            ['LINK-EXTERNAL', 'product', 'publish', null, 'https://example.com/product/'],
+        ] as $i => [$sku, $type, $status, $providerSku, $url]) {
+            $product = Product::create(['source_type'=>'manual','product_type'=>'simple','sku'=>$sku,'name'=>$sku]);
+            $remote = (string) (10000 + $i);
+            DB::table('product_external_references')->insert(['product_id'=>$product->id,'provider'=>'woocommerce',
+                'connection_key'=>'beyourlover.com','reference_type'=>$type,'reference'=>$remote]);
+            DB::table('product_provider_snapshots')->insert(['product_id'=>$product->id,'provider'=>'woocommerce',
+                'connection_key'=>'beyourlover.com','remote_product_id'=>$remote,'provider_sku'=>$providerSku,
+                'provider_status'=>$status,'permalink'=>$url,'payload_hash'=>str_repeat('a',64)]);
+            $order->items()->create(['sku'=>$sku,'product_summary'=>$sku,'quantity'=>1,'unit_price'=>'1.00','line_revenue'=>'1.00']);
+        }
+        $before = $order->items()->get()->toArray();
+        $this->actingAs($actor)->get('/logistics/china?view=review')->assertOk()->assertInertia(
+            fn ($page) => $page->where('rows.total',1)->where('rows.data.0.items',function ($items) {
+                $bySku = collect($items)->keyBy('sku');
+                return $bySku['LINK-A']['sales_url']==='https://www.beyourlover.com/lippy/'
+                    && $bySku['LINK-B']['sales_url']==='https://www.beyourlover.com/rugos/'
+                    && collect(['LINK-VARIANT','LINK-DRAFT','LINK-OTHER','LINK-ADMIN','LINK-EXTERNAL','REVIEW-TEST'])
+                        ->every(fn ($sku) => $bySku[$sku]['sales_url']===null);
+            })
+        );
+        $this->assertSame($before,$order->items()->get()->toArray());
+    }
+
     public function test_order_field_registry_uses_same_catalog_and_preserves_domestic_queue(): void
     {
         $this->withoutVite();
