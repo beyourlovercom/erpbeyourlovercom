@@ -18,7 +18,7 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
     if (epoch is None)!=(before is None) or (epoch is not None and
         (type(epoch) is not int or type(before) is not int or not 1<=epoch<=4294967295 or not 1<=before<=4294967295)):
         raise ValueError("invalid page cursor")
-    with store.tx() as c:
+    with store.read_tx() as c:
         store.require(c,actor,mailbox,"can_read")
         cursor=c.execute("SELECT epoch,last_uid,since_date FROM folder_cursor WHERE mailbox_id=? AND folder=?",
                          (mailbox,FOLDERS[folder])).fetchone()
@@ -42,8 +42,9 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
         rows=c.execute(grouped + """SELECT g.message_id,g.folder_uid FROM grouped g
             JOIN message_order_time t ON t.message_id=g.message_id """ + boundary +
             " ORDER BY t.sort_at DESC,g.folder_uid DESC LIMIT ?",args+(limit+1,)).fetchall()
-        items=[]
+        items=[]; deadline=time.monotonic()+15
         for mid,uid in rows[:limit]:
+            if time.monotonic()>deadline:raise TimeoutError("folder deadline")
             item=c.execute("SELECT raw,thread_id FROM message WHERE id=? AND mailbox_id=?",(mid,mailbox)).fetchone()
             if item is None:raise RuntimeError("folder reference missing")
             # Only inert text is projected, under the same read ACL as detail.
@@ -55,6 +56,7 @@ def folder_page(store,actor,mailbox,folder,epoch=None,before=None,limit=20):
             preview=message_preview(raw)
             items.append({"snippet":preview["text"][:100],"files":len(preview["attachments"]),"id":mid,"thread_id":item[1],"uid":uid,"subject":value("Subject",1000),
                 "from":value("From",1000),"to":value("To",1000),"date_header":raw_date_header(headers),**Store.order_projection(c,mid)})
+        if time.monotonic()>deadline:raise TimeoutError("folder deadline")
         next_page={"epoch":current,"before":rows[limit-1][1]} if len(rows)>limit else None
         return {"folder":folder,"items":items,"next":next_page,
                 "sync":{"state":"cursor_present","last_uid":last,"since_date":since}}
@@ -86,7 +88,7 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_
     if reply_jobs is not None:raise ValueError("receipt links require a conversation anchor")
     query=query.strip().casefold()
     direction="ASC" if sort=="asc" else "DESC"
-    with store.tx() as c:
+    with store.read_tx() as c:
         store.require(c,actor,mailbox,"can_read")
         selected_folder=FOLDERS.get(folder)
         args=(mailbox,selected_folder,selected_folder,mailbox)
@@ -119,6 +121,7 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_
         if not query and not has_attachments:
             total=c.execute("SELECT count(*) FROM ("+source+")",args).fetchone()[0]
             for mid,raw,thread,uid,folder_direction in c.execute(source+order+" LIMIT ? OFFSET ?",args+(limit,start)):
+                if time.monotonic()>deadline:raise TimeoutError("search deadline")
                 _,item=projection(mid,raw,thread,uid,folder_direction)
                 items.append(item)
         else:
@@ -132,6 +135,7 @@ def folder_search(store, actor, mailbox, folder, query, page, limit, sort, read_
                 if query and not any(query in value.casefold() for value in fields):continue
                 if start<=total<start+limit:items.append(item)
                 total+=1
+        if time.monotonic()>deadline:raise TimeoutError("search deadline")
         return {"items":items,"total":total,"next":page+1 if start+limit<total else None}
 
 # This metadata cache holds no plaintext message body, addresses or RFC IDs.
@@ -203,7 +207,7 @@ def conversation_search(store,actor,mailbox,anchor,page,limit,reply_jobs=None):
             raise ValueError("invalid receipt link")
         if item["job"] in trusted:raise ValueError("duplicate receipt job")
         trusted[item["job"]]=item["source"]
-    with store.tx() as c:
+    with store.read_tx() as c:
         store.require(c,actor,mailbox,"can_read")
         grouped="""WITH grouped AS (
             SELECT u.message_id,MAX(u.uid) AS folder_uid,
@@ -327,7 +331,7 @@ def customer_search(store,actor,mailbox,context,page,limit):
     # A missing self identity is not permission to combine arbitrary addresses.
     if not configured:raise PermissionError("mailbox identity unavailable")
     own.add(configured)
-    with store.tx() as c:
+    with store.read_tx() as c:
         store.require(c,actor,mailbox,"can_read")
         grouped="""WITH grouped AS (
             SELECT u.message_id,MAX(u.uid) AS folder_uid,
@@ -403,7 +407,7 @@ def customer_search(store,actor,mailbox,context,page,limit):
 def outbox_page(store,actor,mailbox,limit=20):
     checked_id(actor);checked_id(mailbox)
     if type(limit) is not int or not 1<=limit<=25:raise ValueError("invalid page size")
-    with store.tx() as c:
+    with store.read_tx() as c:
         store.require(c,actor,mailbox,"can_send")
         # Status belongs to the actual submitting actor; no cross-employee drafts.
         rows=c.execute("SELECT id,state FROM outbox WHERE mailbox_id=? AND actor=? ORDER BY rowid DESC LIMIT ?",
