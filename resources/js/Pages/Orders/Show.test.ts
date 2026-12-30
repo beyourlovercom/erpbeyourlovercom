@@ -981,6 +981,24 @@ describe('Orders/Show V2', () => {
     wrapper.unmount()
   })
 
+  it('shows the canonical customer email beside the address, placeholders and existing controls', () => {
+    const order = {...baseOrder, customer_email:'buyer@example.invalid'}
+    const wrapper = mount(Show,{props:{order,audit,canRefreshWebsite:true}})
+    const email = wrapper.get('[data-testid="customer-detail-email"]')
+    expect(email.get('dt').text()).toBe('邮箱')
+    expect(email.get('dd').text()).toBe('buyer@example.invalid')
+    expect(email.element.previousElementSibling?.textContent).toContain('详细地址')
+    expect(email.element.previousElementSibling?.classList.contains('ord-summary-field-address')).toBe(true)
+    expect(wrapper.get('[data-testid="refresh-website"]').text()).toBe('更新网站信息')
+    expect(wrapper.get('[data-testid="copy-recipient-address"]').text()).toBe('一键复制')
+    const missing = mount(Show,{props:{order:baseOrder,audit}})
+    expect(missing.get('[data-testid="customer-detail-email"] dd').text()).toBe('—')
+    const blank = mount(Show,{props:{order:{...baseOrder,customer_email:'  '},audit}})
+    expect(blank.get('[data-testid="customer-detail-email"] dd').text()).toBe('—')
+    const kol = mount(Show,{props:{order:{...kolOrder,customer_email:'not-for-kol@example.invalid'},audit}})
+    expect(kol.find('[data-testid="customer-detail-email"]').exists()).toBe(false)
+  })
+
   it('shows every order address attribute and item in View Mode without faking a payment total', () => {
     const order = { ...baseOrder, address: { ...baseOrder.address, address_line_2: 'Unit 5' },
       items: [baseOrder.items[0], { ...baseOrder.items[0], id: 11, sku: 'SKU-002', quantity: 1 }] }

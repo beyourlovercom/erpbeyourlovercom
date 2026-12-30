@@ -45,6 +45,36 @@ final class OrderMasterTest extends TestCase
         }
     }
 
+    public function test_customer_detail_reuses_canonical_email_without_extending_other_order_scope(): void
+    {
+        $viewer = $this->userWith(['orders.view']);
+        $linked = \App\Modules\Customers\Infrastructure\Models\Customer::query()->create([
+            'name' => 'Synthetic linked customer', 'email' => 'linked@example.invalid', 'source_type' => 'manual',
+        ]);
+        $order = $this->makeOrder($viewer, 'detail-email');
+        $order->update(['customer_id' => $linked->id]);
+        $order->address()->create(['recipient_name' => 'Synthetic recipient', 'email' => 'snapshot@example.invalid']);
+        $this->actingAs($viewer)->get('/customers/orders/'.$order->id)->assertOk()
+            ->assertInertia(fn ($page) => $page->component('Orders/Show')->where('order.customer_email', 'snapshot@example.invalid'));
+        $order->address()->update(['email' => null]);
+        $this->get('/customers/orders/'.$order->id)->assertOk()
+            ->assertInertia(fn ($page) => $page->where('order.customer_email', 'linked@example.invalid'));
+
+        $child = $this->makeOrder($viewer, 'detail-email-child', 'fulfillment_derived');
+        $child->update(['fulfillment_parent_id' => $order->id]);
+        // A child without its own linked customer/email does not borrow the parent's address.
+        $this->get('/customers/orders/'.$child->id)->assertOk()
+            ->assertInertia(fn ($page) => $page->where('order.customer_email', null));
+        $child->address()->create(['recipient_name' => 'Synthetic child', 'email' => 'child@example.invalid']);
+        $this->get('/customers/orders/'.$child->id)->assertOk()
+            ->assertInertia(fn ($page) => $page->where('order.customer_email', 'child@example.invalid'));
+        $kol = $this->makeOrder($viewer, 'detail-email-kol', 'kol_fulfillment');
+        $kol->address()->create(['recipient_name' => 'Synthetic creator', 'email' => 'creator@example.invalid']);
+        $this->get('/kol/orders/'.$kol->id)->assertOk()
+            ->assertInertia(fn ($page) => $page->where('order.customer_email', null));
+        $this->actingAs($this->userWith(['products.view']))->get('/customers/orders/'.$order->id)->assertForbidden();
+    }
+
     public function test_master_exception_view_and_recovery_share_current_operational_state(): void
     {
         $actor = $this->userWith(['orders.view', 'orders.edit', 'logistics.view', 'logistics.operate']);

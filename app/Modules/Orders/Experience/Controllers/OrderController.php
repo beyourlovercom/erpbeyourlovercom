@@ -516,7 +516,7 @@ final class OrderController
                 && $isVisibleCollaboration
                 && $order->order_status->value !== 'cancelled',
             'contactOptions' => $canEditContact ? OrderContactPolicy::manualOptions() : [],
-            'order' => $this->orderData($order, collaboration: $isVisibleCollaboration),
+            'order' => $this->orderData($order, includeCustomerEmail: $authority->order_kind === OrderKind::Customer, collaboration: $isVisibleCollaboration),
             'deliveryTracking' => TrackingProgress::detail($order),
             'warehouseRouteOptions' => app(OrderWarehouseRouting::class)->options(),
             'canEditWarehouseRoute' => ! $order->isOperationallyArchived() && $order->archived_at === null

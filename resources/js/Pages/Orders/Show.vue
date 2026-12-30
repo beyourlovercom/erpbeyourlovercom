@@ -140,6 +140,7 @@ type Order = {
   owner_label: string | null
   contact_user_id?: number | null
   contact_user_name?: string | null
+  customer_email?: string | null
   address: Record<string, string> | null
   items: OrderItem[]
   shipment: {
@@ -268,6 +269,7 @@ const sourceNumber = computed(() => isImportedOrder.value ? (props.order.externa
 const displayedOrderKind = computed(() => ({ website: '网站订单', kol: '网红订单', manual_other: '外采订单' } as Record<string, string>)[props.order.source_type] ?? props.order.order_kind_label)
 const displayedSourceLabel = computed(() => isImportedOrder.value ? (displayedOrderKind.value || props.order.source_label) : props.order.source_label)
 const isDerivedOrder = computed(() => props.order.order_kind === 'fulfillment_derived')
+const isCustomerDetail = computed(() => props.order.order_kind === 'customer' || (isDerivedOrder.value && props.order.fulfillment_parent?.order_kind === 'customer'))
 const isKol = computed(() => props.order.order_kind === 'kol_fulfillment'
   || props.order.fulfillment_parent?.order_kind === 'kol_fulfillment')
 const adjacentNavigationPending = ref(false)
@@ -1721,7 +1723,8 @@ onBeforeUnmount(() => {
             <div class="ord-summary-field"><dt>州 / 省</dt><dd>{{ order.address?.province_state || '—' }}</dd></div>
             <div class="ord-summary-field"><dt>城市</dt><dd>{{ order.address?.city || '—' }}</dd></div>
             <div class="ord-summary-field"><dt>邮政编码</dt><dd>{{ order.address?.postal_code || '—' }}</dd></div>
-            <div class="ord-summary-field ord-summary-field-wide"><dt>详细地址</dt><dd>{{ order.address?.address_line_1 || '—' }}<span v-if="order.address?.address_line_2">, {{ order.address.address_line_2 }}</span></dd></div>
+            <div class="ord-summary-field" :class="isCustomerDetail ? 'ord-summary-field-address' : 'ord-summary-field-wide'"><dt>详细地址</dt><dd>{{ order.address?.address_line_1 || '—' }}<span v-if="order.address?.address_line_2">, {{ order.address.address_line_2 }}</span></dd></div>
+            <div v-if="isCustomerDetail" class="ord-summary-field" data-testid="customer-detail-email"><dt>邮箱</dt><dd>{{ order.customer_email?.trim() || '—' }}</dd></div>
           </dl>
           <div v-else class="erp-form-grid">
             <div class="erp-form-field">
@@ -2224,7 +2227,8 @@ onBeforeUnmount(() => {
 .ord-summary-field dt { color: #77868d; font-size: 11px; line-height: 1.3; }
 .ord-summary-field dd { margin: 0; color: #213640; font-size: 13px; font-weight: 550; line-height: 1.4; overflow-wrap: anywhere; }
 .ord-summary-field-wide { grid-column: 1 / -1; }
-.ord-summary-field-wide dd { font-weight: 500; }
+.ord-summary-field-address { grid-column: 1; }
+.ord-summary-field-wide dd, .ord-summary-field-address dd { font-weight: 500; }
 .ord-summary-table-wrap { width: 100%; overflow-x: auto; }
 .ord-summary-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
 .ord-summary-table th { color: #70838b; background: #f7f9fa; font-size: 11px; font-weight: 600; }
