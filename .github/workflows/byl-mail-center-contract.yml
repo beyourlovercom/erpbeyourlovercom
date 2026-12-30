@@ -54,7 +54,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           php -l erp_contract.php
-          python -m py_compile ops/apply_vita_receipt_identity_overlay.py ops/apply_vita_source_quote_overlay.py ops/apply_vita_quote_deadline_overlay.py
+          python -m py_compile ops/apply_vita_receipt_identity_overlay.py ops/apply_vita_source_quote_overlay.py ops/apply_vita_quote_deadline_overlay.py ops/apply_vita_sent_archive_overlay.py ops/apply_support_sent_writer_overlay.py
           python -m unittest discover -s tests -v
       - name: Install ERP test dependencies
         run: composer install --no-interaction --prefer-dist --no-progress
@@ -124,4 +124,10 @@ jobs:
           python -m unittest discover -s tests -p "test_support_triage_one_mail.py" -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_mail_quote_images.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_vita_quote_deadline.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_support_sent_sync.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_vita_sent_archive.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

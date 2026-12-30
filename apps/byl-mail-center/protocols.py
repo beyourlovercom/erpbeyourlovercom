@@ -314,7 +314,7 @@ def _recent_summary(store,mailbox,folder,epoch,metadata,now):
             "latest_arrival":max((v[1] for v in metadata.values()),default=None)}
 
 def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=None, allow_network=False, guard=None, activation=None,
-                reconcile_recent=False, now=None):
+                reconcile_recent=False, now=None, sent_identity=None):
     """Read-only one bounded page. Single sync worker per mailbox/folder required.
     First sync requires explicit date. No implicit all-mail import, no STORE/EXPUNGE.
     """
@@ -343,7 +343,15 @@ def sync_folder(store, mailbox, folder="INBOX", since=None, limit=25, factory=No
         guard()
         stage = "list"
         remote = folder
-        if folder == "Sent" and hasattr(client, "list"):
+        if sent_identity is not None:
+            if folder != "Sent" or activation is None:
+                raise ValueError("strict Sent identity requires immutable activation")
+            from sent_folder_identity import verified_sent_folder
+            remote = verified_sent_folder(ok(client.list()))
+            if remote != sent_identity:
+                raise SyncFailure("imap_sent_identity_changed")
+            guard()
+        elif folder == "Sent" and hasattr(client, "list"):
             status, lines = client.list()
             if status == "OK":
                 remote = sent_folder(lines)

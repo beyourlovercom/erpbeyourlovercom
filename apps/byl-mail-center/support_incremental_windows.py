@@ -10,6 +10,7 @@ from mail_store import Store
 from storage_security import assert_private
 from support_incremental_identity import load_identity
 from support_incremental import activate_once, run_once
+from support_sent_sync import activate_sent_once, run_sent_once
 from support_triage_index import https_sender, https_thread_sender
 
 LABEL = b"BYL-SUPPORT-INCREMENTAL-V1"
@@ -17,7 +18,7 @@ ERP_ORIGIN = "https://erp.beyourlover.com"
 ARCHIVE, ENTROPY, MAILBOX = load_identity()
 
 def main(action):
-    if action not in ("activate", "cycle"):
+    if action not in ("activate", "activate-sent", "cycle"):
         raise RuntimeError("bad action")
     archive = Path(ARCHIVE)
     work = archive / "triage-incremental-v1"
@@ -51,11 +52,31 @@ def main(action):
             if action == "activate":
                 activate_once(store, MAILBOX, "erp-18", state, guard, allow_network=True)
                 outcome = {"processed": 0, "projected": 0, "more": False}
+            elif action == "activate-sent":
+                # Separate explicit, future-only activation; never run as a side effect of cycle.
+                activate_sent_once(store, MAILBOX, "erp-18", state, guard, allow_network=True)
+                print("SUPPORT_SENT_ACTIVATED")
+                return
             else:
                 # Turn on only after ERP's compatible V2 endpoint is enabled and verified.
                 thread_exchange = https_thread_sender(ERP_ORIGIN, bearer) if os.environ.get("BYL_SUPPORT_THREAD_SUGGESTIONS") == "1" else None
-                outcome = run_once(store, MAILBOX, "erp-18", state, guard, sender,
-                                   thread_exchange=thread_exchange, allow_network=True)
+                sent_enabled = os.environ.get("BYL_SUPPORT_SENT_SYNC") == "1"
+                inbox_error = None
+                try:
+                    outcome = run_once(store, MAILBOX, "erp-18", state, guard, sender,
+                                       thread_exchange=thread_exchange, allow_network=True)
+                except Exception as exc:
+                    if not sent_enabled: raise
+                    inbox_error = exc
+                if sent_enabled:
+                    # Same existing exclusive archive lease; separate cursor, result,
+                    # and failure. Neither direction may claim the other's success.
+                    try:
+                        sent = run_sent_once(store, MAILBOX, "erp-18", state, guard, allow_network=True, limit=5)
+                        print("SUPPORT_SENT_OK processed=%d more=%d" % (sent["processed"],sent["more"]))
+                    except Exception:
+                        print("SUPPORT_SENT_PENDING")
+                if inbox_error is not None: raise inbox_error
                 if outcome.get("thread_projection_failed"):
                     print("SUPPORT_THREAD_PROJECTION_PENDING")
                 elif thread_exchange is not None:
