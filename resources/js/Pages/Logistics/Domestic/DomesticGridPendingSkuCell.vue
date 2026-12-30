@@ -2,6 +2,8 @@
 import {computed,nextTick,onBeforeUnmount,ref} from 'vue'
 import DomesticSkuSalesLink from './DomesticSkuSalesLink.vue'
 import {orderSkuLabel} from '../../../lib/orderSkuLabel'
+import {writeReadonlyCellText} from '../../../Components/DataGrid/readonlyCellClipboard'
+import {publishGlobalFeedback} from '../../../lib/globalFeedback'
 type Item={sku:string;quantity:number;barcode_69:string}
 type Row={id:number;sku:string;country?:string;has_liquid?:boolean;liquid_skus?:string[];sku_items?:{sku:string|null;sales_url?:string|null}[]}
 type Params={
@@ -16,6 +18,14 @@ const props=defineProps<{params:Params}>()
 const eu=new Set(['AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR','DE','GR','HU','IE','IT','LV','LT','LU','MT','NL','PL','PT','RO','SK','SI','ES','SE','GB','UK','NO','CH','IS','LI','AD','MC','SM','VA','AL','BA','ME','MK','RS','MD','UA','TR'])
 const eligible=computed(()=>props.params.showBarcodeControls!==false&&eu.has((props.params.data.country??'').toUpperCase()))
 const id=computed(()=>Number(props.params.data.id))
+// Preserve the prior generic grid double-click copy when inline buttons
+// make the generic readonly-cell handler intentionally skip this cell.
+async function copySku(event:MouseEvent){
+  if(!props.params.data.sku_items?.some(item=>item.sales_url))return
+  event.stopPropagation()
+  const ok=await writeReadonlyCellText(props.params.data.sku)
+  publishGlobalFeedback({state:ok?'SUCCESS':'ERROR',title:ok?'已复制':'复制失败',message:ok?'':'剪切板不可用，请手动复制',copyable:false})
+}
 const rows=computed(()=>props.params.preview(id.value))
 const problem=computed(()=>props.params.error(id.value))
 const open=ref(false)
@@ -55,7 +65,7 @@ const show=()=>{
 onBeforeUnmount(remove)
 </script>
 <template>
-  <div class="domestic-pending-sku">
+  <div class="domestic-pending-sku" @dblclick="copySku">
     <template v-if="params.data.sku_items?.length">
       <template v-for="(item,index) in params.data.sku_items" :key="index">
         <span v-if="index" aria-hidden="true">/</span>

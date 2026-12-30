@@ -19,6 +19,8 @@ describe('domestic SKU storefront copy',()=>{
     expect(rowClick).not.toHaveBeenCalled()
     expect(wrapper.get('.domestic-sales-link-unavailable').attributes('title')).toContain('暂无')
     expect(params.showBarcode).not.toHaveBeenCalled()
+    await wrapper.get('.domestic-sales-sku-pair span').trigger('dblclick');await flushPromises()
+    expect(write).toHaveBeenLastCalledWith('A / B / C')
     write.mockResolvedValue(false)
     await buttons[0].trigger('click');await flushPromises()
     expect(globalFeedback.value.state).toBe('ERROR')
