@@ -26,11 +26,14 @@ class MailNativeCanonicalSender
         return $this->genericProfile($actor, $mailbox) !== null;
     }
 
-    public function sourceQuoteImages(User $actor,string $mailbox):bool
+    public function sourceQuoteImages(User $actor, string $mailbox): bool
     {
-        if (config('mail-native.vita_source_quote_images_enabled')!==true || !$this->outbox->applies($actor,$mailbox)) return false;
-        $result=$this->outbox->call($actor,$mailbox,'GET');
-        return ($result['status']??null)===200 && ($result['data']['source_quote_images']??null)===true;
+        if (config('mail-native.vita_source_quote_images_enabled') !== true || ! $this->outbox->applies($actor, $mailbox)) {
+            return false;
+        }
+        $result = $this->outbox->call($actor, $mailbox, 'GET');
+
+        return ($result['status'] ?? null) === 200 && ($result['data']['source_quote_images'] ?? null) === true;
     }
 
     /** UI capability projection from the current signed directory result.
