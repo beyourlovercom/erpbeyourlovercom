@@ -124,7 +124,7 @@ final class MailNativeBusinessTest extends TestCase
                     throw new \RuntimeException('read-only FOR UPDATE denied');
                 }
 
-return parent::compileLock($query, $value);
+                return parent::compileLock($query, $value);
             }
         };
         $connection->setQueryGrammar($guardGrammar);
