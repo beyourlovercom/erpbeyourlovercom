@@ -21,4 +21,3 @@ def verified_sent_folder(lines):
     if len(candidates) != 1:
         raise RuntimeError("Sent provider folder missing or ambiguous")
     return next(iter(candidates))
-

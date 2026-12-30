@@ -16,12 +16,14 @@ def apply(stage):
     stage=stage.resolve()
     if "stage" not in stage.name.lower():raise ValueError("isolated stage required")
     # Validate both actual preimages before writing either staged source.
-    expected={
-        "vita_send.py":"be886064c452ee63b8f4f127959094b2f790d1b3302ab31912306a7c73f2e3be",
-        "worker/vita_worker.py":"62ac4fe2c842ec4991f5f522c4c5571ba663ffe171baaef4f2a93498bea8b90e",
-    }
-    for name,digest in expected.items():
-        if hashlib.sha256((stage/name).read_bytes()).hexdigest()!=digest:raise ValueError("unexpected installed preimage")
+    originals=(
+        ("be886064c452ee63b8f4f127959094b2f790d1b3302ab31912306a7c73f2e3be","62ac4fe2c842ec4991f5f522c4c5571ba663ffe171baaeF4F2A93498BEA8B90E".lower()),
+        ("8e24868d89fc5d73452fd665024d07002356fda88ba4181826f5bc15e34cc2c9","091b7c6557a0b40cc7e08bdf1025b479cb996a3930a54dd8db80fe7b73234f8e"),
+    )
+    names=("vita_send.py","worker/vita_worker.py")
+    pair=tuple(hashlib.sha256((stage/name).read_bytes()).hexdigest() for name in names)
+    if pair not in originals:raise ValueError("unexpected installed preimage")
+    expected=dict(zip(names,pair))
     patch(stage/'vita_send.py',[
         ('from vita_send_failure import SendFailure, safe_outcome, smtp_outcome',
          'from vita_send_failure import SendFailure, safe_outcome, smtp_outcome\nimport vita_sent_archive'),

@@ -64,6 +64,18 @@ class SentSync(unittest.TestCase):
         Provider.epoch=12
         with self.assertRaises(SyncFailure):run_sent_once(*self.args,factory=Provider)
         self.assertEqual(self.rows(),[("INBOX",11,91),("Sent",10,103)])
+    def test_activation_and_empty_future_do_not_jump_existing_cursor(self):
+        before=self.rows()
+        act=activate_sent_once(*self.args,factory=Provider)
+        self.assertEqual((act.epoch,act.floor),(10,100))
+        self.assertEqual(self.rows(),before)
+        class Empty(Provider):
+            def uid(self,command,*args):
+                if command=="SEARCH":return "OK",[b"90 100"]
+                raise AssertionError("historical fetch forbidden")
+        self.assertEqual(run_sent_once(*self.args,factory=Empty)["processed"],0)
+        self.assertEqual(self.rows(),before)
+        self.assertEqual(Provider.fetched,[])
     def test_ambiguous_changed_and_deny(self):
         with self.assertRaises(PermissionError):activate_sent_once(self.store,BOX,"erp-1",self.state,lambda:None,factory=Provider)
         with self.assertRaises(PermissionError):activate_sent_once(*self.args)
