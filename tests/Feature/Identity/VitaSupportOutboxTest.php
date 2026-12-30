@@ -175,6 +175,34 @@ class VitaSupportOutboxTest extends TestCase
             && $x->hasHeader('X-BYL-Actor','erp-'.$this->vita->id) && $x->hasHeader('X-BYL-Signature')
             && $x['idempotency_key']==='same-idempotency' && $x['message']['body_html']==='<div>fixture</div>' && !isset($x['message']['from']));
     }
+    public function test_source_quote_capability_is_explicit_and_exact_before_provider_claim():void
+    {
+        $cap=false;$source=str_repeat('d',32);$manifest=$this->draft();
+        $manifest['reply_to']=$source;$manifest['quote_source']=$source;
+        $manifest['message']['body_html']='<div>Reply</div><blockquote><img src="cid:byl-quote-'.str_repeat('a',64).'@inline.local"></blockquote>';
+        Http::fake(function(Request $x)use(&$cap){
+            if($x->method()==='POST')return Http::response(['id'=>self::JOB,'status'=>'queued'],202);
+            return Http::response($this->attestation(['capabilities'=>['send'=>true,'source_quote_images'=>$cap],
+                'receipt_evidence'=>[],'receipt_evidence_truncated'=>false]));
+        });
+        $g=app(VitaSupportOutbox::class);
+        $this->assertFalse($g->call($this->vita,self::BOX,'GET')['data']['source_quote_images']);
+        config(['mail-native.vita_source_quote_images_enabled'=>false]);$cap=true;
+        $this->assertSame(422,$g->call($this->vita,self::BOX,'POST',null,$manifest)['status']);
+        config(['mail-native.vita_source_quote_images_enabled'=>true]);$cap=false;
+        $this->assertSame(422,$g->call($this->vita,self::BOX,'POST',null,$manifest)['status']);
+        $cap=true;
+        $this->assertTrue($g->call($this->vita,self::BOX,'GET')['data']['source_quote_images']);
+        $bad=$manifest;$bad['quote_source']=str_repeat('e',32);
+        $this->assertSame(422,$g->call($this->vita,self::BOX,'POST',null,$bad)['status']);
+        $this->assertDatabaseCount('mail_center_action_intents',0);
+        Http::assertNotSent(fn(Request $x)=>$x->method()==='POST');
+        $this->assertSame(202,$g->call($this->vita,self::BOX,'POST',null,$manifest)['status']);
+        Http::assertSent(fn(Request $x)=>$x->method()==='POST' && $x['quote_source']===$source && $x['reply_to']===$source
+            && !isset($x['message']['attachments']) && str_contains($x['message']['body_html'],'cid:byl-quote-'));
+        $this->assertDatabaseCount('mail_center_action_intents',1);
+    }
+
     public function test_sanitized_failure_metadata_only(): void
     {
         $job=['id'=>self::JOB,'state'=>'failed','failure_reason'=>'smtp_rcpt','smtp_code'=>550,

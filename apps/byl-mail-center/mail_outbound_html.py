@@ -62,12 +62,14 @@ def safe_signature_style(value):
     return ";".join(result)
 
 class ConfirmedHtml(HTMLParser):
-    def __init__(self, inline_ids=()):
+    def __init__(self, inline_ids=(), quote_inline_ids=()):
         super().__init__(convert_charrefs=False)
         self.stack = []
         self.signature_active = False
         self.signature_seen = False
         self.inline_ids = set(inline_ids)
+        self.quote_inline_ids = set(quote_inline_ids)
+        if not self.quote_inline_ids <= self.inline_ids:raise ValueError("unbound quote inline identity")
         self.inline_seen = set()
     def handle_starttag(self, tag, attrs):
         if tag not in ALLOWED_TAGS or len(self.stack) >= 128:
@@ -76,8 +78,10 @@ class ConfirmedHtml(HTMLParser):
         if signature_node:
             self.signature_active = True
             self.signature_seen = True
-        if tag == "img" and not self.signature_active and any(t == "blockquote" for t, _ in self.stack) and not (str(dict(attrs).get("src","")).startswith("cid:") and signature_icon_name(str(dict(attrs).get("src","")))):
-            raise ValueError("image inside outgoing quote")
+        if tag == "img" and not self.signature_active and any(t == "blockquote" for t, _ in self.stack):
+            src=str(dict(attrs).get("src",""))
+            if not (src.startswith("cid:") and (signature_icon_name(src) or src[4:] in self.quote_inline_ids)):
+                raise ValueError("image inside outgoing quote")
         seen = set()
         for name, value in attrs:
             if name in seen or not isinstance(value, str):
@@ -139,10 +143,10 @@ class ConfirmedHtml(HTMLParser):
     def handle_pi(self, data):
         raise ValueError("unsupported outgoing processing instruction")
 
-def validate_outbound_html(value, inline_ids=()):
+def validate_outbound_html(value, inline_ids=(), *, quote_inline_ids=()):
     if not isinstance(value, str) or not value.strip() or "\x00" in value or len(value.encode("utf-8")) > MAX_OUTBOUND_HTML:
         raise ValueError("invalid outgoing HTML length")
-    parser = ConfirmedHtml(inline_ids)
+    parser = ConfirmedHtml(inline_ids, quote_inline_ids)
     parser.feed(value)
     parser.close()
     if parser.stack:

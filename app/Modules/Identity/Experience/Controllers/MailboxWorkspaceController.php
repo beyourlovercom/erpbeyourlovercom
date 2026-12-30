@@ -621,6 +621,7 @@ final class MailboxWorkspaceController
             'idempotency_key'=>['required','string','regex:/^[A-Za-z0-9_-]{1,128}$/D'],
             'reply_to'=>['sometimes','string','regex:/^[a-f0-9]{32}$/D'],
             'forward_source'=>['sometimes','string','regex:/^[a-f0-9]{32}$/D'],
+            'quote_source'=>['sometimes','string','regex:/^[a-f0-9]{32}$/D'],
             'message'=>['required','array:to,cc,bcc,subject,body,body_html,attachments'],
             'message.to'=>['required','array','min:1','max:20'],
             'message.to.*'=>['required','string','max:254','email:rfc'],
@@ -641,6 +642,10 @@ final class MailboxWorkspaceController
         $forwardSource=$data['forward_source']??null;unset($data['forward_source']);
         abort_if($forwardSource!==null&&isset($data['reply_to']),422);
         abort_if($forwardSource!==null&&!$vita,403);
+        if (array_key_exists('quote_source',$data)) {
+            abort_unless($vita && config('mail-native.vita_source_quote_images_enabled')===true
+                && $data['quote_source']===($data['reply_to']??$forwardSource),422,\App\Modules\Identity\Application\VitaQuoteCompatibility::message());
+        }
         $data['message']['body']??='';
         foreach ($data['message']['attachments']??[] as $i=>$item) {
             if (array_key_exists('cid', $item) || array_key_exists('mime', $item)) {
