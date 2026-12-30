@@ -50,3 +50,69 @@ Read-only candidate at exact 4cf082e used independent new browser profile only; 
 Owner approved precisely M01–M06 internal fixture sequence, D01 draft-only, scoped read/sync tests and independent image helper. No fixture mail or production writes have been executed: the previous 007 independent browser profile is now occupied by six unrelated tabs, and actual role-specific reauthentication is needed without credential export or impersonation. Read-only canary cannot be used for write fixtures. Keep fallback and no second mail service.
 - #18 new standalone loopback Node core helper is default-off at frontend compile time. Browser user click only; opaque iframe with exact per-target CSP, explicit origin allowlist syntax, no user URL fetched server-side, no cookie/referrer/redirect, anonymous CORS, size/attempt/deadline limits, abort on original invalidation, visible denial. Host-only mail cookie not shared. Dedicated ingress must strip all request headers/cookie and suppress origin access logging; mail parent gets only exact frame-src, never a broad connect-src. Real external browser private-network policy/CORS can block images, and no proxy is introduced. Isolated real handler+synthetic TLS browser and enabled compiled native tests are not actual public-host or physical Safari acceptance. Exact new DNS record not yet installed; withdrawal capability must be verified first.
 - #51 reusable structured email copy control: exact sender and displayed destination addresses, sender popover, conversation original addresses, selected customer address separately from native dropdown, reply/compose recipient chips, contact and mailbox details, shared read-only contacts. Existing editable fields remain editable and row/navigation action names retain selection semantics; received HTML links are not rewritten. Native clipboard with safe local fallback and truthful feedback. Desktop/mobile compiled browser synthetic exact clipboard, keyboard and selected customer/dropdown tests passed without network mutations. Real authenticated read-only operation remains pending.
+
+## 51-item evidence ledger, 2026-12-31 00:30 CST (supersedes earlier pending notes)
+
+Classification is deliberately conservative: **R** means the named real operation was actually demonstrated; **P** means real evidence covers only part of the named gate or a canonical fixture rather than the complete native browser workflow; **S** means synthetic/source evidence only, not real acceptance; **U** means no acceptance evidence established. A passing build or provider patch never substitutes for missing account/scenario evidence. No blanket 51-item PASS or release claim is made.
+
+| # | Frozen gate | Status | Exact boundary/evidence |
+|---|---|---|---|
+| 01 | ERP unified SSO | P | Actual scoped Owner and Vita sessions; final current-candidate Greta login not established. |
+| 02 | Existing mailboxes and switch | P | Actual authorized Owner two accounts, Vita Support; current actual Greta session and all role switches outstanding. |
+| 03 | Separate unread list | R | Actual candidate authorized frozen unread list and visible independent unread route. |
+| 04 | Unread count | P | Actual 122/14 source counts and visible 141–142 count at separate moments; complete totals during Support contention cannot be claimed. |
+| 05 | Frozen unread membership | P | Actual exact 122 source IDs and 50/50/22 pages; synthetic new-arrival exclusion/exit semantics; full actual visit-exit coverage outstanding. |
+| 06 | Tencent bidirectional read state | S | Existing contract/synthetic fence; exact M01 real reversible flag fixture not executed. |
+| 07 | Inbox/Sent/Drafts and folders | P | Actual Inbox/Sent and D01 canonical draft; full folder/native actor matrix not verified. |
+| 08 | Cross-folder search | P | Actual all-mail/Sent 43794 search, Support Sent zero originals; exact content/index and all-role workflow incomplete. |
+| 09 | Pagination/status filter | P | Actual frozen 50/50/22 and Sent list; all status filters not demonstrated on actual mail. |
+| 10 | Reply/forward indicator | S | Native projection/synthetic test; actual M02/M05 sends not completed. |
+| 11 | Pending/failure/unknown indicator | P | Actual M02 durable uncertain intent, zero provider jobs; native visual/role full matrix outstanding. |
+| 12 | Ticket indicator | S | Synthetic marker; actual existing-ticket indicator not exercised. |
+| 13 | RFC thread waterfall | S | Compiled synthetic thread evidence only. |
+| 14 | Historical card open/collapse | S | Compiled synthetic browser evidence only. |
+| 15 | Same-customer full incoming/outgoing | S | Synthetic/source relation evidence only. |
+| 16 | Default customer email/contact switch | P | Actual structured customer email surface exercised for copy; full default recommendation and multi-contact switch not established. |
+| 17 | Original HTML | P | Actual authorized original body returned, M01 canonical source/raster proof; full native fidelity for all actors not established. |
+| 18 | Safe explicit remote images | S | Isolated helper/browser tests, actual public dedicated host/TLS/CORS not installed or verified. |
+| 19 | Existing 48-hour cache | P | Existing canonical Support encrypted hot-cache retained; actual body reads shown, full live TTL/revocation coverage not established. |
+| 20 | Fast body reuse | R | Actual dedicated 007 already-read A/B/A cached first-body paint 48 ms; fresh authority revalidation retained, not a zero-network claim. |
+| 21 | Three-minute silent refresh | P | Actual recovery seen; transient Support transport 503 prevented uninterrupted actual acceptance. |
+| 22 | Manual Inbox/Sent sync | P | Owner exact authorized S-ANDY Inbox and Sent performed once each; Vita Inbox fixture not executed, no extra sync. |
+| 23 | Sync status, failure and readback | P | Actual scoped sync acceptance/ledger, natural provider health; complete per-folder native UI/unknown scenario not verified. |
+| 24 | Compose new mail | P | Actual authorized M01 canonical submission once, not an independent complete native UI compose click. |
+| 25 | Inline reply | P | Actual M02 attempted once, durable uncertain and provider job zero; no replay, actual successful reply not established. |
+| 26 | Reply sizing | S | Native compiled synthetic interaction. |
+| 27 | Minimal editable recipients | P | Actual structured recipient/address copy; full native edit/submit workflow not established. |
+| 28 | Reply all | S | Existing generic scope plus synthetic contract; M04 actual not executed. |
+| 29 | Forward | S | Native/source-bound synthetic; M05 create stopped before any draft/intent/dispatch. |
+| 30 | Forward original HTML/quote | P | Actual original M01 exact source and raster dependency proven through legitimate installed worker; M05 actual forward not accepted yet. |
+| 31 | Rich text toolbar | P | Actual M01 canonical HTML/CID accepted, native toolbar interaction still synthetic-only. |
+| 32 | Draft autosave/restore | P | Actual exact D01 save/edit/restore/delete unsent; native autosave failure/dirty/race regression synthetic; full actual native workflow outstanding. |
+| 33 | Paperclip | P | M01 actual canonical attachment receipt (PNG and TXT); native compact picker operation not separately verified. |
+| 34 | Attachment drag/drop | S | Compiled synthetic interaction only. |
+| 35 | Paste image | S | Compiled synthetic interaction only. |
+| 36 | CID and signature image | P | Actual M01 exact PNG CID and TXT attachment, recipient delivered; actual signature image workflow not separately established. |
+| 37 | Shared contact selection | S | Existing read/permission and synthetic UI contract only. |
+| 38 | Signature selection/management | S | Source/synthetic; no actual signature mutation authorized or executed. |
+| 39 | Signature HTML editing | S | Source/synthetic; no actual real signature change. |
+| 40 | Sender receipt and Sent archive | P | Actual M01 uniquely accepted, recipient delivered and personal Sent unique; old R4 Vita recipient delivered but exact archive unresolved; future-only provider work deployed default-OFF. |
+| 41 | No duplicate/uncertain reconciliation | P | Actual M01 one canonical operation and exact M02 uncertain/zero provider job retained, no retry; full native response/recovery acceptance outstanding. |
+| 42 | Numeric subject order recommendation | P | Actual Vita #43875 exact verified source, recommend numeric1 and match reason; #43897 exact source0 so not passed. |
+| 43 | Sender email order recommendation | S | Independent union/ranking synthetic contract; real sender-match case not established. |
+| 44 | Manual search default open | P | Actual #43875 manual search HTTP200 exact1, user-approved visual design/default expansion; full actual role/browser scenario outstanding. |
+| 45 | Select link/unlink order | S | Synthetic isolated fixtures only; no customer order association mutation. |
+| 46 | Order shipping detail | S | Read-only contract/synthetic; exact current actual detail scenario not established. |
+| 47 | Create ticket, optional order | P | Actual Vita create permission/option visible in #43875 overview; no actual customer ticket mutation. |
+| 48 | Link/view existing ticket | S | Synthetic isolated fixtures, actual #43875 existing tickets0; no existing customer ticket mutation. |
+| 49 | Fourth panel collapse / same toolbar row | S | User approved native visual/compiled preview, actual complete authenticated role panel-toggle acceptance not established. |
+| 50 | Legacy fallback | R | Existing visible ERP legacy navigation published #1378, direct route and public authentication gate retained and rechecked after each provider release. |
+| 51 | One-click structured email copy | R | Actual authenticated read-only browser copy operation passed (exact structured email only); editable recipients/HTML untouched. |
+
+### Actual provider continuity after prior canaries
+
+- D01 exact draft create/edit/restore/delete completed unsent. M01 one actual Owner canonical internal send, exact PNG CID and TXT attachment, verified unique Sent original and natural recipient delivery; Owner manual Inbox/Sent once each. M02 actual attempt remained uncertain, provider job count 0, never replay. No customer-facing send. M05 two genuine bounded pre-action attempts left no draft/intent/ledger, no dispatch. Subsequent read-only diagnostic obtained scoped grant but not exact source endpoint, then 007 connection failed; guard fully restored. M03/M04 and conditional M06 remain unexecuted; no impersonation.
+- Actual Vita #43875 read-only authorized panel returned exact existing source1, reply target verified, recommendations/manual orders/ticket states ready, title numeric exact1; actual #43897 exact source0 under authorized scope, not an assertion that order is missing. No order/ticket mutation.
+- #1379 generic provider SQLite contention fix and #1381 Support bounded transport release passed actual isolated/local tests and runtime readback. #1387 private bounded phase diagnostics proved natural Vita archive_lease PermissionError; #1388 classifies only CRT EACCES during exact acquisition as busy/deferred, retaining guard/open/body failures. Actual natural done/ok and busy/none observed, scheduler result0, no queue backlog.
+- #1382 composed current exact provider code installed default-OFF after #1388; actual Support normal Inbox cycle and Vita done/deferred verified. Additive encrypted archive table empty; original receipts (97 accepted, 1 failed) metadata digest unchanged; all archive/sync/quote flags absent. Real Tencent Sent unique folder/epoch matched existing local cursor; historical UID gap is not a mail count, no historical fetch or cursor jump. No old R4 reconstruction/APPEND/SMTP replay.
+- #1389 exact one-job expiring M05 archive scope installed default-OFF. Actual composed isolated tests34/34 and runtime natural done/deferred, original receipt digest and zero archive rows unchanged, temporary lease and bound files absent. No ordinary mail capture. No public helper route, new mailbox or second sender.
