@@ -31,6 +31,22 @@ final class ErpShellNavigation
                 }
             }
             return $item;
+        })->flatMap(function (array $item): array {
+            if (($item['key'] ?? null) !== 'mail') {
+                return [$item];
+            }
+
+            // Keep the original /mail launch untouched. A sibling is visible
+            // even before opening the mail module (which normally opens Koi).
+            // Derive the fallback from the existing internal-only item so it
+            // never introduces another permission or mailbox grant.
+            return [$item, array_replace($item, [
+                'key' => 'mail-legacy',
+                'label' => '邮件工作台（旧版）',
+                'path' => '/mail?view=legacy',
+                'full_page' => true,
+                'children' => [],
+            ])];
         });
         if (config('ticket_os.enabled')) {
             $ticket = config('ticket_os.navigation');

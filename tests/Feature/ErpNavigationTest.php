@@ -65,7 +65,7 @@ class ErpNavigationTest extends TestCase
     public function test_shell_renders_required_modules_without_affiliate(): void
     {
         $response = $this->get('/logistics/wait-stock');
-        $response->assertInertia(fn (Assert $page) => $page->component('Logistics/FulfillmentAllocation')->has('shellNavigation', 14)->where('shellNavigation.13.key', 'mail'));
+        $response->assertInertia(fn (Assert $page) => $page->component('Logistics/FulfillmentAllocation')->has('shellNavigation', 15)->where('shellNavigation.13.key', 'mail')->where('shellNavigation.14.key','mail-legacy'));
         $this->get('/logistics/pending')->assertRedirect('/logistics/wait-stock');
     }
 
