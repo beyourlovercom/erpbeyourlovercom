@@ -29,14 +29,12 @@ def apply(stage):
          'from vita_send_failure import SendFailure, safe_outcome, smtp_outcome\nimport vita_sent_archive'),
         ('            c.execute("CREATE TABLE IF NOT EXISTS send_failure (job TEXT PRIMARY KEY, reason TEXT NOT NULL, smtp_code INTEGER)")',
          '            c.execute("CREATE TABLE IF NOT EXISTS send_failure (job TEXT PRIMARY KEY, reason TEXT NOT NULL, smtp_code INTEGER)")\n            vita_sent_archive.install(c)'),
-        ('            state,reason,smtp_code=self.relay(credentials,recipients,raw,factory=factory)',
-         '            vita_sent_archive.identity(raw,job)\n            state,reason,smtp_code=self.relay(credentials,recipients,raw,factory=factory)'),
         ('            if state != "accepted":c.execute("INSERT OR REPLACE INTO send_failure(job,reason,smtp_code) VALUES(?,?,?)",(job,reason,smtp_code))',
-         '            if state == "accepted":vita_sent_archive.record_accepted(self,c,job,raw)\n            else:c.execute("INSERT OR REPLACE INTO send_failure(job,reason,smtp_code) VALUES(?,?,?)",(job,reason,smtp_code))'),
+         '            if state != "accepted":c.execute("INSERT OR REPLACE INTO send_failure(job,reason,smtp_code) VALUES(?,?,?)",(job,reason,smtp_code))\n        if state == "accepted":vita_sent_archive.capture_accepted(self,job,raw)'),
     ],expected['vita_send.py'])
     patch(stage/'worker'/'vita_worker.py',[
         ('                if q.step(allow_network=True) is not None: print("one C5 job reconciled")',
-         '                if q.step(allow_network=True) is not None: print("one C5 job reconciled")\n                elif (private/"sent-archive-on").is_file():\n                    guarded(private/"sent-archive-on","private")\n                    from vita_sent_archive import step as archive_step\n                    if archive_step(q,actor=ACTOR,mailbox=MAILBOX,allow_network=True) is not None:print("one accepted archive reconciled")'),
+         '                from vita_sent_archive import purge_expired\n                try:purge_expired(q)\n                except Exception:print("VITA_SENT_ARCHIVE_RETENTION_PENDING")\n                if q.step(allow_network=True) is not None: print("one C5 job reconciled")\n                elif (private/"sent-archive-on").is_file():\n                    guarded(private/"sent-archive-on","private")\n                    from vita_sent_archive import step as archive_step\n                    if archive_step(q,actor=ACTOR,mailbox=MAILBOX,allow_network=True) is not None:print("one accepted archive reconciled")'),
     ],expected['worker/vita_worker.py'])
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('stage',type=Path);apply(p.parse_args().stage)

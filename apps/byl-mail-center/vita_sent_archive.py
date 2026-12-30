@@ -13,6 +13,7 @@ SENDER="vita@beyourlover.com"
 LOGIN="support@beyourlover.com"
 MAX_RAW=MAX_MESSAGE
 GRACE=600
+RAW_RETENTION=7*24*60*60
 NETWORK_BUDGET=15
 
 class Budget:
@@ -30,7 +31,7 @@ def install(c):
     c.execute("""CREATE TABLE IF NOT EXISTS sent_archive (
         job TEXT PRIMARY KEY REFERENCES send(id), sealed_mime BLOB NOT NULL,
         sha256 TEXT NOT NULL, state TEXT NOT NULL
-        CHECK(state IN ('pending','attempted','verified','conflict')),
+        CHECK(state IN ('pending','attempted','verified','conflict','expired','capture_unavailable')),
         remote TEXT, epoch INTEGER, attempted_at INTEGER, checked_at INTEGER)""")
 
 def identity(raw, job):
@@ -47,12 +48,39 @@ def identity(raw, job):
     return mid,SENDER,recipients[0][1],values("Subject")[0]
 
 def record_accepted(box,c,job,raw):
-    """Called inside the SAME DB transaction that records an accepted SMTP outcome."""
+    """Capture only an independently committed accepted SMTP outcome."""
     identity(raw,job)
     if c.execute("SELECT state FROM send WHERE id=?",(job,)).fetchone()!=("accepted",):
         raise PermissionError("archive requires accepted SMTP")
     c.execute("INSERT INTO sent_archive(job,sealed_mime,sha256,state) VALUES (?,?,?,'pending')",
               (job,box.lock_text(job,raw),hashlib.sha256(raw).hexdigest()))
+
+def capture_accepted(box, job, raw):
+    # Canonical SMTP acceptance was committed before this optional archive write.
+    try:
+        with box.tx() as c:
+            record_accepted(box,c,job,raw)
+        return True
+    except Exception:
+        # Never log private message text, exceptions, credentials or identifiers.
+        # An absent row after a process crash/DB failure likewise cannot authorize APPEND.
+        try:
+            with box.tx() as c:
+                if c.execute("SELECT state FROM send WHERE id=?", (job,)).fetchone()==("accepted",):
+                    c.execute("INSERT OR IGNORE INTO sent_archive(job,sealed_mime,sha256,state) VALUES (?,?,?,'capture_unavailable')",(job,b"",hashlib.sha256(raw).hexdigest()))
+        except Exception:
+            pass
+        print("VITA_SENT_ARCHIVE_CAPTURE_UNAVAILABLE")
+        return False
+
+def purge_expired(box):
+    # Metadata remains; ciphertext is logically removed. Never inspect historical send rows.
+    now=int(box.clock())
+    with box.tx() as c:
+        c.execute("""UPDATE sent_archive SET sealed_mime=X'',state='expired'
+            WHERE state IN ('pending','attempted') AND job IN
+                (SELECT id FROM send WHERE state='accepted' AND accepted<=?)""",
+            (now-RAW_RETENTION,))
 
 def _remote_status(conn,mid,sender,to,subject,before=lambda:None):
     before()
@@ -86,6 +114,7 @@ def step(box, *, actor, mailbox, factory=None, allow_network=False):
     """Run at most one archive-only operation; prior APPEND intent permits readback only."""
     if factory is None and not allow_network:raise PermissionError("live IMAP disabled")
     if not box.enabled or actor!="erp-18" or not re.fullmatch(r"[a-f0-9]{32}", mailbox):raise PermissionError("sender disabled or wrong authorization")
+    purge_expired(box)
     now=int(box.clock())
     with box.tx() as c:
         row=c.execute("""SELECT a.job,a.sealed_mime,a.sha256,a.state,a.remote,a.epoch,s.accepted
@@ -103,8 +132,8 @@ def step(box, *, actor, mailbox, factory=None, allow_network=False):
     result=None
     def update(new_state):
         with box.tx() as c:
-            if c.execute("UPDATE sent_archive SET state=?,checked_at=? WHERE job=? AND state=?",
-                         (new_state,now,job,state)).rowcount!=1:raise RuntimeError("archive state changed")
+            if c.execute("UPDATE sent_archive SET state=?,checked_at=?,sealed_mime=CASE WHEN ? IN ('verified','conflict') THEN X'' ELSE sealed_mime END WHERE job=? AND state=?",
+                         (new_state,now,new_state,job,state)).rowcount!=1:raise RuntimeError("archive state changed")
     budget=Budget(box.guard)
     budget.check()
     with (factory or BoundedIMAP)(IMAP_HOST,IMAP_PORT,ssl_context=tls_context(),timeout=8) as conn:

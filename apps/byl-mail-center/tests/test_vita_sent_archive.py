@@ -1,10 +1,11 @@
 import os, sqlite3, tempfile, unittest
+from unittest.mock import patch
 from pathlib import Path
 from contextlib import contextmanager
 from email.message import EmailMessage
 from email import policy
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from vita_sent_archive import install, record_accepted, step, identity, probe_accepted, SENDER, LOGIN
+from vita_sent_archive import install, record_accepted, capture_accepted, purge_expired, RAW_RETENTION, step, identity, probe_accepted, SENDER, LOGIN
 
 JOB="a"*32; BOX="b"*32; TO="fixture@example.test"
 SUBJECT="Synthetic only"
@@ -82,7 +83,7 @@ class SentArchive(unittest.TestCase):
         with self.box.tx() as c:
             self.assertEqual(c.execute("SELECT state FROM send").fetchone(),("accepted",))
             sealed=c.execute("SELECT sealed_mime FROM sent_archive").fetchone()[0]
-            self.assertNotIn(b"Synthetic",sealed)
+            self.assertEqual(sealed,b"")
     def test_timeout_after_commit_readback_only(self):
         Provider.mode="timeout_after_commit"
         self.assertEqual(self.runstep(),"archive_unknown");self.assertEqual(self.state(),"attempted")
@@ -123,3 +124,33 @@ class SentArchive(unittest.TestCase):
         self.assertEqual(probe_accepted(self.box,**args),"verified")
         self.assertEqual(Provider.appends,[])
         with self.box.tx() as c:self.assertEqual(c.execute("SELECT COUNT(*) FROM sent_archive").fetchone(),(0,))
+
+    def test_retention_while_network_disabled(self):
+        self.box.now+=RAW_RETENTION
+        purge_expired(self.box)
+        with self.box.tx() as c:
+            self.assertEqual(c.execute("SELECT state,sealed_mime FROM sent_archive").fetchone(),("expired",b""))
+            self.assertEqual(c.execute("SELECT state FROM send").fetchone(),("accepted",))
+        self.assertIsNone(self.runstep());self.assertEqual(Provider.calls,0)
+
+    def test_capture_failure_preserves_canonical_acceptance(self):
+        with self.box.tx() as c:c.execute("DELETE FROM sent_archive")
+        with patch.object(self.box,"lock_text",side_effect=ValueError("private synthetic text")):
+            self.assertFalse(capture_accepted(self.box,JOB,self.raw))
+        with self.box.tx() as c:
+            self.assertEqual(c.execute("SELECT state,sealed_mime FROM sent_archive").fetchone(),("capture_unavailable",b""))
+            self.assertEqual(c.execute("SELECT state FROM send").fetchone(),("accepted",))
+        self.assertIsNone(self.runstep());self.assertEqual(Provider.calls,0)
+
+    def test_additive_schema_clone_no_history(self):
+        old=Path(self.tmp.name)/"old.sqlite";clone=Path(self.tmp.name)/"clone.sqlite"
+        with sqlite3.connect(old) as source:
+            source.execute("CREATE TABLE send(id TEXT PRIMARY KEY,state TEXT,accepted INT)")
+            source.execute("INSERT INTO send VALUES (?,?,?)",(JOB,"accepted",100))
+            source.commit()
+            with sqlite3.connect(clone) as target:source.backup(target)
+        with sqlite3.connect(clone) as target:
+            before=target.execute("SELECT * FROM send").fetchall()
+            install(target);install(target)
+            self.assertEqual(target.execute("SELECT * FROM send").fetchall(),before)
+            self.assertEqual(target.execute("SELECT COUNT(*) FROM sent_archive").fetchone(),(0,))

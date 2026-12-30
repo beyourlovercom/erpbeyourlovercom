@@ -1,5 +1,6 @@
 """Run only against isolated exact staged Vita source, never provisioned credentials."""
 import os,tempfile,unittest,hashlib
+from unittest.mock import patch
 from pathlib import Path
 from email import policy
 from email.parser import BytesParser
@@ -8,7 +9,7 @@ from vita_sent_archive import step
 from test_vita_receipt_identity import Archive, FakeSMTP
 
 class NativeAcceptedMIME(unittest.TestCase):
-    def test_same_transaction_preserves_actual_raw_and_no_replay(self):
+    def test_committed_accepted_preserves_actual_raw_and_no_replay(self):
         FakeSMTP.data_rows=[];FakeSMTP.logins=[];FakeSMTP.envelopes=[]
         with tempfile.TemporaryDirectory() as t:
             clock=[1797591700]
@@ -31,3 +32,18 @@ class NativeAcceptedMIME(unittest.TestCase):
             self.assertEqual(str(msg["Reply-To"]),SENDER)
             self.assertIsNone(step(box,actor=ACTOR,mailbox=MAILBOX,factory=FakeSMTP))
             self.assertEqual(1,len(FakeSMTP.data_rows))
+
+    def test_optional_capture_error_cannot_change_Smtp_accepted(self):
+        FakeSMTP.data_rows=[];FakeSMTP.logins=[];FakeSMTP.envelopes=[]
+        with tempfile.TemporaryDirectory() as t:
+            box=Outbox(Path(t).resolve()/"outbox.db",os.urandom(32),os.urandom(32),Archive(),lambda:None,enabled=True,recipient="fixture@example.test",clock=lambda:1797591700)
+            box.install(exclusive=True)
+            payload={"idempotency_key":"fixture-error","message":{"to":["fixture@example.test"],"subject":"Synthetic","body":"fixture","body_html":"<div>Synthetic</div>"}}
+            job=box.enqueue(payload)["id"]
+            with patch("vita_sent_archive.record_accepted",side_effect=ValueError("synthetic capture failure")):
+                self.assertEqual(box.step(factory=FakeSMTP),"accepted")
+            self.assertEqual(box.view(job)["status"],"accepted")
+            self.assertIsNone(box.step(factory=FakeSMTP))
+            self.assertEqual(len(FakeSMTP.data_rows),1)
+            with box.tx() as c:
+                self.assertEqual(c.execute("SELECT state,sealed_mime FROM sent_archive WHERE job=?",(job,)).fetchone(),("capture_unavailable",b""))
