@@ -15,6 +15,13 @@ def patch(path, changes, expected=None):
 def apply(stage):
     stage=stage.resolve()
     if "stage" not in stage.name.lower():raise ValueError("isolated stage required")
+    # Validate both actual preimages before writing either staged source.
+    expected={
+        "vita_send.py":"be886064c452ee63b8f4f127959094b2f790d1b3302ab31912306a7c73f2e3be",
+        "worker/vita_worker.py":"62ac4fe2c842ec4991f5f522c4c5571ba663ffe171baaef4f2a93498bea8b90e",
+    }
+    for name,digest in expected.items():
+        if hashlib.sha256((stage/name).read_bytes()).hexdigest()!=digest:raise ValueError("unexpected installed preimage")
     patch(stage/'vita_send.py',[
         ('from vita_send_failure import SendFailure, safe_outcome, smtp_outcome',
          'from vita_send_failure import SendFailure, safe_outcome, smtp_outcome\nimport vita_sent_archive'),
@@ -24,10 +31,10 @@ def apply(stage):
          '            vita_sent_archive.identity(raw,job)\n            state,reason,smtp_code=self.relay(credentials,recipients,raw,factory=factory)'),
         ('            if state != "accepted":c.execute("INSERT OR REPLACE INTO send_failure(job,reason,smtp_code) VALUES(?,?,?)",(job,reason,smtp_code))',
          '            if state == "accepted":vita_sent_archive.record_accepted(self,c,job,raw)\n            else:c.execute("INSERT OR REPLACE INTO send_failure(job,reason,smtp_code) VALUES(?,?,?)",(job,reason,smtp_code))'),
-    ],'be886064c452ee63b8f4f127959094b2f790d1b3302ab31912306a7c73f2e3be')
+    ],expected['vita_send.py'])
     patch(stage/'worker'/'vita_worker.py',[
         ('                if q.step(allow_network=True) is not None: print("one C5 job reconciled")',
          '                if q.step(allow_network=True) is not None: print("one C5 job reconciled")\n                elif (private/"sent-archive-on").is_file():\n                    guarded(private/"sent-archive-on","private")\n                    from vita_sent_archive import step as archive_step\n                    if archive_step(q,actor=ACTOR,mailbox=MAILBOX,allow_network=True) is not None:print("one accepted archive reconciled")'),
-    ])
+    ],expected['worker/vita_worker.py'])
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('stage',type=Path);apply(p.parse_args().stage)
