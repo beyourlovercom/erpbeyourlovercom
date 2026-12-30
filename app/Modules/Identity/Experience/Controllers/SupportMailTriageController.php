@@ -177,10 +177,13 @@ final class SupportMailTriageController
         ]);
         $result = DB::transaction(function () use ($actor, $input, $message, $field, $link) {
             $query = DB::table('support_mail_index')->where('id', $message);
-            $row = (clone $query)->lockForUpdate()->first();
+            $change = in_array($input['op'], ['add', 'remove', 'replace', 'confirm_candidate'], true);
+            // List/search have no writes. Keep the same transactional snapshot,
+            // but do not demand a write lock (MySQL read-only rejects FOR UPDATE).
+            // Mutations retain the exact original lock and revision fence.
+            $row = $change ? (clone $query)->lockForUpdate()->first() : (clone $query)->first();
             abort_unless($row, 404);
             $rev = (int) $row->revision;
-            $change = in_array($input['op'], ['add', 'remove', 'replace', 'confirm_candidate'], true);
             abort_if($change && (int) $input['revision'] !== $rev, 409, '邮件关联已变更，请刷新。');
             $mailbox = $this->mailbox();
             if ($input['op'] === 'confirm_candidate') {

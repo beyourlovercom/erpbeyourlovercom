@@ -6,6 +6,8 @@ use App\Models\Permission;
 use App\Models\User;
 use App\Modules\Identity\Application\MailNativeSession;
 use App\Modules\Identity\Experience\Controllers\MailNativeGatewayController;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -105,7 +107,39 @@ final class MailNativeBusinessTest extends TestCase
         $this->assertSame([$order], array_column($body['orders'], 'id'));
         $this->assertSame([], $call($id($e).'/byl-orders', 'POST', ['op' => 'recommend'])[1]['orders']);
         $this->assertDatabaseCount('mail_business_links', 0);
-        [$status,$body] = $call($id($b).'/byl-orders', 'POST', ['op' => 'add', 'ids' => [$order], 'revision' => 0]);
+        // SQLite normally erases FOR UPDATE; emulate the real MySQL
+        // READ ONLY rejection while preserving the exact controller.
+        $connection = DB::connection();
+        $ordinaryGrammar = $connection->getQueryGrammar();
+        $guardGrammar = new class($connection) extends SQLiteGrammar
+        {
+            public bool $reject = true;
+
+            public int $locks = 0;
+
+            protected function compileLock(Builder $query, $value)
+            {
+                $this->locks++;
+                if ($this->reject) {
+                    throw new \RuntimeException('read-only FOR UPDATE denied');
+                }
+
+                return parent::compileLock($query, $value);
+            }
+        };
+        $connection->setQueryGrammar($guardGrammar);
+        try {
+            $this->assertSame(200, $call($id($b).'/byl-orders', 'POST', ['op' => 'list'])[0]);
+            $this->assertSame(200, $call($id($b).'/byl-orders', 'POST', ['op' => 'search', 'query' => '58241'])[0]);
+            $this->assertSame(200, $call($id($b).'/byl-tickets', 'POST', ['op' => 'list'])[0]);
+            $this->assertSame(0, $guardGrammar->locks);
+            $this->assertDatabaseCount('mail_business_links', 0);
+            $guardGrammar->reject = false;
+            [$status,$body] = $call($id($b).'/byl-orders', 'POST', ['op' => 'add', 'ids' => [$order], 'revision' => 0]);
+            $this->assertGreaterThan(0, $guardGrammar->locks);
+        } finally {
+            $connection->setQueryGrammar($ordinaryGrammar);
+        }
         $this->assertSame(200, $status);
         $this->assertSame(409, $call($id($b).'/byl-orders', 'POST', ['op' => 'add', 'ids' => [$other], 'revision' => 0])[0]);
         $input = ['op' => 'create_ticket', 'revision' => 1, 'order_id' => $order, 'order_number' => '58241', 'subject' => 'Synthetic shipping', 'issue' => 'logistics', 'priority' => 'normal', 'allow_existing' => false];
