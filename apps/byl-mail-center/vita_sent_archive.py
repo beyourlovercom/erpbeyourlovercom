@@ -110,10 +110,14 @@ def _remote_status(conn,mid,sender,to,subject,before=lambda:None):
         exact+=1
     return "verified" if exact==1 else "conflict" if exact>1 else "missing"
 
-def step(box, *, actor, mailbox, factory=None, allow_network=False):
+def step(box, *, actor, mailbox, factory=None, allow_network=False, only_job=None, scope_guard=None):
     """Run at most one archive-only operation; prior APPEND intent permits readback only."""
     if factory is None and not allow_network:raise PermissionError("live IMAP disabled")
     if not box.enabled or actor!="erp-18" or not re.fullmatch(r"[a-f0-9]{32}", mailbox):raise PermissionError("sender disabled or wrong authorization")
+    if only_job is not None:
+        if not re.fullmatch(r"[a-f0-9]{32}",only_job) or scope_guard is None:raise PermissionError("exact scoped archive required")
+        scope_guard()
+    elif scope_guard is not None:raise PermissionError("exact scoped archive required")
     purge_expired(box)
     now=int(box.clock())
     with box.tx() as c:
@@ -121,7 +125,8 @@ def step(box, *, actor, mailbox, factory=None, allow_network=False):
             FROM sent_archive a JOIN send s ON s.id=a.job
             WHERE s.state='accepted' AND a.state IN ('pending','attempted')
               AND s.accepted>0 AND s.accepted<=? AND (a.checked_at IS NULL OR a.checked_at<=?)
-            ORDER BY COALESCE(a.checked_at,0),s.accepted,a.job LIMIT 1""",(now-GRACE,now-60)).fetchone()
+              AND (? IS NULL OR a.job=?)
+            ORDER BY COALESCE(a.checked_at,0),s.accepted,a.job LIMIT 1""",(now-GRACE,now-60,only_job,only_job)).fetchone()
     if row is None:return None
     job,sealed,digest,state,prior_remote,prior_epoch,accepted=row
     raw=box.unlock_text(job,sealed)
@@ -134,7 +139,10 @@ def step(box, *, actor, mailbox, factory=None, allow_network=False):
         with box.tx() as c:
             if c.execute("UPDATE sent_archive SET state=?,checked_at=?,sealed_mime=CASE WHEN ? IN ('verified','conflict') THEN X'' ELSE sealed_mime END WHERE job=? AND state=?",
                          (new_state,now,new_state,job,state)).rowcount!=1:raise RuntimeError("archive state changed")
-    budget=Budget(box.guard)
+    def scoped_guard():
+        box.guard()
+        if scope_guard is not None:scope_guard()
+    budget=Budget(scoped_guard)
     budget.check()
     with (factory or BoundedIMAP)(IMAP_HOST,IMAP_PORT,ssl_context=tls_context(),timeout=8) as conn:
         budget.check(conn);ok(conn.login(creds["address"],creds["password"]))

@@ -154,3 +154,18 @@ class SentArchive(unittest.TestCase):
             install(target);install(target)
             self.assertEqual(target.execute("SELECT * FROM send").fetchall(),before)
             self.assertEqual(target.execute("SELECT COUNT(*) FROM sent_archive").fetchone(),(0,))
+
+    def test_scope_exact_only_and_expiry(self):
+        with self.assertRaises(PermissionError):
+            step(self.box,actor="erp-18",mailbox=BOX,factory=Provider,only_job=JOB)
+        self.assertIsNone(step(self.box,actor="erp-18",mailbox=BOX,factory=Provider,only_job="b"*32,scope_guard=lambda:None))
+        self.assertEqual(Provider.calls,0)
+        with self.assertRaises(PermissionError):
+            step(self.box,actor="erp-18",mailbox=BOX,factory=Provider,only_job=JOB,scope_guard=lambda:(_ for _ in ()).throw(PermissionError("expired")))
+        self.assertEqual(Provider.calls,0)
+        calls=[0]
+        def guard():
+            calls[0]+=1
+            if calls[0]>=7:raise PermissionError("expired")
+        self.assertEqual(step(self.box,actor="erp-18",mailbox=BOX,factory=Provider,only_job=JOB,scope_guard=guard),"archive_unknown")
+        self.assertEqual(Provider.appends,[])
