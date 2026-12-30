@@ -203,8 +203,31 @@ class Store:
         finally:
             c.close()
 
+    @contextmanager
+    def read_tx(self):
+        """Committed read snapshot; never reserve SQLite's writer lock.
+
+        The production archive uses DELETE journaling. A reader may still
+        delay a writer's commit, so the sole worker separately handles only
+        explicit SQLite contention. No journal or schema change is required.
+        """
+        c = sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro",
+                            uri=True, timeout=5, isolation_level=None)
+        try:
+            c.execute("PRAGMA foreign_keys=ON")
+            c.execute("PRAGMA trusted_schema=OFF")
+            c.execute("PRAGMA query_only=ON")
+            c.execute("BEGIN")
+            yield c
+            c.commit()
+        except BaseException:
+            c.rollback()
+            raise
+        finally:
+            c.close()
+
     def health(self):
-        with self.tx() as c:
+        with self.read_tx() as c:
             return c.execute("PRAGMA quick_check").fetchone()[0] == "ok"
 
     @staticmethod
@@ -334,7 +357,7 @@ class Store:
 
     def settings(self, actor, admin=False):
         own=self.mailboxes(actor)
-        with self.tx() as c:
+        with self.read_tx() as c:
             pref=c.execute("SELECT mailbox_id FROM sender_preference WHERE actor=?",(actor,)).fetchone()
             for item in own:
                 row=c.execute("SELECT sync_days FROM mailbox_settings WHERE mailbox_id=?",(item["id"],)).fetchone()
@@ -372,7 +395,7 @@ class Store:
             self.audit(c,actor,mailbox,"sync_scope",mailbox)
 
     def mailboxes(self, actor):
-        with self.tx() as c:
+        with self.read_tx() as c:
             rows = c.execute("""SELECT m.id,m.kind,m.config,m.enabled,g.can_read,g.can_send,g.can_manage
                 FROM mailbox m JOIN mailbox_grant g ON m.id=g.mailbox_id
                 WHERE g.actor=? AND (g.can_read OR g.can_send OR g.can_manage) ORDER BY m.id""", (actor,)).fetchall()
@@ -458,7 +481,7 @@ class Store:
             return c.execute("UPDATE outbox SET state='uncertain' WHERE state='sending'").rowcount
 
     def state(self, actor, mailbox, job):
-        with self.tx() as c:
+        with self.read_tx() as c:
             self.require(c, actor, mailbox, "can_read")
             row = c.execute("SELECT state FROM outbox WHERE id=? AND mailbox_id=? AND actor=?", (job, mailbox, actor)).fetchone()
             if not row:
@@ -470,7 +493,7 @@ class Store:
         # Existing settings and legacy outbox projections stay unchanged.
         checked_id(actor)
         checked_id(mailbox)
-        with self.tx() as c:
+        with self.read_tx() as c:
             self.require(c, actor, mailbox, "can_read")
             self.require(c, actor, mailbox, "can_send")
             # Latest bounded receipts are metadata-only and scoped to this actor.
@@ -505,7 +528,7 @@ class Store:
         checked_id(mailbox)
         if not isinstance(operation, str) or not re.fullmatch(r"[a-f0-9]{64}", operation):
             raise ValueError("invalid operation key")
-        with self.tx() as c:
+        with self.read_tx() as c:
             self.require(c, actor, mailbox, "can_read")
             self.require(c, actor, mailbox, "can_send")
             row = c.execute(
@@ -667,7 +690,7 @@ class Store:
     def list_messages(self, actor, mailbox, limit=50, before=None):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("invalid page size")
-        with self.tx() as c:
+        with self.read_tx() as c:
             self.require(c, actor, mailbox, "can_read")
             # Keyset by opaque ID: deterministic, not chronological.
             rows = c.execute("SELECT id,thread_id FROM message WHERE mailbox_id=? AND id<? ORDER BY id DESC LIMIT ?",
@@ -675,7 +698,7 @@ class Store:
             return [{"id": mid, "thread_id": thread} for mid, thread in rows]
 
     def message_raw(self, actor, mailbox, mid):
-        with self.tx() as c:
+        with self.read_tx() as c:
             self.require(c, actor, mailbox, "can_read")
             row = c.execute("SELECT raw FROM message WHERE mailbox_id=? AND id=?", (mailbox, mid)).fetchone()
             if not row:
@@ -704,7 +727,7 @@ class Store:
 
     def get_attachment(self, actor, mailbox, ident):
         checked_id(ident)
-        with self.tx() as c:
+        with self.read_tx() as c:
             self.require(c, actor, mailbox, "can_read")
             row = c.execute("SELECT digest,size FROM attachment WHERE id=? AND mailbox_id=?",
                             (ident, mailbox)).fetchone()

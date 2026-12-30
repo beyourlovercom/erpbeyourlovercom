@@ -2,6 +2,8 @@
 import json
 import re
 import threading
+import sqlite3
+import logging
 from pilot_worker import PilotWorker
 from service_api import Service
 from workspace_sync import WorkspaceSync
@@ -56,14 +58,66 @@ class WorkspaceRuntime(Service):
     def healthy(self):
         return self.thread.is_alive()
 
+    @staticmethod
+    def _is_database_contention(exc):
+        # Extended SQLITE_BUSY/LOCKED codes retain their primary low byte.
+        # Do not swallow permission/configuration/integrity or unknown errors.
+        code = getattr(exc, "sqlite_errorcode", None)
+        return (isinstance(exc, sqlite3.OperationalError) and type(code) is int
+                and (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
+
+    def _recover_send_contention(self):
+        """The one worker has left the send operation. Never submit it twice."""
+        w = self.worker
+        with self.store.tx() as c:
+            self.store.require(c,w.actor,w.mailbox,'can_send')
+            rows = c.execute(
+                "SELECT id FROM outbox WHERE mailbox_id=? AND actor=? AND state='sending'",
+                (w.mailbox,w.actor)).fetchall()
+            for (job,) in rows:
+                self.store.audit(c,w.actor,w.mailbox,'uncertain_recovery',job)
+            c.execute(
+                "UPDATE outbox SET state='uncertain' WHERE mailbox_id=? AND actor=? AND state='sending'",
+                (w.mailbox,w.actor))
+
     def loop(self):
+        recovery = None
         while not self.stop_event.wait(1):
             self.guard()
-            self.worker.send_page()
+            if recovery is not None:
+                try:
+                    if recovery == 'send':
+                        self._recover_send_contention()
+                    else:
+                        # This loop is the sole sync executor; the interrupted
+                        # operation has returned before recovery is attempted.
+                        self.worker.check('can_read')
+                        self.sync_jobs.recover_after_exclusive_stop()
+                except sqlite3.OperationalError as exc:
+                    if not self._is_database_contention(exc):
+                        raise
+                    continue
+                recovery = None
+                continue
+            try:
+                self.worker.send_page()
+            except sqlite3.OperationalError as exc:
+                if not self._is_database_contention(exc):
+                    raise
+                logging.getLogger(__name__).warning("workspace send database contention; recover before next operation")
+                recovery = 'send'
+                continue
             for folder in ('inbox','sent'):
                 if self.stop_event.is_set():
                     return
-                self.sync_jobs.step(folder)
+                try:
+                    self.sync_jobs.step(folder)
+                except sqlite3.OperationalError as exc:
+                    if not self._is_database_contention(exc):
+                        raise
+                    logging.getLogger(__name__).warning("workspace sync database contention; recover before next operation")
+                    recovery = 'sync'
+                    break
 
     def verify(self, method, path, headers, body):
         self.guard()
