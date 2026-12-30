@@ -349,6 +349,12 @@ final class MailNativeDrafts
                     $content['bodyHtml'] = $html.'<hr><div data-byl-signature="v1">'.$safe['html'].'</div>';
                 }
             }
+            // The current Vita provider has no source-bound inline-image send
+            // capability. Reject unsupported quote images before creating the
+            // durable dispatch intent; never silently strip an original.
+            if ($row->mailbox === SupportTriageAccess::mailbox()) {
+                VitaQuoteCompatibility::assertCanSend((string) ($content['quoteHtml'] ?? ''));
+            }
             // Preserve the original-format quoted fragment separately from the
             // native rich editor schema (which may flatten tables). The existing
             // canonical sender validates the complete HTML and MIME limits.

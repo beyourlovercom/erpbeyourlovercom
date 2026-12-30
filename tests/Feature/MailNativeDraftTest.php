@@ -93,6 +93,16 @@ final class MailNativeDraftTest extends TestCase
         $input = ['accountId' => $box, 'sourceNativeId' => $source, 'to' => 'buyer@example.invalid', 'subject' => 'Re: Shipping #58241', 'bodyText' => 'Synthetic draft private text', 'includeSignature' => true];
         $this->assertSame(422, $call('/api/drafts', 'POST', array_replace($input, ['to' => 'relay@example.invalid']))[0]);
         $this->assertSame(422, $call('/api/drafts', 'POST', $input + ['attachments' => [['filename' => 'unsafe.sh']]])[0]);
+        // Actual Vita provider cannot send arbitrary quoted raster yet. Preserve
+        // the draft and reject BEFORE durable intent, with no SMTP submission.
+        [$blockedStatus,$blocked] = $call('/api/drafts', 'POST', $input + ['quoteHtml' => '<p>Original</p><img src="data:image/png;base64,iVBORw0KGgo=">']);
+        $this->assertSame(200,$blockedStatus);
+        $blockedId = $blocked['draft']['id'];
+        $this->assertSame(422,$call('/api/drafts/'.$blockedId.'/send','POST',['revision'=>0])[0]);
+        $this->assertSame('draft',DB::table('mail_native_drafts')->where('id',$blockedId)->value('state'));
+        $this->assertNull(DB::table('mail_native_drafts')->where('id',$blockedId)->value('operation_key'));
+        $this->assertSame([], $fake->submits);
+        $this->assertSame(200,$call('/api/drafts/'.$blockedId,'DELETE',['revision'=>0])[0]);
         [$status,$res] = $call('/api/drafts', 'POST', $input);
         $this->assertSame(200, $status);
         $draft = $res['draft'];

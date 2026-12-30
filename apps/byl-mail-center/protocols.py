@@ -44,7 +44,7 @@ def b64_decode(value, limit):
         raise ValueError("invalid encoded size")
     return raw
 
-def prepare(data, parent=None):
+def prepare(data, parent=None, *, quote_inline_ids=()):
     """Canonical validated send payload. Caller resolves any reply parent under ACL."""
     strict_fields(data, ("to", "subject", "body"), ("cc", "bcc", "attachments", "body_html"))
     result = {}
@@ -96,7 +96,7 @@ def prepare(data, parent=None):
         result["attachments"].append(attachment)
     if "body_html" in data:
         from mail_outbound_html import validate_outbound_html
-        result["body_html"] = validate_outbound_html(data["body_html"], inline_ids)
+        result["body_html"] = validate_outbound_html(data["body_html"], inline_ids, quote_inline_ids=quote_inline_ids)
     elif inline_ids:
         raise ValueError("inline image requires HTML body")
     if not body.strip() and not items:
@@ -110,13 +110,13 @@ def prepare(data, parent=None):
         result["references"] = list(dict.fromkeys(refs + [mid]))
     return canonical(result)
 
-def envelope(sender, job, payload):
+def envelope(sender, job, payload, *, quote_inline_ids=()):
     """Build RFC message from immutable validated payload; no user-controlled From/BCC header."""
     checked_id(job)
     address(sender)
     obj = json.loads(payload)
     base = {k: v for k, v in obj.items() if k not in ("reply", "references")}
-    validated = json.loads(prepare(base))
+    validated = json.loads(prepare(base, quote_inline_ids=quote_inline_ids))
     if "reply" in obj or "references" in obj:
         refs = obj.get("references")
         if not exact_mid(obj.get("reply")) or not isinstance(refs, list) or len(refs) > 21 or not all(exact_mid(v) for v in refs):
