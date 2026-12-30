@@ -1,7 +1,7 @@
 import os, sqlite3, tempfile, unittest
 from unittest.mock import patch
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from email.message import EmailMessage
 from email import policy
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -144,12 +144,12 @@ class SentArchive(unittest.TestCase):
 
     def test_additive_schema_clone_no_history(self):
         old=Path(self.tmp.name)/"old.sqlite";clone=Path(self.tmp.name)/"clone.sqlite"
-        with sqlite3.connect(old) as source:
+        with closing(sqlite3.connect(old)) as source:
             source.execute("CREATE TABLE send(id TEXT PRIMARY KEY,state TEXT,accepted INT)")
             source.execute("INSERT INTO send VALUES (?,?,?)",(JOB,"accepted",100))
             source.commit()
-            with sqlite3.connect(clone) as target:source.backup(target)
-        with sqlite3.connect(clone) as target:
+            with closing(sqlite3.connect(clone)) as target:source.backup(target)
+        with closing(sqlite3.connect(clone)) as target:
             before=target.execute("SELECT * FROM send").fetchall()
             install(target);install(target)
             self.assertEqual(target.execute("SELECT * FROM send").fetchall(),before)
