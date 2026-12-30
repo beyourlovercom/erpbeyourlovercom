@@ -5,6 +5,10 @@ from html.parser import HTMLParser
 from hashlib import sha256
 import base64
 import re
+import json
+from email import policy
+from email.message import EmailMessage
+from email.utils import formatdate
 from mail_html import safe_message_html, MAX_IMAGE, MAX_IMAGES, MIME, signature_icon_name
 
 MARKER=re.compile(r"cid:byl-quote-([a-f0-9]{64})@inline\.local")
@@ -27,7 +31,7 @@ class Sources(HTMLParser):
 
 class Markers(HTMLParser):
     def __init__(self):
-        super().__init__(convert_charrefs=True);self.depth=0;self.markers=[]
+        super().__init__(convert_charrefs=True);self.depth=0;self.markers=[];self.tags=[]
     def handle_starttag(self,tag,attrs):
         if tag=="blockquote":self.depth+=1
         if tag!="img":return
@@ -35,10 +39,10 @@ class Markers(HTMLParser):
         src=dict(attrs).get("src","")
         mark=MARKER.fullmatch(src)
         if not mark:
-            if src.startswith("cid:") and signature_icon_name(src):return
+            if signature_icon_name(src):return
             raise ValueError("unapproved outgoing image source")
         if self.depth<=0 or mark[1] in self.markers:raise ValueError("quote marker placement or duplicate invalid")
-        self.markers.append(mark[1])
+        self.markers.append(mark[1]);self.tags.append(self.get_starttag_text())
     def handle_endtag(self,tag):
         if tag=="blockquote":
             self.depth-=1
@@ -81,18 +85,53 @@ def resolve_quote(body_html,original):
         parts.append({"cid":cid,"mime":mime,"raw":raw,"sha256":digest})
     return body_html,parts
 
+def prepare_source_bound_intent(message, *, original=None):
+    """Validate marker-only HTML without accessing any source at ingress.
+    The returned JSON is an unsent sealed intent, not authorization to send.
+    """
+    if not isinstance(message,dict) or set(message)!={"to","subject","body","body_html"} or not isinstance(message["to"],list) or len(message["to"])!=1:
+        raise ValueError("wrong source-bound sender envelope")
+    html=message["body_html"]
+    if not isinstance(html,str) or len(html.encode("utf-8"))>250000:raise ValueError("quote HTML too large")
+    parser=Markers();parser.feed(html);parser.close()
+    if not 1<=len(parser.markers)<=MAX_QUOTE_IMAGES:raise ValueError("source-bound quote markers required")
+    from mail_outbound_html import validate_outbound_html
+    ids={"byl-quote-"+digest+"@inline.local" for digest in parser.markers}
+    validate_outbound_html(html,ids,quote_inline_ids=ids)
+    masked=html
+    for tag in parser.tags:
+        if not isinstance(tag,str) or masked.count(tag)!=1:raise ValueError("invalid quote marker representation")
+        masked=masked.replace(tag,"<span>[quoted image]</span>",1)
+    from protocols import prepare
+    validated=json.loads(prepare(dict(message,body_html=masked),original))
+    validated["body_html"]=html
+    return validated
+
 def render_source_bound_mime(sender,job,message,original,*,reply=False):
     """Worker-only full MIME construction after exact original authorization.
     No caller attachment bytes or additional recipient fields accepted.
     """
-    if sender!="vita@beyourlover.com" or not isinstance(message,dict) or set(message)!={"to","subject","body","body_html"} or not isinstance(message["to"],list) or len(message["to"])!=1:
-        raise ValueError("wrong source-bound sender envelope")
-    html,parts=resolve_quote(message["body_html"],original)
+    if sender!="vita@beyourlover.com" or not re.fullmatch(r"[a-f0-9]{32}",job):
+        raise ValueError("wrong source-bound sender")
+    validated=prepare_source_bound_intent(message,original=original if reply else None)
+    html,parts=resolve_quote(validated["body_html"],original)
     ids={p["cid"] for p in parts}
-    from protocols import prepare,envelope
-    items=[{"name":"quoted-image-"+p["sha256"][:12]+"."+{"image/png":"png","image/jpeg":"jpg","image/gif":"gif"}[p["mime"]],
-            "data":base64.b64encode(p["raw"]).decode("ascii"),"cid":p["cid"],"mime":p["mime"]} for p in parts]
-    intent=dict(message,body_html=html,attachments=items)
-    payload=prepare(intent,original if reply else None,quote_inline_ids=ids)
-    recipients,raw=envelope(sender,job,payload,quote_inline_ids=ids)
-    return recipients,raw
+    from mail_outbound_html import validate_outbound_html,embed_company_signature_assets
+    from protocols import MAX_MESSAGE
+    validate_outbound_html(html,ids,quote_inline_ids=ids)
+    msg=EmailMessage(policy=policy.SMTP)
+    msg["From"]=sender;msg["To"]=", ".join(validated["to"])
+    msg["Subject"]=validated["subject"];msg["Message-ID"]="<"+job+"@beyourlover.com>";msg["Date"]=formatdate(localtime=False)
+    if reply:
+        msg["In-Reply-To"]=validated["reply"];msg["References"]=" ".join(validated["references"])
+    msg.set_content(validated["body"])
+    body,signature=embed_company_signature_assets(html)
+    msg.add_alternative(body,subtype="html")
+    part=msg.get_body(("html",))
+    for cid,data in signature:
+        part.add_related(data,maintype="image",subtype="png",cid="<"+cid+">",disposition="inline")
+    for asset in parts:
+        part.add_related(asset["raw"],maintype="image",subtype=asset["mime"].split("/")[1],cid="<"+asset["cid"]+">",disposition="inline")
+    raw=msg.as_bytes(policy=policy.SMTP)
+    if len(raw)>MAX_MESSAGE:raise ValueError("message too large")
+    return validated["to"],raw

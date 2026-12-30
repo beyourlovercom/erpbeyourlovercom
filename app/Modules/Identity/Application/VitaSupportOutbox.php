@@ -120,9 +120,15 @@ final class VitaSupportOutbox
                 $statuses=app(MailCenterStatus::class)->projectJobs($actor,$mailbox,array_column($rows,'id'));
                 foreach($rows as &$r) if(isset($statuses[$r['id']])) $r=array_merge($r,$statuses[$r['id']]);
                 unset($r);
-                return ['status' => 200, 'data' => ['items' => $rows, 'next' => null]];
+                return ['status' => 200, 'data' => ['items' => $rows, 'next' => null,
+                    'source_quote_images' => ($body['capabilities']['source_quote_images'] ?? false) === true]];
             }
             if($method==='POST') {
+                if (array_key_exists('quote_source',$data) && (config('mail-native.vita_source_quote_images_enabled')!==true
+                    || ($body['capabilities']['source_quote_images']??false)!==true
+                    || $data['quote_source']!==($data['reply_to']??$forwardSource))) {
+                    return ['status'=>422,'data'=>[]];
+                }
                 $origin=$data['reply_to']??$forwardSource;
                 $kind=isset($data['reply_to'])?'reply':($forwardSource!==null?'forward':'compose');
                 $admission=$statusService->admit($actor,$mailbox,$data['idempotency_key'],$origin,$kind);
@@ -182,9 +188,10 @@ final class VitaSupportOutbox
 
     private function composeFields(array $data): bool
     {
-        if (array_diff(array_keys($data), ['idempotency_key', 'reply_to', 'message'])
+        if (array_diff(array_keys($data), ['idempotency_key', 'reply_to', 'quote_source', 'message'])
             || ! is_string($data['idempotency_key'] ?? null) || ! preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $data['idempotency_key'])
-            || (array_key_exists('reply_to', $data) && (! is_string($data['reply_to']) || ! preg_match('/^[a-f0-9]{32}$/D', $data['reply_to'])))) {
+            || (array_key_exists('reply_to', $data) && (! is_string($data['reply_to']) || ! preg_match('/^[a-f0-9]{32}$/D', $data['reply_to'])))
+            || (array_key_exists('quote_source',$data) && (!is_string($data['quote_source']) || !preg_match('/^[a-f0-9]{32}$/D',$data['quote_source'])))) {
             return false;
         }
         $message = $data['message'] ?? null;

@@ -41,7 +41,7 @@ final class MailNativeDraftTest extends TestCase
                 return Http::response(['mailboxes' => [['id' => $box, 'address' => 'support@beyourlover.com', 'enabled' => true, 'read' => true]]]);
             }
             if (str_ends_with($r->url(), '/messages/'.$msg)) {
-                return Http::response(['id' => $msg, 'subject' => 'Shipping #58241', 'from' => 'relay@example.invalid', 'reply_target' => 'buyer@example.invalid', 'reply_target_error' => null, 'text' => 'Synthetic']);
+                return Http::response(['id' => $msg, 'subject' => 'Shipping #58241', 'from' => 'relay@example.invalid', 'reply_target' => 'buyer@example.invalid', 'reply_target_error' => null, 'text' => 'Synthetic','html_not_rendered'=>false,'body_html'=>'<table><tr><td><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0u0AAAAASUVORK5CYII="></td></tr></table>']);
             }
 
             return Http::response([], 403);
@@ -54,6 +54,10 @@ final class MailNativeDraftTest extends TestCase
             public array $recoveries = [];
 
             public string $mode = 'uncertain';
+
+            public bool $sourceQuoteEnabled = false;
+            public function sourceQuoteImages(Actor $actor,string $mailbox):bool
+            { return $this->sourceQuoteEnabled && $this->allowed($actor,$mailbox); }
 
             public function __construct() {}
 
@@ -173,6 +177,26 @@ final class MailNativeDraftTest extends TestCase
         $this->assertSame('shared@example.invalid', $call('/api/contacts')[1]['contacts'][0]['email']);
         $this->assertSame(409, $call('/api/byl-contacts', 'PUT', ['contacts' => [], 'revision' => $rev])[0]);
         $this->assertSame(403, $call('/api/byl-contacts', 'PUT', ['contacts' => [], 'revision' => $saved[1]['revision']], 'other')[0]);
+        // Signed capability is independently gated. Source-bound image marker
+        // derives only from the freshly verified exact original, never upload.
+        $fake->sourceQuoteEnabled=true;
+        $qInput=array_replace($input,['includeSignature'=>false,'bodyText'=>'Bound quote','quoteText'=>'Original',
+            'quoteHtml'=>'<table><tr><td><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0u0AAAAASUVORK5CYII="></td></tr></table>']);
+        $qId=$new[1]['draft']['id'];
+        $wrong=array_replace($qInput,['quoteHtml'=>'<img src="data:image/png;base64,iVBORw0KGgo=">']);
+        $this->assertSame(200,$call('/api/drafts/'.$qId,'PATCH',$wrong+['revision'=>0])[0]);
+        $this->assertSame(422,$call('/api/drafts/'.$qId.'/send','POST',['revision'=>1])[0]);
+        $this->assertNull(DB::table('mail_native_drafts')->where('id',$qId)->value('operation_key'));
+        $this->assertCount(2,$fake->submits);
+        $this->assertSame(200,$call('/api/drafts/'.$qId,'PATCH',$qInput+['revision'=>1])[0]);
+        $this->assertSame('accepted',$call('/api/drafts/'.$qId.'/send','POST',['revision'=>2])[1]['draft']['sendState']);
+        $this->assertCount(3,$fake->submits);
+        $bound=$fake->submits[2];$this->assertSame($msg,$bound['quote_source']);
+        $this->assertSame($msg,$bound['reply_to']);
+        $this->assertStringContainsString('cid:byl-quote-', $bound['message']['body_html']);
+        $this->assertStringNotContainsString('data:image', $bound['message']['body_html']);
+        $this->assertArrayNotHasKey('attachments',$bound['message']);
+        $this->assertStringContainsString('<table>', $bound['message']['body_html']);
         config(['mail-native.send_enabled' => false]);
         $this->assertSame(403, $call('/api/drafts', 'GET')[0]);
         $this->assertSame(403, $call('/api/send', 'POST', [])[0]);

@@ -349,11 +349,15 @@ final class MailNativeDrafts
                     $content['bodyHtml'] = $html.'<hr><div data-byl-signature="v1">'.$safe['html'].'</div>';
                 }
             }
-            // The current Vita provider has no source-bound inline-image send
-            // capability. Reject unsupported quote images before creating the
-            // durable dispatch intent; never silently strip an original.
-            if ($row->mailbox === SupportTriageAccess::mailbox()) {
-                VitaQuoteCompatibility::assertCanSend((string) ($content['quoteHtml'] ?? ''));
+            // Require explicit signed source-bound quote capability and freshly
+            // verified original raster before durable intent; otherwise reject
+            // with the draft intact, never silently strip the image.
+            if ($row->mailbox === SupportTriageAccess::mailbox()
+                && VitaQuoteCompatibility::requiresSourceBound((string) ($content['quoteHtml'] ?? ''))) {
+                abort_unless($row->source_id && isset($detail) && is_string($detail['bodyHtml']??null)
+                    && $this->sender->sourceQuoteImages($actor,$row->mailbox),422,VitaQuoteCompatibility::message());
+                $content['quoteHtml']=VitaQuoteCompatibility::bind((string)$content['quoteHtml'],$detail['bodyHtml']);
+                $content['sourceQuoteBound']=true;
             }
             // Preserve the original-format quoted fragment separately from the
             // native rich editor schema (which may flatten tables). The existing
@@ -404,6 +408,9 @@ final class MailNativeDrafts
         }
         if ($row->source_id) {
             $body[($c['kind'] ?? 'reply') === 'forward' ? 'forward_source' : 'reply_to'] = $row->source_id;
+        }
+        if (($c['sourceQuoteBound']??false)===true) {
+            $body['quote_source']=$row->source_id;
         }
         try {
             // Once fenced, transport timeout remains pending/uncertain. Never issue a replacement POST.
