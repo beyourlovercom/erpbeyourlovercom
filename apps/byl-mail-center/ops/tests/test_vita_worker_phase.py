@@ -56,10 +56,12 @@ class PhaseTest(unittest.TestCase):
             acl=types.SimpleNamespace(support_guard=lambda *a:None,shared_guarded_lease=Mock(side_effect=PermissionError("synthetic busy")))
             store=types.SimpleNamespace(ReadOnlySupportStore=Mock(return_value=Mock()))
             q=Mock();q.step.return_value=None
-            with patch.object(w,"ROOT",root),patch.object(w,"QUEUE",root),patch.object(w,"ARCHIVE",archive),patch.object(w,"who",return_value=w.ADMIN),patch.object(w,"guarded"),patch.object(w,"queue_guard"),patch.object(w.sys,"argv",["fixture"]),patch.dict(sys.modules,{"support_read_sidecar":side,"support_archive_acl":acl,"support_archive_readonly":store}),patch.object(w.win32crypt,"CryptUnprotectData",return_value=(None,b"y"*32)),patch.object(w,"CanonicalSupport"),patch.object(w,"Outbox",return_value=q):
+            with patch.object(w,"ROOT",root),patch.object(w,"QUEUE",root),patch.object(w,"ARCHIVE",archive),patch.object(w,"who",return_value=w.ADMIN),patch.object(w,"guarded"),patch.object(w,"queue_guard"),patch.object(w.sys,"argv",["fixture"]),patch.dict(sys.modules,{"support_read_sidecar":side,"support_archive_acl":acl,"support_archive_readonly":store}),patch.object(w.win32crypt,"CryptUnprotectData",return_value=(None,b"y"*32)),patch.object(w,"CanonicalSupport"),patch.object(w,"Outbox",return_value=q),patch.object(w,"vita_guarded_lease",side_effect=PermissionError("synthetic ACL failure")) as nativeLease:
                 with self.assertRaises(PermissionError):w.main()
                 self.assertEqual(w.phase.phase,"archive_lease");q.install.assert_not_called()
-                acl.shared_guarded_lease.side_effect=None;acl.shared_guarded_lease.return_value=nullcontext()
+                nativeLease.side_effect=None;nativeLease.return_value=nullcontext(False)
+                w.main();self.assertEqual(w.phase.phase,"archive_lease");self.assertTrue(w.phase.skip);q.install.assert_not_called()
+                nativeLease.return_value=nullcontext(True)
                 q.install.side_effect=RuntimeError("synthetic")
                 with self.assertRaises(RuntimeError):w.main()
                 self.assertEqual(w.phase.phase,"install");q.step.assert_not_called()

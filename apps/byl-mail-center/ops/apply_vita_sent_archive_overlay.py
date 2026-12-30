@@ -19,6 +19,7 @@ def apply(stage):
     originals=(
         ("be886064c452ee63b8f4f127959094b2f790d1b3302ab31912306a7c73f2e3be","62ac4fe2c842ec4991f5f522c4c5571ba663ffe171baaeF4F2A93498BEA8B90E".lower()),
         ("8e24868d89fc5d73452fd665024d07002356fda88ba4181826f5bc15e34cc2c9","091b7c6557a0b40cc7e08bdf1025b479cb996a3930a54dd8db80fe7b73234f8e"),
+        ("8e24868d89fc5d73452fd665024d07002356fda88ba4181826f5bc15e34cc2c9","dea0d476cee5b93db2a515c97f484f8c0d7b620aed2234305a317f9bd0b00402"),
     )
     names=("vita_send.py","worker/vita_worker.py")
     pair=tuple(hashlib.sha256((stage/name).read_bytes()).hexdigest() for name in names)
