@@ -46,7 +46,7 @@ final class PersonalMailNavigationTest extends TestCase
                 ? [$this->mailbox(self::A), $this->mailbox(self::C, false)]
                 : ($request->hasHeader('X-BYL-Actor', 'erp-'.$b->id) ? [$this->mailbox(self::B)] : []),
         ])]);
-        $this->actingAs($a)->get('/mail?actor=erp-'.$b->id.'&mailbox='.self::B)
+        $this->actingAs($a)->get('/mail?view=legacy&actor=erp-'.$b->id.'&mailbox='.self::B)
             ->assertRedirect('/mail/workspace/'.self::A)->assertHeaderContains('Cache-Control', 'no-store');
         $this->get('/mail/workspace/'.self::A)->assertOk()->assertHeaderContains('Cache-Control', 'no-store')
             ->assertInertia(fn (Assert $page) => $page->component('Identity/Account/MailWorkspace')->where('canOpenSupportAllMail',false)
@@ -163,7 +163,7 @@ final class PersonalMailNavigationTest extends TestCase
         $this->get('/mail/settings')->assertOk()->assertInertia(fn (Assert $p) => $p->where('supportIndex',true)->where('supportEnrollment',false));
     }
 
-    public function test_employee_menu_contains_only_two_entries_and_external_users_are_blocked(): void
+    public function test_employee_menu_keeps_native_and_visible_legacy_entry_with_external_users_blocked(): void
     {
         $this->get('/mail/workspace')->assertRedirect('/login');
         $employee = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
@@ -172,12 +172,26 @@ final class PersonalMailNavigationTest extends TestCase
         }
         $nav = collect(app(ErpShellNavigation::class)->for($employee->fresh()))->keyBy('key');
         $this->assertSame(['邮件工作台', '邮箱配置'], array_column($nav['mail']['children'], 'label'));
+        $this->assertSame('/mail', $nav['mail']['path']);
+        $this->assertSame('邮件工作台（旧版）', $nav['mail-legacy']['label']);
+        $this->assertSame('/mail?view=legacy', $nav['mail-legacy']['path']);
+        $this->assertSame('mail.index', $nav['mail-legacy']['route']);
+        $this->assertTrue($nav['mail-legacy']['full_page']);
+        $this->assertSame([], $nav['mail-legacy']['children']);
+        $this->assertSame(array_search('mail', $nav->keys()->all(), true) + 1, array_search('mail-legacy', $nav->keys()->all(), true));
+        $this->get('/mail?view=legacy')->assertRedirect('/login');
         $this->assertSame('网站邮件设置', collect($nav['marketing']['children'])->firstWhere('key', 'marketing-emails')['label']);
         $external = User::factory()->create(['is_active' => true]);
         $external->roles()->attach(Role::firstOrCreate(['key' => 'dealer_external'], ['label' => 'Dealer']));
         $this->assertNotContains('mail', array_column(app(ErpShellNavigation::class)->for($external), 'key'));
+        $this->assertNotContains('mail-legacy', array_column(app(ErpShellNavigation::class)->for($external), 'key'));
+        $inactive = User::factory()->create(['is_active' => false]);
+        $inactiveKeys = array_column(app(ErpShellNavigation::class)->for($inactive), 'key');
+        $this->assertNotContains('mail', $inactiveKeys);
+        $this->assertNotContains('mail-legacy', $inactiveKeys);
         $this->actingAs($external)->get('/mail/workspace')->assertForbidden();
         $this->get('/mail/settings')->assertForbidden();
+        $this->get('/mail?view=legacy')->assertForbidden();
     }
 
     public function test_vita_reuses_real_support_workspace_without_other_mailboxes_or_sender_override(): void
