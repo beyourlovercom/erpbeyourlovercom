@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyEmail from "./CopyEmail.vue"
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight } from 'lucide-vue-next'
 import type { EmailDetail, EmailListItem } from '~/types/mail'
@@ -91,7 +92,7 @@ watch(()=>[props.source.id,props.source.bylConversationAvailable,props.source.by
           <span class="shrink-0 text-muted-foreground">{{ formatEmailDate(entry.date) }}</span>
         </button>
         <div v-if="opened[entry.item.id]" class="min-w-0 px-3 pb-3 text-xs">
-          <MailBody v-if="details[entry.item.id]" :html="body(details[entry.item.id]!)" compact />
+          <div v-if="details[entry.item.id]" class="mb-1 text-xs text-muted-foreground">发件人 <CopyEmail :email="entry.item.fromAddress"/></div><MailBody v-if="details[entry.item.id]" :html="body(details[entry.item.id]!)" compact />
           <p v-else class="text-muted-foreground">正在核对原件…</p>
           <button v-if="details[entry.item.id]" type="button" class="mt-2 text-blue-600 hover:underline" @click="emit('open',entry.item)">打开此原件与附件</button>
         </div>
@@ -103,7 +104,7 @@ watch(()=>[props.source.id,props.source.bylConversationAvailable,props.source.by
         <ChevronDown v-if="customerOpen" class="size-3.5"/><ChevronRight v-else class="size-3.5"/>客户其他往来（独立于 RFC 会话）
       </button>
       <div v-if="customerOpen" class="mt-2 grid gap-1 text-xs">
-        <label>核实客户邮箱<select v-model="customerAddress" class="ml-2 max-w-full rounded-md border border-border bg-background p-1" @change="changeCustomer"><option value="">请选择</option><option v-for="address in customerChoices" :key="address" :value="address">{{address}}</option></select></label>
+        <div class="flex min-w-0 flex-wrap items-center gap-1"><span>核实客户邮箱</span><CopyEmail :email="customerAddress"/><select v-model="customerAddress" aria-label="选择客户邮箱" class="max-w-full rounded-md border border-border bg-background p-1" :class="customerAddress ? 'w-7' : ''" @change="changeCustomer"><option value="">请选择</option><option v-for="address in customerChoices" :key="address" :value="address">{{address}}</option></select></div>
         <span v-if="customerLoading" class="text-muted-foreground">核对客户往来…</span>
         <template v-for="entry in customerTimeline" :key="entry.key">
           <div v-if="entry.kind==='receipt'" class="rounded-lg border border-border/60 p-2 text-muted-foreground">发出 · {{entry.receipt.subject||'发送已受理'}} · {{formatEmailDate(entry.date)}}（原件待归档）</div>
@@ -112,7 +113,7 @@ watch(()=>[props.source.id,props.source.bylConversationAvailable,props.source.by
               <ChevronDown v-if="opened[entry.item.id]" class="size-4 shrink-0"/><ChevronRight v-else class="size-4 shrink-0"/>
               <span class="min-w-0 flex-1 truncate">{{entry.item.folder==='sent'?'发出':'收到'}} · {{entry.item.subject}}</span><span class="shrink-0 text-muted-foreground">{{formatEmailDate(entry.date)}}</span>
             </button>
-            <div v-if="opened[entry.item.id]" class="min-w-0 px-3 pb-3"><MailBody v-if="details[entry.item.id]" :html="body(details[entry.item.id]!)" compact/><p v-else>正在核对原件…</p><button v-if="details[entry.item.id]" type="button" class="mt-2 text-blue-600 hover:underline" @click="emit('open',entry.item)">打开此原件与附件</button></div>
+            <div v-if="opened[entry.item.id]" class="min-w-0 px-3 pb-3"><div v-if="details[entry.item.id]" class="mb-1 text-xs text-muted-foreground">发件人 <CopyEmail :email="entry.item.fromAddress"/></div><MailBody v-if="details[entry.item.id]" :html="body(details[entry.item.id]!)" compact/><p v-else>正在核对原件…</p><button v-if="details[entry.item.id]" type="button" class="mt-2 text-blue-600 hover:underline" @click="emit('open',entry.item)">打开此原件与附件</button></div>
           </div>
         </template>
         <span v-if="!customerLoading&&customerAddress&&!customerTimeline.length&&!customerNotice" class="text-muted-foreground">没有其他已核实往来。</span>

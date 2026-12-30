@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyEmail from "./CopyEmail.vue"
 import { Menu, Plus, Search, Trash2 } from 'lucide-vue-next'
 import { showToast } from '~/composables/useToast'
 const props=defineProps<{canCompose:boolean}>()
@@ -24,7 +25,7 @@ onMounted(load)
     <div class="min-h-0 flex-1 space-y-2 overflow-y-auto">
       <div v-for="{c,index} in visible" :key="index" class="flex flex-wrap items-center gap-2 rounded-xl border border-border/70 p-2 text-sm">
         <input v-model="c.name" aria-label="联系人姓名" :disabled="!canEdit" class="w-32 min-w-0 rounded-lg bg-background p-2" placeholder="姓名"/>
-        <input v-model="c.email" aria-label="联系人邮箱" :disabled="!canEdit" class="min-w-[180px] flex-1 rounded-lg bg-background p-2" placeholder="邮箱"/>
+        <input v-if="canEdit" v-model="c.email" aria-label="联系人邮箱" class="min-w-[180px] flex-1 rounded-lg bg-background p-2" placeholder="邮箱"/><div v-else class="min-w-[180px] flex-1 p-2"><CopyEmail :email="c.email"/></div>
         <button v-if="canCompose" class="rounded-lg border border-border px-3 py-1.5" :disabled="!c.email" @click="compose(c.email)">写邮件</button>
         <button v-if="canEdit" class="rounded-md p-2 text-muted-foreground" aria-label="删除联系人" @click="rows.splice(index,1)"><Trash2 class="size-4"/></button>
       </div>

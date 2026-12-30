@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyEmail from "../mail/CopyEmail.vue"
 import MailBody from '~/components/mail/MailBody.vue'
 import { onClickOutside } from '@vueuse/core'
 import { AlertCircle, BellRing, Check, CheckCircle2, ChevronDown, Clock, Download, Eye, Languages, Loader2, Mail, Maximize2, Minimize2, Paperclip, RotateCcw, Send, ShieldAlert, ShieldCheck, Sparkles, Upload, X } from 'lucide-vue-next'
@@ -864,7 +865,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             :class="isValidRecipient(recipient) ? 'border-border/80 bg-[var(--koi-sheet-subtle)] text-foreground' : 'border-destructive/40 bg-destructive/10 text-destructive'"
             :title="isValidRecipient(recipient) ? getRecipientEmail(recipient) : '邮箱地址无效'"
           >
-            <span class="max-w-[220px] truncate">{{ recipient }}</span>
+            <CopyEmail class="max-w-[220px]" :email="getRecipientEmail(recipient)" :label="recipient"/>
             <button
               type="button"
               class="rounded-full text-muted-foreground hover:text-foreground"

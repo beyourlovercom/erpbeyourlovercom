@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyEmail from "../mail/CopyEmail.vue"
 import ConnectSettingsPanel from './ConnectSettingsPanel.vue'
 import {
   AlertTriangle,
@@ -1352,10 +1353,10 @@ function goBackToMailbox() {
                       :provider-key="detectAccountProvider(selectedAccount).key"
                       size="md"
                     />
-                    <h2 class="truncate text-[18px] font-semibold tracking-tight">{{ selectedAccount?.alias?.trim() || selectedAccount?.email || '邮箱详情' }}</h2>
+                    <h2 class="truncate text-[18px] font-semibold tracking-tight"><span v-if="selectedAccount?.alias?.trim()">{{selectedAccount.alias}}</span><CopyEmail v-else-if="selectedAccount?.email" :email="selectedAccount.email"/><span v-else>邮箱详情</span></h2>
                   </div>
                   <p class="mt-0.5 text-xs text-muted-foreground">
-                    <span v-if="selectedAccount?.alias?.trim()">{{ selectedAccount.email }} · </span>
+                    <span v-if="selectedAccount?.alias?.trim()"><CopyEmail :email="selectedAccount.email"/> · </span>
                     {{ selectedAccount?.access?.canWrite === false ? '此邮箱为只读共享，可在收件箱查看邮件和附件。' : '管理外观、连接参数、同步策略与连接诊断' }}
                   </p>
                 </div>

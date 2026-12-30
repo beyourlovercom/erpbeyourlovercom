@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyEmail from "./CopyEmail.vue"
 import { PanelRightClose, PanelRightOpen } from "lucide-vue-next"
 
 import BylConversation from './BylConversation.vue'
@@ -1712,24 +1713,16 @@ watch(()=>props.detailVerified,verified=>{if(!verified){closePreviewAttachment()
         <!-- Clean Sender Metadata Row -->
         <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div ref="senderPopoverHostRef" class="relative flex min-w-0 items-center">
-            <button
-              type="button"
-              class="-ml-1.5 flex min-w-0 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
-              @click="toggleSenderPopover"
-            >
-              <div class="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white" :class="senderAvatarClass()">
-                {{ avatarLabel() }}
-              </div>
+            <div class="-ml-1.5 flex min-w-0 items-center gap-3 rounded-xl px-1.5 py-1 text-left">
+              <button type="button" class="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white" :class="senderAvatarClass()" aria-label="查看发件人详情" @click="toggleSenderPopover">{{ avatarLabel() }}</button>
               <div class="min-w-0">
-                <div class="truncate text-[13.5px] font-semibold text-foreground">
-                  {{ props.selectedEmail.fromName ?? props.selectedEmail.fromAddress }}
-                </div>
-                <div class="mt-0.5 truncate text-xs text-muted-foreground">
-                  {{ props.selectedEmail.fromAddress }}
-                  <span class="opacity-70"> · 发至 {{ props.selectedEmail.account?.email ?? props.selectedAccount?.email }}</span>
+                <button type="button" class="block max-w-full truncate text-left text-[13.5px] font-semibold text-foreground hover:underline" @click="toggleSenderPopover">{{ props.selectedEmail.fromName ?? props.selectedEmail.fromAddress }}</button>
+                <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                  <CopyEmail :email="props.selectedEmail.fromAddress"/>
+                  <span class="opacity-70">· 发至</span><CopyEmail :email="props.selectedEmail.account?.email ?? props.selectedAccount?.email"/>
                 </div>
               </div>
-            </button>
+            </div>
 
             <!-- Sender Quick Action & AI Policy Popover -->
             <div
@@ -1743,7 +1736,7 @@ watch(()=>props.detailVerified,verified=>{if(!verified){closePreviewAttachment()
                     {{ props.selectedEmail.fromName || props.selectedEmail.fromAddress }}
                   </div>
                   <div class="truncate text-[11px] text-muted-foreground">
-                    {{ props.selectedEmail.fromAddress }}
+                    <CopyEmail :email="props.selectedEmail.fromAddress"/>
                   </div>
                 </div>
                 <button
@@ -2394,7 +2387,7 @@ watch(()=>props.detailVerified,verified=>{if(!verified){closePreviewAttachment()
           @click="expandQuickReply()"
         >
           <span class="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
-            回复 {{ currentReplyTarget || '地址待核对' }}...
+            回复 <CopyEmail v-if="currentReplyTarget" :email="currentReplyTarget"/><span v-else>地址待核对</span>...
           </span>
           <div class="hidden shrink-0 items-center gap-1.5 sm:flex" @click.stop>
             <button
@@ -2417,7 +2410,7 @@ watch(()=>props.detailVerified,verified=>{if(!verified){closePreviewAttachment()
         <div v-else class="flex min-h-0 flex-1 flex-col gap-2 px-3.5 py-2.5 lg:gap-2.5 lg:p-3">
           <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 pb-1.5 lg:hidden">
             <span class="min-w-0 truncate text-xs font-medium text-foreground">
-              回复 {{ currentReplyTarget || '地址待核对' }}
+              回复 <CopyEmail v-if="currentReplyTarget" :email="currentReplyTarget"/><span v-else>地址待核对</span>
             </span>
             <div class="flex shrink-0 items-center gap-1.5">
               <button
