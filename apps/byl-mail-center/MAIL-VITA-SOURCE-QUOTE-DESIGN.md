@@ -12,6 +12,7 @@ Actual approved M02 remained uncertain: durable exact source/operation intent, s
 
 ## Verified isolated tests
 - Actual 007 installed source exact pinned overlay, both original pair and separately #1382-composed pair: 4 native tests + 4 portable tests + 1 old receipt test **each**. Signed GET capability, wrong actor/nonces, default-off, no caller raster, exact reply/forward, source/hash rejection before SMTP, exact related PNG and ordinary receipt preserved. Combined #1382 exact accepted raw sealed equals synthetic SMTP DATA bytes.
+- Actual installed CanonicalSupport (D3A858F1…) and ReadOnlySupportStore (11D736EA…) source-only copies on 007, synthetic encrypted archive: 1/1 full native worker test passed. Exact Inbox ACL, wrong actor/mailbox denied, original raster MIME exact, archive SQLite byte SHA unchanged. No protected source/credential access.
 - PHP real Laravel draft 1/75 assertions and actual Vita sender adapter 26/338. Missing capability/wrong raster preserves draft/operation-key null and no submit. Signed provider verification/role and exact marker transport. PHP-generated synthetic DOM marker accepted by actual installed Python preflight, no raw data URI.
 - No production provider, SMTP, IMAP, queue, ACL, customer data, or actual Mail V1.2 release modified.
 
