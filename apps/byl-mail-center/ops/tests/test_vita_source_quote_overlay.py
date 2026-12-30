@@ -49,7 +49,9 @@ class NativeSourceQuote(unittest.TestCase):
                 raw=o.unlock_text(job,c.execute("SELECT sealed FROM send WHERE id=?",(job,)).fetchone()[0])
                 self.assertNotIn(base64.b64encode(PNG),raw)
                 self.assertIn(MARKER.encode(),raw)
-            self.assertEqual(o.step(factory=FakeSMTP),"accepted");self.assertIsNone(o.step(factory=FakeSMTP))
+            from inspect import signature
+            capture={"capture_archive":True} if "capture_archive" in signature(o.step).parameters else {}
+            self.assertEqual(o.step(factory=FakeSMTP,**capture),"accepted");self.assertIsNone(o.step(factory=FakeSMTP))
             mime=BytesParser(policy=policy.default).parsebytes(FakeSMTP.data_rows[-1])
             self.assertEqual(str(mime["From"]),SENDER);self.assertEqual(str(mime["Reply-To"]),SENDER)
             self.assertEqual(str(mime["In-Reply-To"]) if mime["In-Reply-To"] else None,"<original@example.test>" if reply else None)
