@@ -8,6 +8,7 @@ use App\Modules\Logistics\Application\CarrierServiceCatalog;
 use App\Modules\Logistics\Application\Domestic\ChinaSmallPacketBarcode69Reader;
 use App\Modules\Logistics\Application\Domestic\DomesticCarrierDefaults;
 use App\Modules\Logistics\Application\Domestic\DomesticPendingBatchExporter;
+use App\Modules\Logistics\Application\Domestic\DomesticProductSalesLinks;
 use App\Modules\Logistics\Application\Domestic\DomesticReviewAccess;
 use App\Modules\Logistics\Application\Domestic\DomesticReviewDecisionService;
 use App\Modules\Logistics\Application\Domestic\DomesticTodayOrdersExporter;
@@ -153,7 +154,11 @@ final class DomesticLogisticsController
         $speedaStates = $view === 'pending' ? DB::table('warehouse_dispatch_states')
             ->where('provider', 'speeda')->whereIn('shipment_id', $rows->getCollection()->pluck('shipment.id')->filter()->all())
             ->get(['shipment_id', 'status', 'failure_code', 'provider_order_no'])->keyBy('shipment_id') : collect();
-        $rows->through(fn (Order $order, int $index): array => $this->row($order, (($rows->currentPage() - 1) * $rows->perPage()) + $index + 1, $trackingStatuses[(int) $order->shipment?->id] ?? null, $view === 'exceptions', $itemMetadata, $fallbackProducts, $canLogisticsView && $view !== 'outsource') + ['speeda_dispatch' => $speedaStates->get((int) $order->shipment?->id), 'speeda_readback' => $view === 'pending' && $order->shipment?->carrier === '4PX' && config('speeda_outbound.readback_poll_enabled') && app(LogisticsExecutionAccess::class)->allows($request->user()) ? $this->speedaReadbackStatus((int) $order->id) : null]);
+        $salesLinks = $canLogisticsView && $view !== 'outsource'
+            ? app(DomesticProductSalesLinks::class)->forSkus($rows->getCollection()->flatMap(
+                fn (Order $order) => $order->items->map(fn ($item) => WarehouseSkuPresentation::sku($item)))->all())
+            : [];
+        $rows->through(fn (Order $order, int $index): array => $this->row($order, (($rows->currentPage() - 1) * $rows->perPage()) + $index + 1, $trackingStatuses[(int) $order->shipment?->id] ?? null, $view === 'exceptions', $itemMetadata, $fallbackProducts, $canLogisticsView && $view !== 'outsource', $salesLinks) + ['speeda_dispatch' => $speedaStates->get((int) $order->shipment?->id), 'speeda_readback' => $view === 'pending' && $order->shipment?->carrier === '4PX' && config('speeda_outbound.readback_poll_enabled') && app(LogisticsExecutionAccess::class)->allows($request->user()) ? $this->speedaReadbackStatus((int) $order->id) : null]);
 
         // Inertia partial row reloads do not need nine independent view counts.
         // Keep every count identical on full loads and when viewCounts is requested.
@@ -698,7 +703,7 @@ final class DomesticLogisticsController
         }
     }
 
-    private function row(Order $order, int $line, ?array $tracking, bool $includeException, ProductOrderItemMetadata $metadata, array $fallbackProducts, bool $includeRecipientCustomsId): array
+    private function row(Order $order, int $line, ?array $tracking, bool $includeException, ProductOrderItemMetadata $metadata, array $fallbackProducts, bool $includeRecipientCustomsId, array $salesLinks): array
     {
         $shipment = $order->shipment;
         $trackingState = app(LogisticsTrackingListStatus::class)->currentStatus($tracking, $order->manualSync?->website_sync_status);
@@ -709,11 +714,12 @@ final class DomesticLogisticsController
         $businessDate = app(OrderBusinessDateResolver::class)->domesticReview($order);
         $amount = app(DomesticReviewAmountResolver::class)->resolve($order);
         $barcodeReader = app(ChinaSmallPacketBarcode69Reader::class);
-        $items = $order->items->map(function ($item) use ($metadata, $fallbackProducts, $barcodeReader, $shipment, $includeRecipientCustomsId): array {
+        $items = $order->items->map(function ($item) use ($metadata, $fallbackProducts, $barcodeReader, $shipment, $includeRecipientCustomsId, $salesLinks): array {
             $product = $metadata->productForItem($item, $fallbackProducts);
 
             return [
                 'sku' => WarehouseSkuPresentation::sku($item),
+                'sales_url' => $salesLinks[WarehouseSkuPresentation::sku($item)] ?? null,
                 'sku_display' => WarehouseSkuPresentation::label($item, $product),
                 'final_sku' => $item->final_sku,
                 'source_sku' => $item->source_sku ?: $item->sku,
