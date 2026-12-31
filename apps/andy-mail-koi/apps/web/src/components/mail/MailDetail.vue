@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
 import CopyEmail from "./CopyEmail.vue"
 import { PanelRightClose, PanelRightOpen } from "lucide-vue-next"
 
@@ -961,7 +962,7 @@ async function downloadAllAttachments() {
 async function downloadBlob(url: string, fallbackFilename: string) {
   const source=props.selectedEmail?.id
   if(!props.detailVerified||!source)return
-  const response = await fetch(url, { credentials: 'include' })
+  const response = await fetch(vitaApiPath(url), { credentials: 'include' })
   if (!response.ok) {
     const text = await response.text().catch(() => '')
     throw new Error(parseDownloadError(text) || `下载失败：HTTP ${response.status}`)
@@ -1448,7 +1449,7 @@ watch(()=>props.detailVerified,verified=>{if(!verified){closePreviewAttachment()
           </AppTooltip>
           <AppTooltip v-if="props.detailVerified && props.selectedEmail" content="导出 .eml 原文">
             <a
-              :href="`/api/emails/${props.selectedEmail.id}/eml`"
+              :href="vitaApiPath(`/api/emails/${props.selectedEmail.id}/eml`)"
               download
               class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
               aria-label="导出 .eml"

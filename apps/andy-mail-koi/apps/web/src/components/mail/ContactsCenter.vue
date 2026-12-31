@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
 import CopyEmail from "./CopyEmail.vue"
 import { onClickOutside } from '@vueuse/core'
 import {
@@ -436,7 +437,7 @@ onBeforeUnmount(() => {
                 class="absolute right-0 top-full z-40 mt-1 w-36 rounded-xl border border-border bg-[var(--koi-sheet)] p-1 shadow-[var(--koi-shadow-float)]"
               >
                 <a
-                  href="/api/contacts/export?format=csv"
+                  :href="vitaApiPath('/api/contacts/export?format=csv')"
                   class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
                   @click="showExportMenu = false"
                 >
@@ -444,7 +445,7 @@ onBeforeUnmount(() => {
                   <span>导出 CSV</span>
                 </a>
                 <a
-                  href="/api/contacts/export?format=vcf"
+                  :href="vitaApiPath('/api/contacts/export?format=vcf')"
                   class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
                   @click="showExportMenu = false"
                 >

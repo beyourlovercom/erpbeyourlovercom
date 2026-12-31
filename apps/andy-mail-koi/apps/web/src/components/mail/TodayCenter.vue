@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
+import { scopeStorageKey } from '~/lib/vita-scope'
 import {
   AlertTriangle,
   BellRing,
@@ -127,7 +129,7 @@ const BRIEFING_STORAGE_KEY = 'koi:workbench-ai-briefing'
 function loadStoredBriefing(): StoredBriefing | null {
   if (typeof window === 'undefined') return null
   try {
-    const raw = localStorage.getItem(BRIEFING_STORAGE_KEY)
+    const raw = localStorage.getItem(scopeStorageKey(BRIEFING_STORAGE_KEY))
     if (!raw) return null
     const parsed = JSON.parse(raw) as StoredBriefing
     return parsed?.result ? parsed : null
@@ -167,7 +169,7 @@ async function runWorkbenchBriefing() {
     }
     storedBriefing.value = next
     try {
-      localStorage.setItem(BRIEFING_STORAGE_KEY, JSON.stringify(next))
+      localStorage.setItem(scopeStorageKey(BRIEFING_STORAGE_KEY), JSON.stringify(next))
     } catch {
       // ignore storage errors
     }
@@ -184,7 +186,7 @@ function clearStoredBriefing() {
   briefingError.value = ''
   showBriefingPanel.value = false
   try {
-    localStorage.removeItem(BRIEFING_STORAGE_KEY)
+    localStorage.removeItem(scopeStorageKey(BRIEFING_STORAGE_KEY))
   } catch {
     // ignore
   }
@@ -1044,7 +1046,7 @@ onMounted(() => {
                     </AppTooltip>
                     <AppTooltip content="导出 .ics 日历文件">
                       <a
-                        :href="`/api/events/${ev.id}/ics`"
+                        :href="vitaApiPath(`/api/events/${ev.id}/ics`)"
                         download
                         class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
                       >

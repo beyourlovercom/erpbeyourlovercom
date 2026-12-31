@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
 import CopyEmail from "../mail/CopyEmail.vue"
 import ConnectSettingsPanel from './ConnectSettingsPanel.vue'
 import {
@@ -700,7 +701,7 @@ async function runAttachmentCleanup(dryRun: boolean) {
 async function exportAttachmentCleanupReport() {
   systemNotice.value = ''
   try {
-    const response = await fetch('/api/admin/attachments/cleanup-report', {
+    const response = await fetch(vitaApiPath('/api/admin/attachments/cleanup-report'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

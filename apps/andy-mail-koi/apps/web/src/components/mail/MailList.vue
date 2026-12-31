@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { scopeStorageKey } from '~/lib/vita-scope'
 import BylSentReceipts from "./BylSentReceipts.vue"
 
 import {
@@ -244,7 +245,7 @@ const showBatchAgentDrawer = ref(false)
 type MailListDensity = 'comfortable' | 'compact'
 const DENSITY_STORAGE_KEY = 'koi:mail-list-density'
 const listDensity = ref<MailListDensity>(
-  typeof window !== 'undefined' && localStorage.getItem(DENSITY_STORAGE_KEY) === 'compact'
+  typeof window !== 'undefined' && localStorage.getItem(scopeStorageKey(DENSITY_STORAGE_KEY)) === 'compact'
     ? 'compact'
     : 'comfortable',
 )
@@ -257,7 +258,7 @@ function cycleListDensity() {
   const next: MailListDensity = listDensity.value === 'comfortable' ? 'compact' : 'comfortable'
   listDensity.value = next
   if (typeof window !== 'undefined') {
-    try { localStorage.setItem(DENSITY_STORAGE_KEY, next) } catch {}
+    try { localStorage.setItem(scopeStorageKey(DENSITY_STORAGE_KEY), next) } catch {}
   }
 }
 
@@ -408,7 +409,7 @@ const SENDER_TRANSLATE_STORAGE_KEY = 'koi:sender-translate-langs'
 function getRememberedSenderTranslateLang(fromAddress?: string | null): string {
   if (!fromAddress || typeof window === 'undefined') return ''
   try {
-    const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
+    const map = JSON.parse(localStorage.getItem(scopeStorageKey(SENDER_TRANSLATE_STORAGE_KEY)) || '{}') as Record<string, string>
     return map[fromAddress.toLowerCase()] || ''
   } catch {
     return ''
@@ -418,9 +419,9 @@ function getRememberedSenderTranslateLang(fromAddress?: string | null): string {
 function triggerContextTranslate(email: EmailListItem, lang: string) {
   if (email.fromAddress && typeof window !== 'undefined') {
     try {
-      const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
+      const map = JSON.parse(localStorage.getItem(scopeStorageKey(SENDER_TRANSLATE_STORAGE_KEY)) || '{}') as Record<string, string>
       map[email.fromAddress.toLowerCase()] = lang
-      localStorage.setItem(SENDER_TRANSLATE_STORAGE_KEY, JSON.stringify(map))
+      localStorage.setItem(scopeStorageKey(SENDER_TRANSLATE_STORAGE_KEY), JSON.stringify(map))
     } catch {
       // ignore
     }

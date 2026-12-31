@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vitaScoped } from '~/lib/vita-scope'
 import { Mail } from 'lucide-vue-next'
 
 const username = ref('')
@@ -36,7 +37,8 @@ async function login() {
 
 <template>
   <div class="koi-canvas flex h-dvh items-center justify-center p-4 text-foreground">
-    <form class="koi-sheet w-full max-w-[380px] rounded-[18px] p-7" @submit.prevent="login">
+    <div v-if="vitaScoped" class="koi-sheet w-full max-w-[380px] rounded-[18px] p-7"><p class="mb-4">请通过 ERP 登录 Vita 专用邮件。</p><a class="text-blue-600 underline" href="https://erp.beyourlover.com/mail/vita">进入 ERP 邮件</a></div>
+    <form v-else class="koi-sheet w-full max-w-[380px] rounded-[18px] p-7" @submit.prevent="login">
       <div class="mb-6 flex flex-col items-start gap-3">
         <div class="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
           <Mail class="size-5" />

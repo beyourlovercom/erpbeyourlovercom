@@ -1,3 +1,4 @@
+import { scopeStorageKey } from '~/lib/vita-scope'
 import { computed, ref } from 'vue'
 
 export type FontSizeLevel = '85' | '92' | '100' | '110' | '120' | '135' | '150'
@@ -32,7 +33,7 @@ const MOBILE_SWIPE_CACHE_KEY = 'koi.mobile-swipe-nav'
 function readFont(): string {
   if (typeof window === 'undefined') return ''
   try {
-    return (localStorage.getItem(FONT_CACHE_KEY) || '').trim()
+    return (localStorage.getItem(scopeStorageKey(FONT_CACHE_KEY)) || '').trim()
   } catch {
     return ''
   }
@@ -41,7 +42,7 @@ function readFont(): string {
 function readFontSize(): FontSizeLevel {
   if (typeof window === 'undefined') return '100'
   try {
-    const raw = localStorage.getItem(FONT_SIZE_CACHE_KEY)
+    const raw = localStorage.getItem(scopeStorageKey(FONT_SIZE_CACHE_KEY))
     if (FONT_SIZE_OPTIONS.some((opt) => opt.id === raw)) {
       return raw as FontSizeLevel
     }
@@ -52,7 +53,7 @@ function readFontSize(): FontSizeLevel {
 function readMobileSwipe(): boolean {
   if (typeof window === 'undefined') return true
   try {
-    const raw = localStorage.getItem(MOBILE_SWIPE_CACHE_KEY)
+    const raw = localStorage.getItem(scopeStorageKey(MOBILE_SWIPE_CACHE_KEY))
     if (raw === '0') return false
     if (raw === '1') return true
   } catch {}
@@ -106,8 +107,8 @@ export function useReadingPreferences() {
   function setPreferredFont(value: string) {
     preferredFont.value = value.trim()
     try {
-      if (preferredFont.value) localStorage.setItem(FONT_CACHE_KEY, preferredFont.value)
-      else localStorage.removeItem(FONT_CACHE_KEY)
+      if (preferredFont.value) localStorage.setItem(scopeStorageKey(FONT_CACHE_KEY), preferredFont.value)
+      else localStorage.removeItem(scopeStorageKey(FONT_CACHE_KEY))
     } catch {}
     applyReadingPreferencesToDom()
   }
@@ -115,7 +116,7 @@ export function useReadingPreferences() {
   function setFontSizeLevel(level: FontSizeLevel) {
     fontSizeLevel.value = level
     try {
-      localStorage.setItem(FONT_SIZE_CACHE_KEY, level)
+      localStorage.setItem(scopeStorageKey(FONT_SIZE_CACHE_KEY), level)
     } catch {}
     applyReadingPreferencesToDom()
   }
@@ -123,7 +124,7 @@ export function useReadingPreferences() {
   function setMobileSwipeNav(enabled: boolean) {
     mobileSwipeNav.value = enabled
     try {
-      localStorage.setItem(MOBILE_SWIPE_CACHE_KEY, enabled ? '1' : '0')
+      localStorage.setItem(scopeStorageKey(MOBILE_SWIPE_CACHE_KEY), enabled ? '1' : '0')
     } catch {}
   }
 

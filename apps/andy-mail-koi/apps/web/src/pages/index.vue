@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { scopeStorageKey } from '~/lib/vita-scope'
 import { hasAdditionalReplyRecipients } from '~/lib/reply-all'
 import { useDark, useToggle, useMediaQuery } from '@vueuse/core'
 import { defineAsyncComponent, h } from 'vue'
@@ -149,7 +150,7 @@ const activeMailAccount=computed(()=>accounts.value.find(a=>a.id===selectedEmail
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
   try {
-    localStorage.setItem('koi:sidebar-collapsed', sidebarCollapsed.value ? '1' : '0')
+    localStorage.setItem(scopeStorageKey('koi:sidebar-collapsed'), sidebarCollapsed.value ? '1' : '0')
   } catch {}
 }
 
@@ -431,7 +432,7 @@ function openAiDigestSender(payload: { fromAddress: string; fromName: string | n
 
 function draftFromAiMarkdown(payload: { subject: string; bodyText: string }) {
   try {
-    sessionStorage.setItem('koi-ai-draft', JSON.stringify(payload))
+    sessionStorage.setItem(scopeStorageKey('koi-ai-draft'), JSON.stringify(payload))
   } catch {}
   void router.push({
     name: 'compose',
@@ -544,7 +545,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   try {
-    sidebarCollapsed.value = localStorage.getItem('koi:sidebar-collapsed') === '1'
+    sidebarCollapsed.value = localStorage.getItem(scopeStorageKey('koi:sidebar-collapsed')) === '1'
   } catch {}
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('popstate', handlePopstate)

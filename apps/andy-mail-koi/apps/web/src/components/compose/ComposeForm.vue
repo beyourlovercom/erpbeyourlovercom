@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
 import CopyEmail from "../mail/CopyEmail.vue"
 import MailBody from '~/components/mail/MailBody.vue'
 import { onClickOutside } from '@vueuse/core'
@@ -39,7 +40,7 @@ const emit = defineEmits<{
 const genericCompose=computed(()=>props.composeAccount?.bylComposeCapabilities?.multipleRecipients===true)
 const multipleTo=computed(()=>genericCompose.value||props.composeAccount?.bylComposeCapabilities?.multipleTo===true&&!compose.value.sourceNativeId)
 const attachmentAllowed=computed(()=>props.composeAccount?.bylComposeCapabilities?.attachments===true)
-const inlinePreviews=computed(()=>Object.fromEntries(compose.value.attachments.filter(a=>a.cid).map(a=>[a.cid!,a.contentBase64?'data:'+a.contentType+';base64,'+a.contentBase64:compose.value.draftId&&a.id?'/api/drafts/'+compose.value.draftId+'/inline/'+a.id:''])))
+const inlinePreviews=computed(()=>Object.fromEntries(compose.value.attachments.filter(a=>a.cid).map(a=>[a.cid!,a.contentBase64?'data:'+a.contentType+';base64,'+a.contentBase64:compose.value.draftId&&a.id?vitaApiPath('/api/drafts/'+compose.value.draftId+'/inline/'+a.id):''])))
 async function pasteInline(event:ClipboardEvent){
   const files=Array.from(event.clipboardData?.items??[]).filter(x=>x.kind==='file').map(x=>x.getAsFile()).filter((x):x is File=>!!x)
   if(!files.length)return
@@ -1173,7 +1174,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
               </button>
               <a
                 v-if="attachment.id && attachment.status === 'saved' && canPreviewComposeAttachment(attachment)"
-                :href="`/api/attachments/${attachment.id}?preview=1`"
+                :href="vitaApiPath(`/api/attachments/${attachment.id}?preview=1`)"
                 class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -1183,7 +1184,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
               </a>
               <a
                 v-if="attachment.id && attachment.status === 'saved' && attachment.downloadable"
-                :href="`/api/attachments/${attachment.id}`"
+                :href="vitaApiPath(`/api/attachments/${attachment.id}`)"
                 class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
                 target="_blank"
                 rel="noopener noreferrer"

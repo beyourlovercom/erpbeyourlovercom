@@ -1,3 +1,4 @@
+import { scopeStorageKey } from '~/lib/vita-scope'
 import { watch } from 'vue'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { $fetch, useState } from './nuxt-compat'
@@ -13,11 +14,11 @@ const AUTH_CACHE_KEY = 'koi-auth-me-cache-v1'
 let authRevalidationStarted = false
 
 function readCachedAuth(): AuthMe | null {
-  try { sessionStorage.removeItem(AUTH_CACHE_KEY) } catch {}
+  try { sessionStorage.removeItem(scopeStorageKey(AUTH_CACHE_KEY)) } catch {}
   return null
 }
 function writeCachedAuth(_value: AuthMe | null) {
-  try { sessionStorage.removeItem(AUTH_CACHE_KEY) } catch {}
+  try { sessionStorage.removeItem(scopeStorageKey(AUTH_CACHE_KEY)) } catch {}
 }
 const routes: RouteRecordRaw[] = [
   { path: '/', name: 'mailbox', component: IndexPage },
@@ -43,7 +44,7 @@ const routes: RouteRecordRaw[] = [
 ]
 
 export const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes,
   scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 },
 })

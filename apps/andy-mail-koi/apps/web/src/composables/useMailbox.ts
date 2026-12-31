@@ -1,3 +1,4 @@
+import { scopeStorageKey } from '~/lib/vita-scope'
 import { useDebounceFn, useIntervalFn } from '@vueuse/core'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import DOMPurify from 'dompurify'
@@ -61,7 +62,7 @@ function readStoredMailboxState() {
   }
 
   try {
-    const parsed = JSON.parse(localStorage.getItem(MAILBOX_STATE_KEY) || '{}')
+    const parsed = JSON.parse(localStorage.getItem(scopeStorageKey(MAILBOX_STATE_KEY)) || '{}')
     return {
       view: normalizeMailboxView(parsed.view),
       accountId: typeof parsed.accountId === 'string' && parsed.accountId ? parsed.accountId : null,
@@ -86,10 +87,10 @@ function readStoredMailboxCache(expectedState: MailboxStateSnapshot): MailboxCac
 
   try {
     if (!canCacheMailbox()) {
-      localStorage.removeItem(MAILBOX_CACHE_KEY)
+      localStorage.removeItem(scopeStorageKey(MAILBOX_CACHE_KEY))
       return null
     }
-    const parsed = JSON.parse(localStorage.getItem(MAILBOX_CACHE_KEY) || 'null') as Partial<MailboxCacheSnapshot> | null
+    const parsed = JSON.parse(localStorage.getItem(scopeStorageKey(MAILBOX_CACHE_KEY)) || 'null') as Partial<MailboxCacheSnapshot> | null
     if (!parsed || parsed.version !== MAILBOX_CACHE_VERSION || !parsed.savedAt) {
       return null
     }
@@ -137,7 +138,7 @@ function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' 
 
   try {
     if (!canCacheMailbox()) return
-    localStorage.setItem(MAILBOX_CACHE_KEY, JSON.stringify({
+    localStorage.setItem(scopeStorageKey(MAILBOX_CACHE_KEY), JSON.stringify({
       version: MAILBOX_CACHE_VERSION,
       savedAt: new Date().toISOString(),
       ownerUserId: currentAuthUserId(),
@@ -157,10 +158,10 @@ export function clearMailboxClientCache() {
   if (!import.meta.client) return
   try {
     // 缓存里含主题/发件人/摘要，登出必须清除，否则共享浏览器上下一用户会看到上一用户的邮件。
-    localStorage.removeItem(MAILBOX_CACHE_KEY)
-    localStorage.removeItem(MAILBOX_STATE_KEY)
-    sessionStorage.removeItem('koi-reply-draft')
-    sessionStorage.removeItem('koi-ai-draft')
+    localStorage.removeItem(scopeStorageKey(MAILBOX_CACHE_KEY))
+    localStorage.removeItem(scopeStorageKey(MAILBOX_STATE_KEY))
+    sessionStorage.removeItem(scopeStorageKey('koi-reply-draft'))
+    sessionStorage.removeItem(scopeStorageKey('koi-ai-draft'))
   } catch {
     // Storage may be unavailable; nothing to clear.
   }
@@ -214,12 +215,12 @@ export function useMailbox() {
       ? route.query.label.trim()
       : null,
   )
-  const groupBySender = ref(import.meta.client ? localStorage.getItem('koi:group-by-sender') === '1' : false)
+  const groupBySender = ref(import.meta.client ? localStorage.getItem(scopeStorageKey('koi:group-by-sender')) === '1' : false)
   const selectedSenderAddress = ref<string | null>(null)
   watch(groupBySender, (enabled) => {
     if (!enabled) selectedSenderAddress.value = null
     if (import.meta.client) {
-      try { localStorage.setItem('koi:group-by-sender', enabled ? '1' : '0') } catch {}
+      try { localStorage.setItem(scopeStorageKey('koi:group-by-sender'), enabled ? '1' : '0') } catch {}
     }
   })
   const selectedAccountId = ref<string | null>(initialAccountId)
@@ -288,7 +289,7 @@ export function useMailbox() {
     }
 
     if (import.meta.client) {
-      localStorage.setItem(MAILBOX_STATE_KEY, JSON.stringify(state))
+      localStorage.setItem(scopeStorageKey(MAILBOX_STATE_KEY), JSON.stringify(state))
     }
 
     const nextQuery = { ...route.query }
@@ -1474,7 +1475,7 @@ export function useMailbox() {
     }
 
     // R2: keep original message key in memory only; no stored reply body.
-    if (typeof window !== 'undefined') sessionStorage.removeItem('koi-reply-draft')
+    if (typeof window !== 'undefined') sessionStorage.removeItem(scopeStorageKey('koi-reply-draft'))
 
     void router.push({
       name: 'compose',

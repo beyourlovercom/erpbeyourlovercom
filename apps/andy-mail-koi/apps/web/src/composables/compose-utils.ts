@@ -1,3 +1,5 @@
+import { vitaApiPath } from '~/lib/vita-scope'
+import { scopeStorageKey } from '~/lib/vita-scope'
 import { formatEmailDate } from '~/composables/useMailFormatters'
 import type { ComposeState, DraftMessageItem } from '~/types/mail'
 
@@ -161,7 +163,7 @@ export function writeComposeRecoverySnapshot(_snapshot: ComposeRecoverySnapshot)
 }
 export function clearComposeRecoverySnapshot() {
   if (!import.meta.client) return
-  localStorage.removeItem(COMPOSE_RECOVERY_KEY)
+  localStorage.removeItem(scopeStorageKey(COMPOSE_RECOVERY_KEY))
 }
 
 export function sanitizeRecoveredCompose(value: ComposeState): ComposeState {
@@ -383,7 +385,7 @@ export function uploadAttachmentFile(accountId: string, file: File, onProgress?:
     previewError?: string | null
   }>((resolve, reject) => {
     const request = new XMLHttpRequest()
-    request.open('POST', '/api/attachments')
+    request.open('POST', vitaApiPath('/api/attachments'))
     request.withCredentials = true
     request.setRequestHeader('x-koi-action', 'true')
 
