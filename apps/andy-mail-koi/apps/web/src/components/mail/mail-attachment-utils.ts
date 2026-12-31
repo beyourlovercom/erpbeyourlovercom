@@ -1,3 +1,4 @@
+import { vitaApiPath } from '~/lib/vita-scope'
 import { formatAttachmentSize } from '~/composables/useMailFormatters'
 import type { EmailDetail } from '~/types/mail'
 
@@ -72,7 +73,7 @@ export function canPreviewAttachment(attachment: MailAttachmentItem) {
 }
 
 export function previewAttachmentUrl(attachment: MailAttachmentItem | null) {
-  return attachment?.id ? `/api/attachments/${attachment.id}?preview=1` : ''
+  return attachment?.id ? vitaApiPath(`/api/attachments/${attachment.id}?preview=1`) : ''
 }
 
 export function isPdfAttachment(attachment: MailAttachmentItem) {

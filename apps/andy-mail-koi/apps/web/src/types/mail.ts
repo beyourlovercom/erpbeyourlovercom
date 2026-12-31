@@ -1,4 +1,5 @@
 export type AccountSummary = {
+  bylSearchScope?:'full_text'|'preview_folder'|'preview_inbox'
   bylComposeCapabilities?:{attachments:boolean,inlineImages:boolean,multipleRecipients:boolean,multipleTo?:boolean,aliasOnly?:boolean}
   bylLegacyComposeUrl?:string|null
   bylSenderAddress?: string | null
@@ -32,7 +33,8 @@ export type AccountSummary = {
   lastSyncAt?: string | null
   isAgentDedicated?: boolean
   defaultAgentAppId?: string | null
-  unreadCount: number
+  unreadCount: number | null
+  bylUnreadAvailable?: boolean
   totalCount: number
   access?: {
     role: 'admin' | 'shared'
@@ -138,6 +140,11 @@ export type EmailDetail = EmailListItem & {
 
   bylOrders?: Array<{id:number,number:string,status:string,date?:string,customer?:string,url?:string,shipping?: Array<{tracking_number:string,label:string,status:string,updated_at?:string|null,description?:string|null}>}>
   bylBusinessUnavailable?: boolean
+  bylBusinessOverview?: {
+    orders: {state: 'loading'|'ready'|'unavailable'|'denied'; items?: BusinessPanelOrder[]; revision?: number; canLink?: boolean}
+    recommend: {state: 'loading'|'ready'|'unavailable'|'denied'; items?: BusinessPanelOrder[]}
+    tickets: {state: 'loading'|'ready'|'unavailable'|'denied'; items?: Array<{id:number,number?:string,subject?:string,status?:string}>; revision?: number; boundOrders?: BusinessPanelOrder[]; manualCreateEnabled?: boolean; manualLinksEnabled?: boolean}
+  }
   bylTicket?: {tickets?: Array<{id:number,number?:string,subject?:string,status?:string,url?:string}>} | null
 
   bodyText?: string | null
@@ -174,6 +181,7 @@ export type EmailDetail = EmailListItem & {
 
 export type AccountsResponse = {
   accounts: AccountSummary[]
+  bylSupportArchiveBusy?: boolean
 }
 
 export type AccountConnectionForm = {
@@ -219,8 +227,11 @@ export type AccountSettingsForm = {
 
 export type EmailsResponse = {
   emails: EmailListItem[]
+  bylPartialSupport?: boolean
+  bylPartialSupportAccountId?: string
   hasMore?: boolean
   nextOffset?: number
+  bylUnreadCounts?: Record<string, number>
 }
 
 export type EmailDetailResponse = {
@@ -643,3 +654,5 @@ export type AccountDiagnosticsResponse = {
   }
   issues: string[]
 }
+
+export type BusinessPanelOrder = {id:number,number:string,customer?:string,status?:string,openTickets?:number,match?:'exact_order_and_sender'|'exact_order_number'|'exact_sender_email'}

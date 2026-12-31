@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { scopeStorageKey } from '~/lib/vita-scope'
+import { hasAdditionalReplyRecipients } from '~/lib/reply-all'
 import { useDark, useToggle, useMediaQuery } from '@vueuse/core'
 import { defineAsyncComponent, h } from 'vue'
 import type { AiDigestRequest } from '~/components/mail/AiDigestModal.vue'
@@ -59,7 +61,7 @@ const mailListRef = ref<{
 const mailDetailRef = ref<{ focusReply?: () => void } | null>(null)
 let savedListScrollTop = 0
 
-const isDark = useDark()
+const isDark = useDark({ storageKey: scopeStorageKey('vueuse-color-scheme') })
 const toggleDark = useToggle(isDark)
 
 const {
@@ -85,6 +87,7 @@ const {
   operationNotice,
   accountsPending,
   accountsError,
+  supportArchiveBusy, partialSupportList,
   refreshAccounts,
   emailsPending,
   hasMoreEmails,
@@ -96,7 +99,7 @@ const {
   refreshMailboxState,
   restartUnreadSession,
   refreshDetail,
-  detailPending,
+  detailPending, detailVerified, detailError, cachedBodyPreview,
   isRefreshingBootCache,
   accounts,
   selectedAccount,
@@ -133,12 +136,12 @@ const {
   resetAdvancedFilters,
 } = useMailbox()
 const businessCache = shallowRef<EmailDetail|null>(null)
-watch([selectedEmail,selectedEmailId,detailPending],()=>{
+watch([selectedEmail,selectedEmailId,detailVerified],()=>{
   const e=selectedEmail.value as EmailDetail|null
-  if(businessCache.value?.id!==selectedEmailId.value)businessCache.value=null
-  if(e?.id===selectedEmailId.value && !detailPending.value && (e?.bylCanManageBusiness||e?.bylOrders?.length||e?.bylTicket?.tickets?.length||e?.bylBusinessUnavailable)) businessCache.value=e
+  if(!detailVerified.value||businessCache.value?.id!==selectedEmailId.value)businessCache.value=null
+  if(e?.id===selectedEmailId.value && detailVerified.value && (e?.bylCanManageBusiness||e?.bylOrders?.length||e?.bylTicket?.tickets?.length||e?.bylBusinessUnavailable)) businessCache.value=e
 },{immediate:true,flush:'sync'})
-const businessSource = computed(()=>businessCache.value?.id===selectedEmailId.value?businessCache.value:null)
+const businessSource = computed(()=>detailVerified.value&&businessCache.value?.id===selectedEmailId.value?businessCache.value:null)
 
 watch(selectedEmailId, () => { businessDrawer.value=false }, {flush:'sync'})
 
@@ -147,7 +150,7 @@ const activeMailAccount=computed(()=>accounts.value.find(a=>a.id===selectedEmail
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
   try {
-    localStorage.setItem('koi:sidebar-collapsed', sidebarCollapsed.value ? '1' : '0')
+    localStorage.setItem(scopeStorageKey('koi:sidebar-collapsed'), sidebarCollapsed.value ? '1' : '0')
   } catch {}
 }
 
@@ -355,8 +358,15 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
   await selectEmail(email)
 }
 
+function searchAllOriginals(){
+  activeWorkspace.value='mail'
+  mailboxView.value='all'
+  selectedFolder.value='all'
+  selectLabel(null)
+  mobilePane.value='list'
+}
 function openReceiptOriginal(id:string) {
-  if (!/^[a-f0-9]{32}~[a-f0-9]{32}~sent$/.test(id)) return
+  if (!/^[a-f0-9]{32}~[a-f0-9]{32}~sent$/.test(id)||!accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true)) return
   selectEmailById(id,id.split('~')[0]!)
   if(mobilePane.value!=='detail'){savedListScrollTop=mailListRef.value?.getScrollTop?.()??0;mobilePane.value='detail';pushOverlayHistory('detail')}
 }
@@ -369,7 +379,7 @@ function backToList() {
 
 async function handleDeleteSelectedEmail() {
   const email = selectedEmail.value
-  if (!email) return
+  if (!detailVerified.value || !email) return
   const confirmed = await confirmDialog({
     title: '删除邮件',
     description: `确定删除「${email.subject || '(无主题)'}」吗？`,
@@ -377,7 +387,7 @@ async function handleDeleteSelectedEmail() {
     cancelText: '取消',
     variant: 'destructive',
   })
-  if (!confirmed) return
+  if (!confirmed || !detailVerified.value || selectedEmail.value?.id!==email.id) return
   await updateSelectedEmail({ isDeleted: true })
   showToast('邮件已删除')
   if (mobilePane.value === 'detail') {
@@ -422,7 +432,7 @@ function openAiDigestSender(payload: { fromAddress: string; fromName: string | n
 
 function draftFromAiMarkdown(payload: { subject: string; bodyText: string }) {
   try {
-    sessionStorage.setItem('koi-ai-draft', JSON.stringify(payload))
+    sessionStorage.setItem(scopeStorageKey('koi-ai-draft'), JSON.stringify(payload))
   } catch {}
   void router.push({
     name: 'compose',
@@ -447,16 +457,17 @@ function stepEmail(delta: number) {
 
 async function handleQuickReply(bodyText: string,sourceId:string,confirmedRecipient:string): Promise<boolean> {
   const email=selectedEmail.value
-  if(!email||email.id!==sourceId||selectedEmailId.value!==sourceId||detailPending.value||!bodyText.trim()||activeMailAccount.value?.access?.canSend!==true)return false
+  if(!email||email.id!==sourceId||selectedEmailId.value!==sourceId||!detailVerified.value||detailPending.value||!bodyText.trim()||activeMailAccount.value?.access?.canSend!==true)return false
   const target='bylReplyTarget' in email?email.bylReplyTarget:null
   if(!target||target!==confirmedRecipient){showToast('原件回复地址无法核实，请人工核对。');return false}
-  const stillCurrent=()=>selectedEmailId.value===sourceId&&selectedEmail.value?.id===sourceId&&activeMailAccount.value?.id===email.accountId&&activeMailAccount.value?.access?.canSend===true
+  const stillCurrent=()=>selectedEmailId.value===sourceId&&selectedEmail.value?.id===sourceId&&detailVerified.value&&activeMailAccount.value?.id===email.accountId&&activeMailAccount.value?.access?.canSend===true
   const subject=/^re:/i.test(email.subject||'')?email.subject:`Re: ${email.subject||'(无主题)'}`
-  type Draft={id:string,revision:number,sendState:string,bodyText?:string,bodyHtml?:string,quoteHtml?:string,quoteText?:string,includeSignature?:boolean,kind?:'compose'|'reply'|'forward',sourceNativeId?:string}
+  type Draft={id:string,revision:number,sendState:string,to?:string,cc?:string,bcc?:string,bodyText?:string,bodyHtml?:string,quoteHtml?:string,quoteText?:string,includeSignature?:boolean,kind?:'compose'|'reply'|'forward',sourceNativeId?:string}
   try{
     const existing=await $fetch<{drafts:Draft[]}>('/api/drafts')
     let draft=existing.drafts.find(d=>d.sourceNativeId===email.id&&(d.kind??'reply')==='reply')
     if(!stillCurrent())return false
+    if(draft&&hasAdditionalReplyRecipients(draft,target)){showToast('已有多收件人或密送草稿，请在完整编辑器核对；快捷回复不会覆盖或发送。');return false}
     if(draft&&draft.sendState!=='draft'){
       const res=await $fetch<{draft:Draft}>('/api/drafts/'+draft.id+'/recover',{method:'POST',body:{}})
       showToast(res.draft.sendState==='accepted'?'SMTP 已受理（不代表已送达）':'原发送结果待核实，没有重复提交。')
@@ -521,11 +532,11 @@ function handleKeydown(event: KeyboardEvent) {
     event.preventDefault()
     mailDetailRef.value?.focusReply?.()
   } else if (event.key === 's' || event.key === 'S') {
-    void toggleFlag()
+    if(detailVerified.value)void toggleFlag()
   } else if (event.key === 'u' || event.key === 'U') {
-    void markUnread()
+    if(detailVerified.value)void markUnread()
   } else if (event.key === 'e' || event.key === 'E') {
-    void archiveEmail()
+    if(detailVerified.value)void archiveEmail()
   } else if (event.key === '/') {
     event.preventDefault()
     mailListRef.value?.focusSearch?.()
@@ -534,7 +545,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   try {
-    sidebarCollapsed.value = localStorage.getItem('koi:sidebar-collapsed') === '1'
+    sidebarCollapsed.value = localStorage.getItem(scopeStorageKey('koi:sidebar-collapsed')) === '1'
   } catch {}
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('popstate', handlePopstate)
@@ -566,6 +577,7 @@ onBeforeUnmount(() => {
       :accounts="accounts"
       :accounts-pending="accountsPending"
       :accounts-error="Boolean(accountsError)"
+      :support-archive-busy="supportArchiveBusy"
       @retry-accounts="refreshAccounts().catch(() => undefined)"
       :selected-account="selectedAccount"
       :total-unread="totalUnread"
@@ -627,11 +639,13 @@ onBeforeUnmount(() => {
           v-model:agent-queue-filters="agentQueueFilters"
           :accounts="accounts"
           :view-title="viewTitle"
+          :partial-support-list="partialSupportList"
           :mailbox-view="mailboxView"
           :folders="folders"
           :dedicated-agent-accounts="dedicatedAgentAccounts"
           :visible-emails="visibleEmails"
           :selected-email-id="selectedEmailId"
+          :selected-account-id="selectedAccountId"
           :selected-batch-email-ids="selectedBatchEmailIds"
           :accounts-pending="accountsPending"
           :emails-pending="emailsPending"
@@ -648,6 +662,7 @@ onBeforeUnmount(() => {
           :sender-groups-pending="senderGroupsPending"
           @select-email="openEmail"
           @open-receipt-original="openReceiptOriginal"
+          @search-all-originals="searchAllOriginals"
           @toggle-batch-email="toggleBatchEmail"
           @clear-batch-selection="clearBatchSelection"
           @batch-operation="runBatchOperation"
@@ -674,7 +689,7 @@ onBeforeUnmount(() => {
           :selected-email="selectedEmail"
           :ticket-history="selectedTicketHistory"
           :selected-account="activeMailAccount"
-          :detail-pending="detailPending"
+          :detail-pending="detailPending" :detail-verified="detailVerified" :detail-error="!!detailError" :cached-body-preview="cachedBodyPreview"
           :business-available="!!businessSource"
           :business-expanded="showBusinessPanel"
           @toggle-business="showBusinessPanel ? collapseBusiness() : expandBusiness()"
@@ -706,7 +721,7 @@ onBeforeUnmount(() => {
           ERP 关联业务 <button v-if="!businessDesktop" class="rounded-lg border border-border px-3 py-1.5 text-xs" type="button" aria-label="返回邮件" @click="collapseBusiness">返回邮件</button>
         </header>
         <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3">
-          <BylBusinessPanel :key="businessSource.id" :source="businessSource" :disabled="detailPending" @changed="refreshDetail()" />
+          <BylBusinessPanel :key="businessSource.id" :source="businessSource"  :disabled="!detailVerified || detailPending" @changed="refreshDetail()" />
         </div>
       </aside>
     </div>

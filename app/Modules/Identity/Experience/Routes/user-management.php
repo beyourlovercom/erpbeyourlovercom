@@ -11,7 +11,10 @@ use Illuminate\Support\Facades\Route;
 
 Route::domain('mail.beyourlover.com')->match(['GET','POST','PATCH','DELETE','PUT'], '/internal/mail-native/gateway', [\App\Modules\Identity\Experience\Controllers\MailNativeGatewayController::class,'gateway'])->middleware('throttle:120,1,mail-native')->name('mail.native.gateway');
 
+Route::domain('mail.beyourlover.com')->match(['GET','POST','PATCH','DELETE','PUT'], '/internal/mail-native/vita-gateway', [\App\Modules\Identity\Experience\Controllers\VitaMailGatewayController::class,'gateway'])->middleware('throttle:120,1,mail-vita-native')->name('mail.native.vita.gateway');
+
 Route::middleware(['web', 'auth'])->group(function (): void {
+    Route::get('/mail/vita', [\App\Modules\Identity\Experience\Controllers\VitaMailGatewayController::class,'launch'])->name('mail.native.vita.launch');
     // Self-only authenticated projection for ERP2 Dev verification.
     // No arbitrary user selector or Production business/order read API.
     Route::get('/_erp2/identity', OriginalErpIdentityController::class)

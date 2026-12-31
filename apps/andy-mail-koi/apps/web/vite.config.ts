@@ -12,6 +12,7 @@ const allowedHosts = (process.env.VITE_ALLOWED_HOSTS ?? 'localhost,127.0.0.1')
 const appRoot = fileURLToPath(new URL('./src', import.meta.url))
 
 export default defineConfig({
+  base: process.env.VITE_VITA_SCOPED === '1' ? '/vita/' : '/',
   plugins: [
     {
       name: 'koi-font-cache-headers',

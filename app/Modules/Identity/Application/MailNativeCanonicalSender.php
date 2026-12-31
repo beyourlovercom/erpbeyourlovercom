@@ -51,9 +51,9 @@ class MailNativeCanonicalSender
         return ['send' => $generic !== null, 'generic' => $generic];
     }
 
-    public function genericProfile(User $actor, string $mailbox): ?array
+    public function genericProfile(User $actor, string $mailbox, bool $requireAvailable = false): ?array
     {
-        return $mailbox === MailNativeGretaAliasScope::mailbox() ? null : app(MailNativeGenericScope::class)->profile($actor, $mailbox);
+        return $mailbox === MailNativeGretaAliasScope::mailbox() ? null : app(MailNativeGenericScope::class)->profile($actor, $mailbox, $requireAvailable);
     }
 
     public function aliasProfile(User $actor, string $mailbox): ?array

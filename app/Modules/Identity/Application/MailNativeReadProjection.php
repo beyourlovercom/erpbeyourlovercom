@@ -25,31 +25,50 @@ final class MailNativeReadProjection
 
     private ?array $accountMemo = null;
 
+    private bool $supportArchiveBusy = false;
+
+    public function directory(User $actor): array
+    {
+        $accounts = $this->accounts($actor, true, null, true);
+        abort_if($this->supportArchiveBusy && ! $accounts, 503);
+
+        return ['accounts' => $accounts, 'bylSupportArchiveBusy' => $this->supportArchiveBusy];
+    }
+
     public function beginRequest(): void
     {
         $this->directoryMemo = [];
         $this->accountMemo = [];
+        $this->supportArchiveBusy = false;
     }
 
     public function endRequest(): void
     {
         $this->directoryMemo = null;
         $this->accountMemo = null;
+        $this->supportArchiveBusy = false;
     }
 
-    public function accounts(User $actor, bool $includeSender = true, ?string $onlyMailbox = null): array
+    public function accounts(User $actor, bool $includeSender = true, ?string $onlyMailbox = null, bool $allowBusyPartial = false): array
     {
         $actorKey = (string) $actor->getAuthIdentifier();
-        $directoryKey = $actorKey.'|'.($onlyMailbox ?? '*');
+        $directoryKey = $actorKey.'|'.($onlyMailbox ?? '*').'|'.($allowBusyPartial ? 'busy-partial' : 'strict');
         $memoKey = $directoryKey.'|'.($includeSender ? 'sender' : 'read');
         if ($this->accountMemo !== null && array_key_exists($memoKey, $this->accountMemo)) {
+            if ($allowBusyPartial) {
+                $this->supportArchiveBusy = ($this->directoryMemo[$directoryKey][0] ?? null) === 'support_archive_busy';
+            }
+
             return $this->accountMemo[$memoKey];
         }
-        $directory = $this->directoryMemo[$directoryKey] ?? $this->workspace->nativeDirectoryRows($actor, $onlyMailbox);
+        $directory = $this->directoryMemo[$directoryKey] ?? $this->workspace->nativeDirectoryRows($actor, $onlyMailbox, $allowBusyPartial);
         if ($this->directoryMemo !== null) {
             $this->directoryMemo[$directoryKey] = $directory;
         }
         [$state,$rows] = $directory;
+        if ($allowBusyPartial) {
+            $this->supportArchiveBusy = $state === 'support_archive_busy';
+        }
         if (GretaAndyReadController::allows($actor)) {
             $id = (string) config('byl_mail_center.workspace_mailbox');
             if (($onlyMailbox === null || $onlyMailbox === $id) && preg_match('/\A[a-f0-9]{32}\z/D', $id)) {
@@ -77,7 +96,7 @@ final class MailNativeReadProjection
             }
 
             $items[$row['id']] = ['id' => $row['id'], 'email' => $row['address'], 'provider' => 'byl', 'bylSenderAddress' => $send ? ($generic['address'] ?? VitaSupportOutbox::ADDRESS) : null,
-                'bylComposeCapabilities' => ['attachments' => $generic !== null, 'inlineImages' => ($generic['inlineImages'] ?? false) === true, 'multipleRecipients' => $generic !== null], 'bylLegacyComposeUrl' => $legacyUrl, 'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0,
+                'bylComposeCapabilities' => ['attachments' => $generic !== null, 'inlineImages' => ($generic['inlineImages'] ?? false) === true, 'multipleRecipients' => $generic !== null], 'bylLegacyComposeUrl' => $legacyUrl, 'bylSearchScope' => ($row['greta'] ?? false) === true ? 'preview_folder' : 'full_text', 'status' => 'connected', 'unreadCount' => null, 'bylUnreadAvailable' => true, 'totalCount' => 0,
                 'syncEnabled' => false, 'idleEnabled' => false, 'bylSyncFolders' => $row['sync_folders'] ?? [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => MailNativeBusiness::allowed($actor, $row['id']) && app(MailCenterStatus::class)->enabled($actor, $row['id']), 'canSend' => $send, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 
@@ -89,8 +108,8 @@ final class MailNativeReadProjection
             $items[$aliasId] = ['id' => $aliasId, 'email' => MailNativeGretaAliasScope::ADDRESS, 'provider' => 'byl',
                 'bylSenderAddress' => MailNativeGretaAliasScope::ADDRESS,
                 'bylComposeCapabilities' => ['attachments' => false, 'inlineImages' => false, 'multipleRecipients' => false, 'multipleTo' => true, 'aliasOnly' => true],
-                'bylLegacyComposeUrl' => MailNativeSession::ERP_ORIGIN.'/exmail/greta',
-                'status' => 'connected', 'unreadCount' => 0, 'totalCount' => 0, 'syncEnabled' => false, 'idleEnabled' => false,
+                'bylLegacyComposeUrl' => MailNativeSession::ERP_ORIGIN.'/exmail/greta', 'bylSearchScope' => 'preview_inbox',
+                'status' => 'connected', 'unreadCount' => null, 'bylUnreadAvailable' => false, 'totalCount' => 0, 'syncEnabled' => false, 'idleEnabled' => false,
                 'bylSyncFolders' => [], 'access' => ['role' => 'shared', 'isShared' => true, 'canRead' => true, 'canWrite' => false, 'canSend' => true, 'canDelete' => false, 'canDownloadAttachments' => true, 'sources' => []]];
         }
 
@@ -125,8 +144,11 @@ final class MailNativeReadProjection
 
     public function json(Response $res): array
     {
-        abort_unless($res->getStatusCode() === 200, in_array($res->getStatusCode(), [403, 404, 422], true) ? $res->getStatusCode() : 503);
         $decoded = json_decode($res->getContent(), true);
+        if ($res->getStatusCode() === 503 && ($decoded['code'] ?? null) === 'archive_busy') {
+            throw new MailNativeArchiveBusy;
+        }
+        abort_unless($res->getStatusCode() === 200, in_array($res->getStatusCode(), [403, 404, 422], true) ? $res->getStatusCode() : 503);
         abort_unless(is_array($decoded), 503);
 
         return $decoded;
@@ -236,7 +258,14 @@ final class MailNativeReadProjection
             }
         }
 
-        return ['emails' => $results, 'hasMore' => $more, 'nextOffset' => $offset + count($results), 'limited' => $limited];
+        $result = ['emails' => $results, 'hasMore' => $more, 'nextOffset' => $offset + count($results), 'limited' => $limited];
+        // Greta's separate cursor gateway has no count. Only a complete, unfiltered
+        // bounded traversal can establish an exact count; never count the first page.
+        if ($view === 'new' && $offset === 0 && $needle === '' && ! $more && ! $limited && $next === null) {
+            $result['unreadCount'] = count($results);
+        }
+
+        return $result;
     }
 
     /** Only opaque identities are retained for a frozen unread visit. Greta has
@@ -295,7 +324,12 @@ final class MailNativeReadProjection
             $rows = array_values(array_filter($rows, fn ($item) => str_contains(mb_strtolower(implode(' ', [$item['subject'], $item['fromName'], $item['fromAddress'], $item['to'], $item['snippet']])), $needle)));
         }
 
-        return ['emails' => array_slice($rows, $offset, 50), 'hasMore' => count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
+        $result = ['emails' => array_slice($rows, $offset, 50), 'hasMore' => count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
+        if ($initial && $offset === 0 && $needle === '') {
+            $result['unreadCount'] = count($ids);
+        }
+
+        return $result;
     }
 
     private function aliasPage(User $actor, array $account, string $folder, string $view, int $offset, string $query): array
@@ -346,17 +380,21 @@ final class MailNativeReadProjection
         $m = $account['id'];
         $limit = 50;
         if ($m === MailNativeGretaAliasScope::mailbox()) {
-            return $this->aliasPage($actor, $account, $folder, $view, $offset, $query);
+            // The existing alias archive exposes received originals only.
+            return $this->aliasPage($actor, $account, $folder === 'all_mail' ? 'inbox' : $folder, $view, $offset, $query);
         }
         if ($this->isGreta($actor, $m)) {
+            // Its legacy delegated cursor API has no global full-text search.
+            // Keep exact existing folder access; the client exposes this scope.
             return $view === 'new' && $session !== null
                 ? $this->gretaUnread($actor, $account, $offset, $query, $session)
-                : $this->gretaList($actor, $account, $folder, $view, $offset, $query);
+                : $this->gretaList($actor, $account, $folder === 'all_mail' ? 'inbox' : $folder, $view, $offset, $query);
         }
         $params = ['query' => $query, 'page' => intdiv($offset, $limit), 'limit' => $limit, 'sort' => 'desc'];
         if ($refresh) {
             $params['refresh'] = true;
         }
+        $capturedCount = null;
         if ($view === 'new') {
             if ($session !== null) {
                 $cache = Cache::store(config('mail-native.cache_store'));
@@ -368,7 +406,13 @@ final class MailNativeReadProjection
                     abort_unless(is_array($ids) && array_is_list($ids) && count($ids) <= 1000 && count(array_unique($ids)) === count($ids) && ! array_filter($ids, fn ($id) => ! is_string($id) || ! preg_match('/\A[a-f0-9]{32}\z/D', $id)), 503);
                     $cache->add($key, $ids, 7200);
                     $ids = $cache->get($key);
+                    if (is_array($ids) && ($capture['total'] ?? null) === count($ids)) {
+                        $capturedCount = count($ids);
+                    }
                     abort_unless(is_array($ids), 503);
+                }
+                if ($m === SupportTriageAccess::mailbox() && $ids === ['omitted_support_v1' => true]) {
+                    throw new MailNativeArchiveBusy;
                 }
                 $params['unread_session_ids'] = $ids;
             } else {
@@ -379,38 +423,100 @@ final class MailNativeReadProjection
             $data = $this->json($this->workspace->folderSearch($this->request($actor, $m, $params), $m, $folder));
         }
         $rows = [];
+        $seen = [];
         foreach (($data['items'] ?? []) as $row) {
-            if (! is_array($row)) {
+            if ($folder === 'all_mail') {
+                // The canonical mixed-folder result must name an original direction.
+                // Never manufacture an inbox/sent identity or show a receipt as mail.
+                abort_unless(is_array($row) && in_array($row['folder'] ?? null, ['inbox', 'sent'], true)
+                    && is_string($row['id'] ?? null) && ! isset($seen[$row['id']]), 503);
+                $seen[$row['id']] = true;
+            } elseif (! is_array($row)) {
                 continue;
             }
-            $item = $this->map($row, $account, $folder);
+            $item = $this->map($row, $account, $folder === 'all_mail' ? $row['folder'] : $folder);
             if ($view === 'new' && ! $item['isNew'] && $session === null || $view === 'starred' && ! $item['isFlagged']) {
                 continue;
             }
             $rows[] = $item;
         }
 
-        return ['emails' => $rows, 'hasMore' => array_key_exists('next', $data) ? $data['next'] !== null : count($rows) === $limit, 'nextOffset' => $offset + $limit];
+        $result = ['emails' => $rows, 'hasMore' => array_key_exists('next', $data) ? $data['next'] !== null : count($rows) === $limit, 'nextOffset' => $offset + $limit];
+        if ($view === 'new' && $query === '' && $offset === 0) {
+            if ($capturedCount !== null) {
+                $result['unreadCount'] = $capturedCount;
+            } elseif ($session === null && is_int($data['total'] ?? null) && $data['total'] >= 0
+                && count($rows) === min($limit, $data['total']) && array_key_exists('next', $data)
+                && $data['next'] === ($data['total'] > $limit ? 1 : null)) {
+                $result['unreadCount'] = $data['total'];
+            }
+        }
+
+        return $result;
     }
 
     public function list(User $actor, array $query): array
     {
         $accountId = (string) ($query['accountId'] ?? '');
-        $accounts = $accountId !== '' ? [$this->account($actor, $accountId, false)] : $this->accounts($actor, false);
+        $accounts = $accountId !== '' ? [$this->account($actor, $accountId, false)] : $this->accounts($actor, false, null, true);
+        $partial = $accountId === '' && $this->supportArchiveBusy;
         $view = (string) ($query['view'] ?? 'history');
         abort_unless(in_array($view, ['new', 'all', 'history', 'starred', 'sent', 'archive'], true), 422);
-        $folder = $view !== 'new' && ($view === 'sent' || ($query['folder'] ?? '') === 'sent') ? 'sent' : 'inbox';
+        $requestedFolder = $query['folder'] ?? '';
+        $folder = 'inbox';
+        if ($view !== 'new') {
+            if ($view === 'sent' || $requestedFolder === 'sent') {
+                $folder = 'sent';
+            } elseif ($view === 'all' && $requestedFolder !== 'inbox') {
+                $folder = 'all_mail';
+            }
+        }
         $offset = max(0, min(10000, (int) ($query['offset'] ?? 0)));
         $refresh = ($query['refresh'] ?? null) === 'true';
         $needle = $query['q'] ?? '';
         abort_unless(is_string($needle) && mb_strlen($needle) <= 200, 422);
         $session = $view === 'new' ? ($query['unreadSession'] ?? null) : null;
         abort_unless($session === null || is_string($session) && preg_match('/\A[a-f0-9]{32}\z/D', $session), 422);
+        // A missing first capture is a terminal sentinel in the SAME atomic
+        // per-source membership key, not an independent competing cache flag.
+        $supportMembershipKey = $accountId === '' && $view === 'new' && $session !== null
+            ? 'andy-mail:unread:'.hash('sha256', $actor->id.'|'.SupportTriageAccess::mailbox().'|'.$session) : null;
+        $omitUncaptured = function () use ($supportMembershipKey): void {
+            if ($supportMembershipKey === null) {
+                return;
+            }
+            $cache = Cache::store(config('mail-native.cache_store'));
+            $cache->add($supportMembershipKey, ['omitted_support_v1' => true], 7200);
+            abort_unless(is_array($cache->get($supportMembershipKey)), 503);
+        };
+        if ($partial) {
+            $omitUncaptured();
+        }
+        $omitted = $supportMembershipKey !== null
+            && Cache::store(config('mail-native.cache_store'))->get($supportMembershipKey) === ['omitted_support_v1' => true];
+        if ($omitted) {
+            $accounts = array_values(array_filter($accounts, fn ($a) => $a['id'] !== SupportTriageAccess::mailbox()));
+            $partial = true;
+        }
+        // An incomplete aggregate has no trustworthy cross-mailbox page offset.
+        abort_if($partial && ($offset !== 0 || ! $accounts), 503);
         if ($view === 'archive' || ! $accounts) {
-            return ['emails' => [], 'hasMore' => false, 'nextOffset' => 0];
+            return ['emails' => [], 'hasMore' => false, 'nextOffset' => 0] + ($partial ? ['bylPartialSupport' => true, 'bylPartialSupportAccountId' => SupportTriageAccess::mailbox()] : []);
         }
         if (count($accounts) === 1) {
-            return $this->accountPage($actor, $accounts[0], $folder, $view, $offset, $needle, $session, $refresh);
+            $result = $this->accountPage($actor, $accounts[0], $folder, $view, $offset, $needle, $session, $refresh);
+            if (array_key_exists('unreadCount', $result)) {
+                $result['bylUnreadCounts'] = [$accounts[0]['id'] => $result['unreadCount']];
+                unset($result['unreadCount']);
+            }
+
+            if ($partial) {
+                $result['bylPartialSupport'] = true;
+                $result['bylPartialSupportAccountId'] = SupportTriageAccess::mailbox();
+                $result['hasMore'] = false;
+            }
+
+            return $result;
         }
         // Merge mailbox pages by canonical date and identity. Fetch only the
         // bounded prefix needed for the requested global page, never drop later
@@ -418,25 +524,55 @@ final class MailNativeReadProjection
         abort_unless($offset < 600, 422);
         $rows = [];
         $hasMore = false;
+        $unreadCounts = [];
         foreach ($accounts as $account) {
             $accountOffset = 0;
             $i = 0;
-            do {
-                $page = $this->accountPage($actor, $account, $folder, $view, $accountOffset, $needle, $session, $refresh);
-                foreach ($page['emails'] as $item) {
-                    $rows[$item['id']] = $item;
+            $mailboxRows = [];
+            $mailboxCount = null;
+            try {
+                do {
+                    $page = $this->accountPage($actor, $account, $folder, $view, $accountOffset, $needle, $session, $refresh);
+                    if ($accountOffset === 0 && array_key_exists('unreadCount', $page)) {
+                        $mailboxCount = $page['unreadCount'];
+                    }
+                    foreach ($page['emails'] as $item) {
+                        $mailboxRows[$item['id']] = $item;
+                    }
+                    $next = $page['nextOffset'];
+                    abort_unless($next > $accountOffset, 503);
+                    $accountOffset = $next;
+                    $i++;
+                } while ($page['hasMore'] && $accountOffset < $offset + 50 && $i < 30);
+            } catch (MailNativeArchiveBusy $error) {
+                if ($accountId !== '' || $account['id'] !== SupportTriageAccess::mailbox() || $offset !== 0) {
+                    throw $error;
                 }
-                $next = $page['nextOffset'];
-                abort_unless($next > $accountOffset, 503);
-                $accountOffset = $next;
-                $i++;
-            } while ($page['hasMore'] && $accountOffset < $offset + 50 && $i < 30);
+                $partial = true;
+                $omitUncaptured();
+
+                continue;
+            }
+            $rows += $mailboxRows;
+            if ($mailboxCount !== null) {
+                $unreadCounts[$account['id']] = $mailboxCount;
+            }
             $hasMore = $hasMore || $page['hasMore'];
         }
         $rows = array_values($rows);
         usort($rows, fn ($a, $b) => strcmp($b['date'], $a['date']) ?: strcmp($a['id'], $b['id']));
 
-        return ['emails' => array_slice($rows, $offset, 50), 'hasMore' => $hasMore || count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
+        $result = ['emails' => array_slice($rows, $offset, 50), 'hasMore' => $hasMore || count($rows) > $offset + 50, 'nextOffset' => $offset + 50];
+        if ($unreadCounts) {
+            $result['bylUnreadCounts'] = $unreadCounts;
+        }
+        if ($partial) {
+            $result['bylPartialSupport'] = true;
+            $result['bylPartialSupportAccountId'] = SupportTriageAccess::mailbox();
+            $result['hasMore'] = false;
+        }
+
+        return $result;
     }
 
     public function exact(User $actor, string $nativeId): array
@@ -447,9 +583,11 @@ final class MailNativeReadProjection
         return [$account, $parts[2], $parts[3]];
     }
 
-    public function detail(User $actor, string $nativeId): array
+    public function detail(User $actor, string $nativeId, ?array &$timings = null): array
     {
+        $started = hrtime(true);
         [$account,$message,$folder] = $this->exact($actor, $nativeId);
+        $authorizedAt = hrtime(true);
         $m = $account['id'];
         $req = $this->request($actor, $m);
         $alias = $m === MailNativeGretaAliasScope::mailbox();
@@ -463,8 +601,22 @@ final class MailNativeReadProjection
             unset($data['reply_all_addresses'], $data['linked_orders'], $data['ticket_association']);
             $data['unread'] = false;
         } else {
-            $data = $this->json($this->isGreta($actor, $m) ? $this->greta->message($req, $folder, $message) : $this->workspace->message($req, $m, $message));
+            $greta = $this->isGreta($actor, $m);
+            if ($folder === 'sent' && ! $greta) {
+                $this->workspace->assertNativeSentMembership($req, $m, $message);
+            }
+            $response = $greta ? $this->greta->message($req, $folder, $message) : $this->workspace->message($req, $m, $message);
+            $data = $this->json($response);
+            // The raw body endpoint has no folder/read bit; the exact Sent proof above
+            // (or delegated folder-specific endpoint) makes Sent permanently read-only.
+            if ($folder === 'sent') {
+                $data['unread'] = false;
+            }
+            if ($timings !== null) {
+                $timings = MailNativeDetailTiming::canonical($response->headers->get('Server-Timing'));
+            }
         }
+        $originalAt = hrtime(true);
         abort_if(isset($data['id']) && $data['id'] !== $message, 503);
         // Canonical exact-message routes authenticate the requested key; raw detail itself omits the database ID.
         $data['id'] = $message;
@@ -477,11 +629,14 @@ final class MailNativeReadProjection
         // Only the canonical parser may choose a reply address. Missing or conflicting
         // header evidence is not a license to use From as a fallback.
         $target = $data['reply_target'] ?? null;
-        $email['bylReplyTarget'] = is_string($target) && filter_var($target, FILTER_VALIDATE_EMAIL)
-            && array_key_exists('reply_target_error', $data) && $data['reply_target_error'] === null ? $target : null;
-        $email['bylReplyError'] = $email['bylReplyTarget'] === null ? 'reply_target_unverified' : null;
         $self = mb_strtolower($account['email']);
         $sender = $account['id'] === SupportTriageAccess::mailbox() ? mb_strtolower(VitaSupportOutbox::ADDRESS) : $self;
+        $verified = is_string($target) && filter_var($target, FILTER_VALIDATE_EMAIL)
+            && array_key_exists('reply_target_error', $data) && $data['reply_target_error'] === null;
+        $selfTarget = $verified && in_array(mb_strtolower($target), [$self, $sender], true);
+        $email['bylReplyTarget'] = $verified && ! $selfTarget ? $target : null;
+        $email['bylReplyError'] = $email['bylReplyTarget'] === null
+            ? ($selfTarget ? 'reply_target_self' : 'reply_target_unverified') : null;
         $addresses = $data['reply_all_addresses'] ?? null;
         $email['bylReplyAll'] = [];
         if ($email['bylReplyTarget'] !== null && is_array($addresses) && array_is_list($addresses) && count($addresses) <= 20) {
@@ -501,6 +656,20 @@ final class MailNativeReadProjection
         $email['bylConversationAvailable'] = config('byl_mail_center.conversation_enabled') === true && ! $alias && ! $this->isGreta($actor, $m);
 
         $email['bylCanManageBusiness'] = MailNativeBusiness::allowed($actor, $m) && $folder === 'inbox' && $actor->can('orders.view') && $actor->hasPermission('customers.operate');
+        // The same freshly authorized inbox detail already proves source identity.
+        // Bundle only read-only business data; all independent actions still
+        // use their existing fresh source and authorization/revision checks.
+        if ($email['bylCanManageBusiness']) {
+            try {
+                $email['bylBusinessOverview'] = app(MailNativeBusiness::class)->overviewFromVerifiedSource($actor, $m, $message, $data);
+            } catch (\Throwable) {
+                $email['bylBusinessOverview'] = [
+                    'orders' => ['state' => 'unavailable', 'canLink' => false],
+                    'recommend' => ['state' => 'unavailable'],
+                    'tickets' => ['state' => 'unavailable'],
+                ];
+            }
+        }
         $email['bylOrders'] = [];
         // Same canonical order scope already enforced by MailOrderLinks. Re-check each bound root,
         // and reuse the order detail's existing cached-only TrackingProgress projection.
@@ -537,6 +706,14 @@ final class MailNativeReadProjection
         }
         unset($linkedTicket);
         $email['attachments'] = array_values(array_map(fn ($a) => ['id' => $nativeId.'~'.(string) ($a['part'] ?? ''), 'filename' => (string) ($a['name'] ?? 'attachment'), 'contentType' => 'application/octet-stream', 'size' => null, 'downloadable' => true], array_filter((array) ($data['attachments'] ?? []), fn ($a) => is_array($a) && preg_match('/\A[1-9][0-9]{0,5}\z/D', (string) ($a['part'] ?? '')))));
+
+        if ($timings !== null) {
+            $timings += [
+                'mail_native_acl' => ($authorizedAt - $started) / 1e6,
+                'mail_native_original' => ($originalAt - $authorizedAt) / 1e6,
+                'mail_native_projection' => (hrtime(true) - $originalAt) / 1e6,
+            ];
+        }
 
         return ['email' => $email];
     }

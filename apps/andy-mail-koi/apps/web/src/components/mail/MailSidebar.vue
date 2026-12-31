@@ -32,6 +32,7 @@ import {
   resolveAccountColor,
 } from '~/lib/account-appearance'
 import { getAccountErrorSummary, hasAccountIssue } from '~/lib/account-diagnostics'
+import { syncFolderLabel, syncStatusDetail, syncStatusLabel, type SyncStatus } from '~/lib/sync-receipts'
 
 const selectedAccountId = defineModel<string | null>('selectedAccountId', { required: true })
 const mailboxView = defineModel<'new' | 'all' | 'history' | 'starred' | 'sent' | 'archive'>('mailboxView', { required: true })
@@ -40,11 +41,12 @@ const props = defineProps<{
   accounts: AccountSummary[]
   accountsPending?: boolean
   accountsError?: boolean
+  supportArchiveBusy?: boolean
   selectedAccount: AccountSummary | null
-  totalUnread: number
+  totalUnread: number | null
   starredCount: number
   isSyncing: boolean
-  syncStatus?: Record<string,{state:string,pendingCount:number|null}>
+  syncStatus?: Record<string,SyncStatus>
   isDark: boolean
   collapsed?: boolean
   mobileOpen?: boolean
@@ -150,14 +152,17 @@ function accountTooltip(account: AccountSummary) {
   if (hasAccountIssue(account) || needsOAuthReconnect(account)) {
     const errSummary = getAccountErrorSummary(account)
     parts.push(`需检查：${errSummary || '点击查看诊断'}`)
-  } else if (account.unreadCount) {
-    parts.push(`${account.unreadCount} 封未读`)
+  } else if (account.bylUnreadAvailable === false) {
+    parts.push('此账户未提供未读统计')
+  } else {
+    parts.push(account.unreadCount === null ? '未读数量待核实' : `${account.unreadCount} 封未读`)
   }
-  for(const folder of account.bylSyncFolders??[]){const receipt=props.syncStatus?.[account.id+'/'+folder];if(receipt){const statuses:Record<string,string>={queued:'排队',running:'同步中',idle:'空闲',failed:'失败',interrupted:'中断',not_started:'未开始'};parts.push((folder==='inbox'?'收件箱':'已发送')+' '+(statuses[receipt.state]||'待核实')+(receipt.pendingCount?' · 待导入 '+receipt.pendingCount:''))}}
+  for(const folder of account.bylSyncFolders??[])parts.push(syncStatusDetail(folder,props.syncStatus?.[account.id+'/'+folder]))
   return parts.join(' · ')
 }
 
 async function logout() {
+  clearMailboxClientCache()
   try {
     await $fetch('/api/auth/logout', { method: 'POST' })
   } catch {
@@ -293,6 +298,7 @@ async function logout() {
       >
         <Mail class="size-[15px] shrink-0" />
         <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">未读</span>
+        <span data-testid="byl-unread-total" class="ml-auto text-[11.5px] tabular-nums text-muted-foreground" :class="props.collapsed ? 'lg:hidden' : ''" :title="props.totalUnread === null ? '未读数量待核实' : '已核实未读数量'">{{ props.totalUnread ?? '—' }}</span>
       </button>
 
       <button
@@ -461,10 +467,13 @@ async function logout() {
               />
             </span>
             <span
-              class="min-w-0 flex-1 truncate text-[12.5px]"
+              class="min-w-0 flex-1 text-[12.5px]"
               :class="props.collapsed ? 'lg:hidden' : ''"
             >
-              {{ getAccountSidebarLabel(account) }}
+              <span class="block truncate">{{ getAccountSidebarLabel(account) }}</span>
+              <span v-if="account.bylSyncFolders?.length" class="block truncate text-[9px] leading-tight text-muted-foreground" :title="accountTooltip(account)" data-testid="byl-folder-sync-status">
+                <span v-for="(folder,i) in account.bylSyncFolders" :key="folder">{{ i ? ' · ' : '' }}{{ syncFolderLabel(folder) }} {{ syncStatusLabel(props.syncStatus?.[account.id+'/'+folder]) }}</span>
+              </span>
             </span>
             <AppTooltip
               v-if="hasAccountIssue(account) || needsOAuthReconnect(account)"
@@ -483,15 +492,16 @@ async function logout() {
               </span>
             </AppTooltip>
             <span
-              v-else-if="account.unreadCount"
+              v-else-if="account.bylUnreadAvailable !== false"
               class="text-[11px] tabular-nums text-muted-foreground"
               :class="props.collapsed ? 'lg:hidden' : ''"
             >
-              {{ account.unreadCount }}
+              {{ account.unreadCount ?? '—' }}
             </span>
           </button>
         </AppTooltip>
 
+        <div v-if="props.supportArchiveBusy" class="px-2 text-xs text-amber-700" role="status" data-testid="byl-support-archive-busy">Support 邮箱同步占用，暂不可读；总未读未知。</div>
         <div v-if="props.accounts.length && props.accountsError" class="px-2 text-xs text-amber-700" role="alert">邮箱刷新失败 <button type="button" class="underline" @click="emit('retryAccounts')">重试</button></div>
         <div
           v-if="!props.accounts.length"

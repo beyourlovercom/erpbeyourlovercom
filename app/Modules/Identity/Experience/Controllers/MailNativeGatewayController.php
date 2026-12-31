@@ -4,6 +4,7 @@ namespace App\Modules\Identity\Experience\Controllers;
 
 use App\Modules\Identity\Application\MailNativeBusiness;
 use App\Modules\Identity\Application\MailNativeCanonicalSender;
+use App\Modules\Identity\Application\MailNativeDetailTiming;
 use App\Modules\Identity\Application\MailNativeDrafts;
 use App\Modules\Identity\Application\MailNativeGretaAliasScope;
 use App\Modules\Identity\Application\MailNativeReadProjection;
@@ -170,6 +171,9 @@ final class MailNativeGatewayController
 
                 return $res;
             }
+            if ($method === 'GET' && preg_match('#\\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)/byl-business-overview\\z#D', $path, $overview)) {
+                return $this->json(app(MailNativeBusiness::class)->overview($actor, $overview[1]));
+            }
             if ($method === 'POST' && preg_match('#\\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~inbox)/byl-(orders|tickets)\\z#D', $path, $m)) {
                 if ($request->header('Origin') !== $origin || strlen($request->getContent()) > 16000) {
                     return $this->deny(403);
@@ -183,6 +187,11 @@ final class MailNativeGatewayController
                 abort_unless(config('mail-native.generic_send_enabled') === true, 403);
 
                 return app(MailNativeDrafts::class)->inline($actor, $inline[1], $inline[2]);
+            }
+            if ($method === 'GET' && preg_match('#\A/api/drafts/compose-token/([a-f0-9]{32})/([a-f0-9]{32})\z#D', $path, $tokenMatch)) {
+                abort_unless(config('mail-native.send_enabled') === true, 403);
+
+                return $this->json(app(MailNativeDrafts::class)->readComposeToken($actor, $tokenMatch[1], $tokenMatch[2]));
             }
             if ($path === '/api/drafts' || preg_match('#\A/api/drafts/([a-f0-9]{32})(?:/(send|recover|new))?\z#D', $path, $draftMatch)) {
                 if (config('mail-native.send_enabled') !== true) {
@@ -280,7 +289,7 @@ final class MailNativeGatewayController
                 return $this->json(['signatures' => $signatures]);
             }
             if ($path === '/api/accounts') {
-                return $this->json(['accounts' => $this->reader->accounts($actor)]);
+                return $this->json($this->reader->directory($actor));
             }
             if ($path === '/api/folders') {
                 return $this->json(['folders' => [['path' => 'inbox', 'name' => '收件箱', 'flags' => [], 'role' => 'inbox'], ['path' => 'sent', 'name' => '已发送', 'flags' => [], 'role' => 'sent']]]);
@@ -291,7 +300,11 @@ final class MailNativeGatewayController
                 return $this->json($this->reader->list($actor, $query));
             }
             if (preg_match('#\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~(?:inbox|sent))\z#D', $path, $m)) {
-                return $this->json($this->reader->detail($actor, $m[1]));
+                $timings = [];
+                $response = $this->json($this->reader->detail($actor, $m[1], $timings));
+                $header = MailNativeDetailTiming::header($timings);
+
+                return $header === '' ? $response : $response->header('Server-Timing', $header);
             }
             if (preg_match('#\\A/api/emails/([a-f0-9]{32}~[a-f0-9]{32}~(?:inbox|sent))/byl-conversation\\z#D', $path, $m)) {
                 parse_str(parse_url($uri, PHP_URL_QUERY) ?? '', $query);

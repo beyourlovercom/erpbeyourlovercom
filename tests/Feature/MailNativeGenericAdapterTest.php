@@ -129,4 +129,77 @@ final class MailNativeGenericAdapterTest extends TestCase
         }
         $this->assertSame(1, $submits);
     }
+
+    public function test_draft_profile_distinguishes_temporary_provider_failure_from_exact_denial(): void
+    {
+        $actor = User::factory()->create(['is_active' => true, 'permission_mode' => 'custom']);
+        $mb = str_repeat('a', 32);
+        config(['byl_mail_center.pilot' => true, 'byl_mail_center.workspace_pilot' => true,
+            'byl_mail_center.endpoint' => 'http://127.0.0.1:19876', 'byl_mail_center.signing_key' => base64_encode(str_repeat('x', 32)),
+            'mail-native.send_enabled' => true, 'mail-native.generic_send_enabled' => true, 'support_triage.mailbox' => str_repeat('b', 32)]);
+        $settings = 200;
+        $receipt = 200;
+        $grant = true;
+        $validMarker = true;
+        $calls = [];
+        Http::preventStrayRequests();
+        Http::fake(function ($r) use ($mb, &$settings, &$receipt, &$grant, &$validMarker, &$calls) {
+            $calls[] = $r->method();
+            if (str_ends_with($r->url(), '/settings')) {
+                return Http::response(['mailboxes' => [['id' => $mb, 'address' => 'personal@example.invalid', 'read' => true, 'send' => $grant, 'enabled' => true]]], $settings);
+            }
+            if (str_ends_with($r->url(), '/outbox/operations')) {
+                return Http::response(['operation_receipt' => $validMarker, 'version' => 1, 'items' => []], $receipt);
+            }
+
+            return Http::response([], 403);
+        });
+        $sender = app(MailNativeCanonicalSender::class);
+        $unavailable = function () use ($sender, $actor, $mb): void {
+            try {
+                $sender->genericProfile($actor, $mb, true);
+                $this->fail('temporary unavailable profile must not be described as permission denial');
+            } catch (HttpExceptionInterface $e) {
+                $this->assertSame(503, $e->getStatusCode());
+            }
+            $this->assertFalse($sender->allowed($actor, $mb));
+        };
+        $this->assertNotNull($sender->genericProfile($actor, $mb, true));
+        $settings = 503;
+        $unavailable();
+        $settings = 403;
+        $this->assertNull($sender->genericProfile($actor, $mb, true));
+        $settings = 200;
+        $grant = false;
+        $this->assertNull($sender->genericProfile($actor, $mb, true));
+        $grant = true;
+        $receipt = 503;
+        $unavailable();
+        $receipt = 404;
+        $unavailable();
+        $receipt = 403;
+        $this->assertNull($sender->genericProfile($actor, $mb, true));
+        $receipt = 200;
+        $validMarker = false;
+        $unavailable();
+        $validMarker = true;
+        $this->assertNotNull($sender->genericProfile($actor, $mb, true));
+        $drafts = app(MailNativeDrafts::class);
+        $payload = ['accountId' => $mb, 'kind' => 'compose', 'to' => '', 'subject' => 'Synthetic draft', 'bodyText' => 'Only local draft'];
+        $before = count($calls);
+        $draft = $drafts->save($actor, $payload)['draft'];
+        $this->assertCount($before + 3, $calls, 'One exact read directory + one settings/receipt profile, no duplicate profile');
+        $before = count($calls);
+        $updated = $drafts->save($actor, array_replace($payload, ['revision' => 0, 'bodyText' => 'Updated draft']), $draft['id'])['draft'];
+        $this->assertSame(1, $updated['revision']);
+        $this->assertCount($before + 3, $calls, 'Existing exact mailbox save does not repeat remote authority under row lock');
+        $receipt = 503;
+        try {
+            $drafts->save($actor, $payload);
+            $this->fail('unavailable receipt is not a permanent draft denial');
+        } catch (HttpExceptionInterface $e) {
+            $this->assertSame(503, $e->getStatusCode());
+        }
+        $this->assertSame(['GET'], array_values(array_unique($calls)));
+    }
 }

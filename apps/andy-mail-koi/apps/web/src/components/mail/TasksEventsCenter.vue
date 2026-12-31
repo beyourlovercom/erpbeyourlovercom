@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
 import {
   Calendar,
   CheckCircle2,
@@ -345,7 +346,7 @@ onMounted(() => {
                 <span>会议链接</span>
               </button>
               <a
-                :href="`/api/events/${ev.id}/ics`"
+                :href="vitaApiPath(`/api/events/${ev.id}/ics`)"
                 class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-xs text-foreground hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
               >
                 <Download class="size-3" />

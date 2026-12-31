@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import DOMPurify from 'dompurify'
+import { scopeStorageKey } from '~/lib/vita-scope'
+import { externalImageUrl, helperEnabled, loadExternalImage } from '~/lib/remote-image-helper'
+import { signatureIconData } from '../../../../../../../resources/js/Pages/Identity/Account/mailSignatureImages'
 import { linkifyElement } from '~/lib/linkify'
 import { useReadingPreferences } from '~/composables/useReadingPreferences'
 
@@ -8,10 +11,12 @@ const props = defineProps<{
   compact?: boolean
 }>()
 
-const isDark = useDark()
+const isDark = useDark({ storageKey: scopeStorageKey('vueuse-color-scheme') })
 const { resolvedBodyFontFamily } = useReadingPreferences()
 const host = ref<HTMLElement | null>(null)
 let shadowRoot: ShadowRoot | null = null
+let imageGeneration=new AbortController()
+let imageAttempts=0, imageBytes=0
 
 function safeFontFamily(value: string) {
   // 字体名来自用户设置并直接拼进 <style>，必须剔除可闭合标签或改写 CSS 的字符。
@@ -153,16 +158,28 @@ function enhanceImages(container: HTMLElement) {
 
 function renderEmailBody() {
   if (!host.value) return
+  imageGeneration.abort();imageGeneration=new AbortController();imageAttempts=0;imageBytes=0
   shadowRoot ||= host.value.attachShadow({ mode: 'open' })
   const fragment = DOMPurify.sanitize(props.html || '', {
     RETURN_DOM_FRAGMENT: true,
-    ADD_ATTR: ['target', 'rel', 'data-koi-blocked-image'],
+    ADD_ATTR: ['target', 'rel', 'data-koi-blocked-image', 'data-byl-signature-icon'],
     FORBID_TAGS: ['script','style','iframe','object','embed','form','svg','math','audio','video','source','link','meta','base'],
     FORBID_ATTR: ['srcset','background','ping','srcdoc','poster'],
   })
   // Never load resource URLs from received HTML, even same-origin paths. Only
   // inert raster bytes already validated by canonical MIME parsing are displayed.
   for(const element of fragment.querySelectorAll('*')){
+    // Use the exact previously validated company PNG bytes, never its remote
+    // URL. Unknown/non-image markers remain inert; arbitrary remote pictures
+    // continue to be blocked by the native CSP.
+    if(element.hasAttribute('data-byl-signature-icon')){
+      const marker=element.getAttribute('data-byl-signature-icon')||''
+      element.removeAttribute('data-byl-signature-icon')
+      if(element.tagName==='IMG'){
+        const data=signatureIconData(marker)
+        if(data)element.setAttribute('src',data)
+      }
+    }
     if(element.hasAttribute('src')){
       const src=element.getAttribute('src')||''
       if(element.tagName!=='IMG'||!/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(src)||src.length>350000)element.removeAttribute('src')
@@ -177,12 +194,36 @@ function renderEmailBody() {
   if (docEl instanceof HTMLElement) {
     // 顺序固定：先净化 → 再在已解析的 DOM 上补链接 → 最后增强图片/引用。
     linkifyElement(docEl)
+    if(helperEnabled){
+      const generation=imageGeneration
+      for(const marker of docEl.querySelectorAll<HTMLElement>('span[data-byl-remote-image]')){
+        const url=externalImageUrl(marker.getAttribute('data-byl-remote-image')||'')
+        marker.removeAttribute('data-byl-remote-image')
+        if(!url)continue
+        const button=document.createElement('button')
+        button.type='button';button.className='koi-quote-toggle';button.textContent='显示外部图片 ('+url.hostname+')'
+        marker.replaceChildren(button)
+        button.addEventListener('click',async()=>{
+          if(generation.signal.aborted||imageAttempts>=8||imageBytes>=1048576){button.textContent='图片加载上限';button.disabled=true;return}
+          imageAttempts++;button.disabled=true;button.textContent='正在加载外部图片…'
+          const data=await loadExternalImage(url,generation.signal)
+          if(generation.signal.aborted||!marker.isConnected)return
+          // Conservative base64 length bound; never exceed the aggregate byte budget.
+          const bytes=data?Math.ceil(data.slice(data.indexOf(',')+1).length*3/4):0
+          if(!data||imageBytes+bytes>1048576){button.textContent='外部图片不可用（来源限制或超限）';return}
+          imageBytes+=bytes
+          const img=document.createElement('img');img.alt='外部图片';img.src=data
+          marker.replaceChildren(img)
+        },{once:true})
+      }
+    }
     enhanceImages(docEl)
     enhanceQuotedBlocks(docEl)
   }
 }
 
 onMounted(renderEmailBody)
+onBeforeUnmount(()=>imageGeneration.abort())
 watch([() => props.html, isDark, resolvedBodyFontFamily], renderEmailBody)
 </script>
 

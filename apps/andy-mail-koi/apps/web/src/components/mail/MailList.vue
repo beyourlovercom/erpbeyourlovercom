@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { scopeStorageKey } from '~/lib/vita-scope'
 import BylSentReceipts from "./BylSentReceipts.vue"
+import VitaLocalSent from "./VitaLocalSent.vue"
+import {vitaScoped} from "~/lib/vita-scope"
 
 import {
   AlignJustify,
@@ -68,11 +71,13 @@ type SenderGroupItem = {
 const props = defineProps<{
   accounts: AccountSummary[]
   viewTitle: string
+  partialSupportList?: boolean
   mailboxView: 'new' | 'all' | 'history' | 'starred' | 'sent' | 'archive'
   folders: FolderItem[]
   dedicatedAgentAccounts: AccountSummary[]
   visibleEmails: EmailListItem[]
   selectedEmailId: string | null
+  selectedAccountId?:string|null
   selectedBatchEmailIds: Set<string>
   accountsPending: boolean
   emailsPending: boolean
@@ -92,6 +97,18 @@ const props = defineProps<{
 const selectedFolder = defineModel<string>('selectedFolder', { required: true })
 const searchInput = defineModel<string>('searchInput', { required: true })
 const advancedFilters = defineModel<AdvancedFilters>('advancedFilters', { required: true })
+const receiptSearchContext=computed(()=>{
+  const filters=advancedFilters.value
+  return [searchInput.value.trim(),filters.from,filters.to,filters.subject,filters.dateFrom,filters.dateTo,filters.hasAttachment].filter(v=>v&&v!=='all').join('\u0000')
+})
+
+const searchScopeHint=computed(()=>{
+  const account=props.mailboxView==='history'?props.selectedAccountId:advancedFilters.value.accountId
+  const scoped=props.accounts.filter(a=>a.access?.canRead===true&&(!account||account==='all'||account===a.id))
+  if(scoped.length===1&&scoped[0]?.bylSearchScope==='preview_inbox')return '此发件身份仅查询已同步收件预览，不包含已发送原件、附件文件或发件回执。'
+  if(scoped.length===1&&scoped[0]?.bylSearchScope==='preview_folder')return '此委派邮箱仅搜索当前文件夹已同步预览；收件与已发送需分别搜索，不含附件文件或回执。'
+  return '搜索已同步原邮件正文索引；不含附件文件及未归档的发件回执。'+(scoped.some(a=>a.bylSearchScope==='preview_folder'||a.bylSearchScope==='preview_inbox')?' 部分委派身份仅搜索已同步预览。':'')
+})
 const agentQueueFilters = defineModel<{
   status: 'all' | 'open' | 'in_progress' | 'waiting' | 'closed'
   assignee: string
@@ -101,6 +118,7 @@ const agentQueueFilters = defineModel<{
 
 const emit = defineEmits<{
   openReceiptOriginal:[id:string]
+  searchAllOriginals:[]
   selectEmail: [email: EmailListItem]
   toggleBatchEmail: [email: EmailListItem]
   clearBatchSelection: []
@@ -229,7 +247,7 @@ const showBatchAgentDrawer = ref(false)
 type MailListDensity = 'comfortable' | 'compact'
 const DENSITY_STORAGE_KEY = 'koi:mail-list-density'
 const listDensity = ref<MailListDensity>(
-  typeof window !== 'undefined' && localStorage.getItem(DENSITY_STORAGE_KEY) === 'compact'
+  typeof window !== 'undefined' && localStorage.getItem(scopeStorageKey(DENSITY_STORAGE_KEY)) === 'compact'
     ? 'compact'
     : 'comfortable',
 )
@@ -242,7 +260,7 @@ function cycleListDensity() {
   const next: MailListDensity = listDensity.value === 'comfortable' ? 'compact' : 'comfortable'
   listDensity.value = next
   if (typeof window !== 'undefined') {
-    try { localStorage.setItem(DENSITY_STORAGE_KEY, next) } catch {}
+    try { localStorage.setItem(scopeStorageKey(DENSITY_STORAGE_KEY), next) } catch {}
   }
 }
 
@@ -393,7 +411,7 @@ const SENDER_TRANSLATE_STORAGE_KEY = 'koi:sender-translate-langs'
 function getRememberedSenderTranslateLang(fromAddress?: string | null): string {
   if (!fromAddress || typeof window === 'undefined') return ''
   try {
-    const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
+    const map = JSON.parse(localStorage.getItem(scopeStorageKey(SENDER_TRANSLATE_STORAGE_KEY)) || '{}') as Record<string, string>
     return map[fromAddress.toLowerCase()] || ''
   } catch {
     return ''
@@ -403,9 +421,9 @@ function getRememberedSenderTranslateLang(fromAddress?: string | null): string {
 function triggerContextTranslate(email: EmailListItem, lang: string) {
   if (email.fromAddress && typeof window !== 'undefined') {
     try {
-      const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
+      const map = JSON.parse(localStorage.getItem(scopeStorageKey(SENDER_TRANSLATE_STORAGE_KEY)) || '{}') as Record<string, string>
       map[email.fromAddress.toLowerCase()] = lang
-      localStorage.setItem(SENDER_TRANSLATE_STORAGE_KEY, JSON.stringify(map))
+      localStorage.setItem(scopeStorageKey(SENDER_TRANSLATE_STORAGE_KEY), JSON.stringify(map))
     } catch {
       // ignore
     }
@@ -709,6 +727,7 @@ function cleanSenderSnippet(snippet?: string | null) {
             </button>
           </AppTooltip>
           <h2 class="truncate text-[16px] font-semibold tracking-tight text-foreground">{{ viewTitle }}</h2>
+          <span v-if="props.partialSupportList" class="min-w-0 truncate text-[11px] text-amber-700" role="status" title="本次列表暂不含 Support 邮件" data-testid="byl-partial-support-list">结果不完整</span>
         </div>
 
         <div class="flex shrink-0 items-center gap-0.5">
@@ -726,7 +745,7 @@ function cleanSenderSnippet(snippet?: string | null) {
             <button
               type="button"
               class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-45 dark:hover:bg-white/[0.06]"
-              :disabled="props.isMarkingAllRead"
+              :disabled="props.isMarkingAllRead || props.partialSupportList"
               aria-label="全部标为已读"
               @click="emit('markAllRead')"
             >
@@ -1071,11 +1090,14 @@ function cleanSenderSnippet(snippet?: string | null) {
       </div>
 
       <ScrollArea class="min-h-0 flex-1">
-        <BylSentReceipts v-if="mailboxView === 'sent'" :accounts="accounts" @open="emit('openReceiptOriginal',$event)" />
+        <div class="flex flex-col">
+        <VitaLocalSent v-if="vitaScoped&&mailboxView==='sent'&&(!receiptSearchContext||receiptSearchContext===searchInput.trim())" class="order-0" :query="searchInput" :remote-ids="visibleEmails.map(e=>e.messageId||'')" />
+        <BylSentReceipts v-if="mailboxView === 'sent'" :class="receiptSearchContext?'order-2':'order-0'" :accounts="accounts" :account-scope="advancedFilters.accountId" :search-context="receiptSearchContext" @open="emit('openReceiptOriginal',$event)" />
       <div
-        class="flex flex-col gap-1 px-2.5 pt-1.5"
+        class="order-1 flex flex-col gap-1 px-2.5 pt-1.5"
         :class="props.selectedBatchEmailIds.size ? 'pb-20' : 'pb-3'"
       >
+        <p v-if="receiptSearchContext" class="px-2 py-1 text-[11px] text-muted-foreground">{{searchScopeHint}}</p>
         <!-- Sender Grouped View (Layer 1) -->
         <template v-if="props.groupBySender && !props.selectedSenderAddress">
           <div v-if="props.senderGroupsPending && !(props.senderGroups?.length)" class="grid gap-1.5">
@@ -1162,8 +1184,9 @@ function cleanSenderSnippet(snippet?: string | null) {
             <Inbox class="mb-3 size-7 stroke-[1.5] text-muted-foreground/70" />
             <div class="text-[13px] font-medium text-foreground">这里很安静</div>
             <p class="mt-1 text-pretty text-xs text-muted-foreground">
-              {{ mailboxView === 'history' ? '当前邮箱或文件夹里暂无历史邮件。' : mailboxView === 'sent' ? '尚未同步到已发送邮件。' : mailboxView === 'archive' ? '暂无已归档的邮件。' : '当前视图暂无可展示的邮件。' }}
+              {{ mailboxView === 'history' ? '当前邮箱或文件夹里暂无历史邮件。' : mailboxView === 'sent' ? (receiptSearchContext?'未找到匹配的已同步原邮件；操作回执不计入搜索。':'尚未同步到已发送邮件。') : mailboxView === 'archive' ? '暂无已归档的邮件。' : '当前视图暂无可展示的邮件。' }}
             </p>
+            <button v-if="mailboxView==='sent'&&receiptSearchContext" type="button" class="mt-3 rounded-lg border border-border/70 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted" @click="emit('searchAllOriginals')">在全部邮件中搜索</button>
           </div>
 
           <!-- Timeline-interleaved Rollup Bundles + Regular Emails -->
@@ -1403,6 +1426,7 @@ function cleanSenderSnippet(snippet?: string | null) {
             >
               加载更多邮件
             </button>
+            <span v-else-if="props.partialSupportList" class="px-3 text-center text-amber-700">本次列表暂不含 Support 邮件，结果不完整。</span>
             <span v-else-if="props.loadedEmailCapReached" class="px-3 text-center text-muted-foreground/70">
               已加载前 {{ visibleEmails.length }} 封邮件，请用搜索或筛选缩小范围
             </span>
@@ -1411,6 +1435,7 @@ function cleanSenderSnippet(snippet?: string | null) {
             </span>
           </div>
         </template>
+      </div>
       </div>
     </ScrollArea>
     </div>

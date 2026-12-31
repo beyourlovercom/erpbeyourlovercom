@@ -1,3 +1,4 @@
+import { vitaApiPath, vitaPagePath } from '~/lib/vita-scope'
 import { getCurrentScope, isRef, onScopeDispose, ref, toValue, watch, type Ref } from 'vue'
 
 // Temporary migration bridge for the former Nuxt SPA code.
@@ -151,7 +152,7 @@ export async function $fetch<T = unknown>(request: string | URL | Request, optio
 
   let response: Response
   try {
-    response = await fetch(url, init)
+    response = await fetch(vitaApiPath(url), init)
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('请求超时，请稍后重试')
@@ -166,7 +167,7 @@ export async function $fetch<T = unknown>(request: string | URL | Request, optio
     : await response.text()
 
   if (!response.ok) {
-    if (response.status === 401 && !window.location.pathname.startsWith('/login')) window.location.replace('/login')
+    if (response.status === 401 && !window.location.pathname.startsWith(vitaPagePath('/login'))) window.location.replace(vitaPagePath('/login'))
     throw createFetchError(response, payload)
   }
 

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
+import CopyEmail from "./CopyEmail.vue"
 import { PanelRightClose, PanelRightOpen } from "lucide-vue-next"
 
 import BylConversation from './BylConversation.vue'
@@ -18,6 +20,7 @@ import {
   Download,
   Eye,
   GripHorizontal,
+  Forward,
   HelpCircle,
   KeyRound,
   Languages,
@@ -28,6 +31,7 @@ import {
   Paperclip,
   Plus,
   Reply,
+  ReplyAll,
   Search,
   ShieldAlert,
   Sparkles,
@@ -40,6 +44,7 @@ import type { UserLabelItem } from '~/composables/useMailbox'
 import { formatAttachmentSize, formatEmailDate, getErrorMessage } from '~/composables/useMailFormatters'
 import { useReadingPreferences } from '~/composables/useReadingPreferences'
 import { showToast } from '~/composables/useToast'
+import { canonicalReplyAll, hasAdditionalReplyRecipients } from '~/lib/reply-all'
 import type { AccountSummary, EmailDetail, EmailListItem, TicketHistoryItem } from '~/types/mail'
 import {
   attachmentDownloadConfirmationReasons,
@@ -62,6 +67,9 @@ const props = defineProps<{
   ticketHistory: TicketHistoryItem[]
   selectedAccount: AccountSummary | null
   detailPending: boolean
+  detailVerified: boolean
+  detailError?: boolean
+  cachedBodyPreview?: string
   emailBodyHtml: string
   hasRemoteImages: boolean
   loadsRemoteImages: boolean
@@ -473,7 +481,7 @@ function addAndApplyNewLabel() {
 
 const replyExpanded = ref(false)
 const quickReplyText = ref('')
-type NativeDraft = { id:string, revision:number, sourceNativeId?:string, kind?:'compose'|'reply'|'forward', bodyText?:string, bodyHtml?:string, quoteText?:string, quoteHtml?:string, sendState?:string }
+type NativeDraft = { id:string, revision:number, sourceNativeId?:string, kind?:'compose'|'reply'|'forward', to?:string, cc?:string, bcc?:string, bodyText?:string, bodyHtml?:string, quoteText?:string, quoteHtml?:string, sendState?:string }
 const nativeDraft=ref<NativeDraft|null>(null)
 const draftNotice=ref('')
 let draftEpoch=0
@@ -483,46 +491,71 @@ let pendingSave: (()=>void)|null=null
 let draftLoaded=false
 const nativeRouter=useRouter()
 const nativeRoute=useRoute()
+const canUseMailActions=computed(()=>{const e=props.selectedEmail,a=props.selectedAccount;return !!(e&&a&&a.id===e.accountId&&a.access?.canSend===true&&e.id.endsWith('~inbox')&&'bodyText' in e&&props.detailVerified&&!props.detailPending)})
+const currentReplyTarget=computed(()=>{const e=props.selectedEmail;return e&&'bylReplyTarget' in e?e.bylReplyTarget:null})
+const canForward=computed(()=>canUseMailActions.value&&!props.selectedAccount?.bylComposeCapabilities?.aliasOnly)
+const replyAllPlan=computed(()=>canUseMailActions.value?canonicalReplyAll(props.selectedEmail as EmailDetail|null,props.selectedAccount):null)
+const protectedReplyDraft=computed(()=>hasAdditionalReplyRecipients(nativeDraft.value,currentReplyTarget.value))
+async function openReplyAll(){
+  const source=props.selectedEmail
+  if(!source||!replyAllPlan.value)return
+  await flushDraft()
+  if(props.selectedEmail?.id!==source.id||!replyAllPlan.value)return
+  void nativeRouter.push({name:'compose',query:{replyAllTo:source.id,returnTo:nativeRoute.fullPath}})
+}
 async function openForward(){
   const source=props.selectedEmail
-  if(!source||props.selectedAccount?.access?.canSend!==true||props.selectedAccount?.bylComposeCapabilities?.aliasOnly||!source.id.endsWith('~inbox')||!('bodyText' in source))return
+  if(!source||!canForward.value)return
   await flushDraft()
-  if(props.selectedEmail?.id!==source.id)return
+  if(props.selectedEmail?.id!==source.id||!canForward.value)return
   void nativeRouter.push({name:'compose',query:{forwardTo:source.id,returnTo:nativeRoute.fullPath}})
 }
-const currentReplyTarget=computed(()=>{const e=props.selectedEmail;return e&&'bylReplyTarget' in e?e.bylReplyTarget:null})
+async function openManualReply(){
+  const source=props.selectedEmail
+  if(!source||!canUseMailActions.value||currentReplyTarget.value)return
+  await flushDraft()
+  if(props.selectedEmail?.id!==source.id||!canUseMailActions.value||currentReplyTarget.value)return
+  void nativeRouter.push({name:'compose',query:{accountId:source.accountId,manualReply:'1',returnTo:nativeRoute.fullPath}})
+}
 function flushDraft(){
   if(draftTimer)clearTimeout(draftTimer)
   pendingSave?.();pendingSave=null
   return pendingDraftSave
 }
 async function loadNativeDraft(){
-  const source=props.selectedEmail?.id, epoch=++draftEpoch
+  const source=props.selectedEmail?.id, target=currentReplyTarget.value, epoch=++draftEpoch
   draftLoaded=false;nativeDraft.value=null;draftNotice.value=''
-  if(!source||!currentReplyTarget.value||props.selectedAccount?.access?.canSend!==true)return
+  if(!props.detailVerified||!source||!target||props.selectedAccount?.access?.canSend!==true)return
   try{
     const res=await $fetch<{drafts:NativeDraft[]}>('/api/drafts')
-    if(epoch!==draftEpoch||source!==props.selectedEmail?.id)return
+    if(epoch!==draftEpoch||source!==props.selectedEmail?.id||target!==currentReplyTarget.value||!props.detailVerified)return
     nativeDraft.value=res.drafts.find(d=>d.sourceNativeId===source&&(d.kind??'reply')==='reply')??null
     quickReplyText.value=nativeDraft.value?.bodyText||''
     if(quickReplyText.value)replyExpanded.value=true
     if(nativeDraft.value?.sendState==='accepted')draftNotice.value='原回复已受理；再次回复需明确新建。'
     if(nativeDraft.value?.sendState==='uncertain'||nativeDraft.value?.sendState==='pending')draftNotice.value='发送待核实，点击发送将仅查原编号。'
     if(nativeDraft.value?.sendState==='failed')draftNotice.value='原回复明确失败，可以明确新建一次操作。'
+    if(protectedReplyDraft.value)draftNotice.value='已有多收件人或密送草稿，请打开完整编辑器核对。快捷回复不会修改或发送它。'
     await nextTick()
     draftLoaded=true
   }catch{if(epoch===draftEpoch)draftNotice.value='草稿服务不可用，请勿在未保存时切换页面。'}
 }
-watch(()=>[props.selectedEmail?.id,currentReplyTarget.value,props.selectedAccount?.access?.canSend],()=>{void flushDraft();void loadNativeDraft()})
+watch(()=>[props.selectedEmail?.id,currentReplyTarget.value,props.selectedAccount?.access?.canSend,props.detailVerified] as const,(next,previous)=>{
+  const changed=!previous||next[0]!==previous[0]||next[1]!==previous[1]||next[2]!==previous[2]
+  if(changed){void flushDraft();draftEpoch++;draftLoaded=false;nativeDraft.value=null;draftNotice.value=''}
+  // A same-source revalidation/hidden-tab interval must not reload or erase an active draft.
+  if(next[3]&&(changed||!draftLoaded))void loadNativeDraft()
+  if(!props.detailPending&&!currentReplyTarget.value&&changed)replyExpanded.value=false
+})
 watch(quickReplyText,(text)=>{
-  if(!draftLoaded||!text.trim()||props.selectedAccount?.access?.canSend!==true||!currentReplyTarget.value||nativeDraft.value?.sendState&&nativeDraft.value.sendState!=='draft'||isSendingQuickReply.value)return
-  const source=props.selectedEmail!, target=currentReplyTarget.value, epoch=draftEpoch
+  if(!props.detailVerified||!draftLoaded||protectedReplyDraft.value||!text.trim()||props.selectedAccount?.access?.canSend!==true||!currentReplyTarget.value||nativeDraft.value?.sendState&&nativeDraft.value.sendState!=='draft'||isSendingQuickReply.value)return
+  const source=props.selectedEmail!, target=currentReplyTarget.value, epoch=draftEpoch, capturedDraft=nativeDraft.value
   const subject=/^re:/i.test(source.subject||'')?source.subject:'Re: '+(source.subject||'(无主题)')
   if(draftTimer)clearTimeout(draftTimer)
   pendingSave=()=>{
     pendingDraftSave=pendingDraftSave.then(async()=>{
       try{
-        const draft=epoch===draftEpoch?nativeDraft.value:null
+        const draft=epoch===draftEpoch?nativeDraft.value:capturedDraft
         const res=await $fetch<{draft:NativeDraft}>(draft?'/api/drafts/'+draft.id:'/api/drafts',{method:draft?'PATCH':'POST',body:{
           accountId:source.accountId,sourceNativeId:source.id,to:target,subject,bodyText:text,bodyHtml:'',quoteHtml:draft?.quoteHtml||'',quoteText:draft?.quoteText||'',revision:draft?.revision,
         }})
@@ -534,7 +567,7 @@ watch(quickReplyText,(text)=>{
 })
 async function newNativeReply(){
   const draft=nativeDraft.value
-  if(!draft||!['accepted','failed'].includes(draft.sendState||''))return
+  if(!props.detailVerified||!draft||protectedReplyDraft.value||!['accepted','failed'].includes(draft.sendState||''))return
   try{
     const res=await $fetch<{draft:NativeDraft}>('/api/drafts/'+draft.id+'/new',{method:'POST',body:{revision:draft.revision,confirmed:true}})
     nativeDraft.value=res.draft;quickReplyText.value=res.draft.bodyText||'';replyExpanded.value=true;draftNotice.value='新草稿已创建，尚未发送。'
@@ -707,7 +740,9 @@ watch(() => props.selectedEmail, (email,previous) => {
 }, { immediate: true })
 
 function expandQuickReply(prefill = '') {
-  if (!props.selectedEmail||props.selectedAccount?.access?.canSend!==true) return
+  if (!canUseMailActions.value) return
+  if (!currentReplyTarget.value) { void openManualReply(); return }
+  if (protectedReplyDraft.value) { void flushDraft().then(()=>emit('reply')); return }
   replyExpanded.value = true
   if (prefill) {
     quickReplyText.value = prefill
@@ -719,7 +754,7 @@ function expandQuickReply(prefill = '') {
 
 async function submitQuickReply() {
   const text = quickReplyText.value.trim()
-  if (!text || isSendingQuickReply.value || !props.onQuickReply || props.detailPending || !props.selectedEmail?.id || !currentReplyTarget.value) return
+  if (!text || isSendingQuickReply.value || !props.onQuickReply || protectedReplyDraft.value || !canUseMailActions.value || !props.selectedEmail?.id || !currentReplyTarget.value) return
   const sourceId=props.selectedEmail.id, recipient=currentReplyTarget.value
   isSendingQuickReply.value = true
   try {
@@ -858,7 +893,7 @@ const pendingDownloadReasons = computed(() => {
 })
 
 function openPreviewAttachment(attachment: MailAttachmentItem) {
-  if (!attachment.id || !canPreviewAttachment(attachment)) return
+  if (!props.detailVerified || !attachment.id || !canPreviewAttachment(attachment)) return
   attachmentActionError.value = ''
   previewAttachment.value = attachment
   previewLoading.value = true
@@ -870,7 +905,7 @@ function closePreviewAttachment() {
 }
 
 function prepareAttachmentDownload(attachment: MailAttachmentItem) {
-  if (!attachment.id || !attachment.downloadable) return
+  if (!props.detailVerified || !attachment.id || !attachment.downloadable) return
   attachmentActionError.value = ''
   if (attachmentNeedsDownloadConfirmation(attachment)) {
     pendingDownload.value = { type: 'single', attachment }
@@ -880,7 +915,7 @@ function prepareAttachmentDownload(attachment: MailAttachmentItem) {
 }
 
 function prepareDownloadAll() {
-  if (!props.selectedEmail?.id) return
+  if (!props.detailVerified || !props.selectedEmail?.id) return
   attachmentActionError.value = ''
   if (downloadAllNeedsConfirmation.value || downloadAllSkippedCount.value) {
     pendingDownload.value = { type: 'all' }
@@ -892,7 +927,7 @@ function prepareDownloadAll() {
 async function confirmPendingDownload() {
   const pending = pendingDownload.value
   pendingDownload.value = null
-  if (!pending) return
+  if (!props.detailVerified || !pending) return
   if (pending.type === 'single' && pending.attachment) {
     await downloadAttachment(pending.attachment)
     return
@@ -901,7 +936,7 @@ async function confirmPendingDownload() {
 }
 
 async function downloadAttachment(attachment: MailAttachmentItem) {
-  if (!attachment.id) return
+  if (!props.detailVerified || !attachment.id) return
   downloadingKey.value = attachment.id
   try {
     await downloadBlob(`/api/attachments/${attachment.id}`, attachment.filename || 'attachment')
@@ -913,7 +948,7 @@ async function downloadAttachment(attachment: MailAttachmentItem) {
 }
 
 async function downloadAllAttachments() {
-  if (!props.selectedEmail?.id) return
+  if (!props.detailVerified || !props.selectedEmail?.id) return
   downloadingKey.value = 'all'
   try {
     await downloadBlob(`/api/emails/${props.selectedEmail.id}/attachments/download-all`, `attachments-${props.selectedEmail.id}.zip`)
@@ -925,13 +960,16 @@ async function downloadAllAttachments() {
 }
 
 async function downloadBlob(url: string, fallbackFilename: string) {
-  const response = await fetch(url, { credentials: 'include' })
+  const source=props.selectedEmail?.id
+  if(!props.detailVerified||!source)return
+  const response = await fetch(vitaApiPath(url), { credentials: 'include' })
   if (!response.ok) {
     const text = await response.text().catch(() => '')
     throw new Error(parseDownloadError(text) || `下载失败：HTTP ${response.status}`)
   }
 
   const blob = await response.blob()
+  if(!props.detailVerified||props.selectedEmail?.id!==source)return
   const objectUrl = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = objectUrl
@@ -1321,6 +1359,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
     aiAttachmentLoading.value = false
   }
 }
+watch(()=>props.detailVerified,verified=>{if(!verified){closePreviewAttachment();pendingDownload.value=null;aiAttachmentTarget.value=null;unsubscribeModalOpen.value=false;translateMenuOpen.value=false;snoozeMenuOpen.value=false}},{flush:'sync'})
 </script>
 
 <template>
@@ -1344,7 +1383,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               type="button"
               class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               aria-label="归档"
-              :disabled="!props.selectedEmail"
+              :disabled="!props.detailVerified || !props.selectedEmail"
               @click="emit('archive')"
             >
               <Archive class="size-4" />
@@ -1355,7 +1394,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               type="button"
               class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-600 disabled:opacity-40"
               aria-label="删除"
-              :disabled="!props.selectedEmail"
+              :disabled="!props.detailVerified || !props.selectedEmail"
               @click="emit('delete')"
             >
               <Trash2 class="size-4" />
@@ -1366,7 +1405,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               type="button"
               class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               :aria-label="props.selectedEmail?.isRead ? '标为未读' : '已标为未读'"
-              :disabled="!props.selectedEmail?.isRead"
+              :disabled="!props.detailVerified || !props.selectedEmail?.isRead"
               @click="emit('markUnread')"
             >
               <Mail v-if="props.selectedEmail?.isRead" class="size-4" />
@@ -1381,26 +1420,36 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               type="button"
               class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               :aria-label="props.selectedEmail?.isFlagged ? '取消星标' : '星标'"
-              :disabled="!props.selectedEmail"
+              :disabled="!props.detailVerified || !props.selectedEmail"
               @click="emit('toggleFlag')"
             >
               <Star class="size-4" :class="props.selectedEmail?.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
             </button>
           </AppTooltip>
-          <AppTooltip content="快捷回复 (R)">
+          <AppTooltip :content="currentReplyTarget ? '快捷回复 (R)' : canUseMailActions ? '回复地址待核对，手动写新邮件 (R)' : '当前邮件不可回复'">
             <button
               type="button"
               class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               aria-label="回复"
-              :disabled="!props.selectedEmail"
+              :disabled="!canUseMailActions"
               @click="expandQuickReply()"
             >
               <Reply class="size-4" />
             </button>
           </AppTooltip>
-          <AppTooltip v-if="props.selectedEmail" content="导出 .eml 原文">
+          <AppTooltip v-if="replyAllPlan" content="回复全部">
+            <button type="button" class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]" aria-label="回复全部" @click="openReplyAll">
+              <ReplyAll class="size-4" />
+            </button>
+          </AppTooltip>
+          <AppTooltip v-if="canForward" content="转发原邮件">
+            <button type="button" class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]" aria-label="转发原邮件" @click="openForward">
+              <Forward class="size-4" />
+            </button>
+          </AppTooltip>
+          <AppTooltip v-if="props.detailVerified && props.selectedEmail" content="导出 .eml 原文">
             <a
-              :href="`/api/emails/${props.selectedEmail.id}/eml`"
+              :href="vitaApiPath(`/api/emails/${props.selectedEmail.id}/eml`)"
               download
               class="byl-toolbar-action inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
               aria-label="导出 .eml"
@@ -1416,7 +1465,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           type="button"
           class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
           title="AI 总结邮件"
-          :disabled="!props.selectedEmail || aiSummaryLoading"
+          :disabled="!props.detailVerified || !props.selectedEmail || aiSummaryLoading"
           @click="runAiSummarize"
         >
           <Loader2 v-if="aiSummaryLoading" class="size-3.5 shrink-0 animate-spin" />
@@ -1428,7 +1477,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             type="button"
             class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
             :class="translateMenuOpen || aiTranslation ? 'bg-black/[0.05] text-foreground dark:bg-white/[0.08]' : ''"
-            :disabled="!props.selectedEmail || aiTranslateLoading"
+            :disabled="!props.detailVerified || !props.selectedEmail || aiTranslateLoading"
             @click="translateMenuOpen = !translateMenuOpen"
           >
             <Loader2 v-if="aiTranslateLoading" class="size-3.5 shrink-0 animate-spin" />
@@ -1438,7 +1487,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           </button>
 
           <div
-            v-if="translateMenuOpen"
+            v-if="props.detailVerified && translateMenuOpen"
             class="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-border bg-[var(--koi-sheet)] p-1.5 shadow-[var(--koi-shadow-float)]"
           >
             <div class="px-2 py-1 text-[10.5px] text-muted-foreground">
@@ -1474,7 +1523,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <button
             type="button"
             class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
-            :disabled="!props.selectedEmail || isExtractingTasks"
+            :disabled="!props.detailVerified || !props.selectedEmail || isExtractingTasks"
             aria-label="提取待办与日程" @click="runExtractTasksEvents(false)"
           >
             <Loader2 v-if="isExtractingTasks" class="size-3.5 shrink-0 animate-spin" />
@@ -1488,7 +1537,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <button
               type="button"
               class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
-              :disabled="!props.selectedEmail"
+              :disabled="!props.detailVerified || !props.selectedEmail"
               aria-label="稍后提醒" @click="snoozeMenuOpen = !snoozeMenuOpen"
             >
               <Clock class="size-3.5 shrink-0" />
@@ -1496,7 +1545,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             </button>
           </AppTooltip>
           <div
-            v-if="snoozeMenuOpen"
+            v-if="props.detailVerified && snoozeMenuOpen"
             class="absolute left-0 top-full z-30 mt-1 w-40 rounded-xl border border-border/80 bg-popover p-1 text-xs text-popover-foreground shadow-[0_12px_32px_rgba(24,24,27,0.16)]"
           >
             <button type="button" class="flex w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-accent" @click="applySnoozePreset('3h')">3 小时后</button>
@@ -1505,7 +1554,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <button v-if="detailMeta?.snoozedUntil" type="button" class="flex w-full rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-red-500/10" @click="applySnoozePreset('clear')">取消稍后提醒</button>
           </div>
         </div>
-        <AppTooltip v-if="props.businessAvailable" :content="props.businessExpanded ? '向右折叠业务面板' : '展开关联订单和工单'">
+        <AppTooltip v-if="props.detailVerified && props.businessAvailable" :content="props.businessExpanded ? '向右折叠业务面板' : '展开关联订单和工单'">
           <button type="button" data-testid="byl-business-toggle" class="byl-toolbar-action inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground" :aria-label="props.businessExpanded ? '向右折叠业务面板' : '展开关联订单和工单'" :aria-expanded="props.businessExpanded" @click="emit('toggleBusiness')">
             <PanelRightClose v-if="props.businessExpanded" class="size-4 shrink-0" />
             <PanelRightOpen v-else class="size-4 shrink-0" />
@@ -1549,7 +1598,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
       leave-to-class="-translate-y-2 opacity-0 scale-95"
     >
       <div
-        v-if="aiSummary || aiSummaryError"
+        v-if="props.detailVerified && (aiSummary || aiSummaryError)"
         class="pointer-events-auto absolute right-3 top-[60px] z-30 max-w-[calc(100%-1.5rem)] lg:right-5"
         :style="{ transform: `translate3d(${summaryPos.x}px, ${summaryPos.y}px, 0)` }"
       >
@@ -1640,8 +1689,13 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
       </div>
 
       <ScrollArea class="min-h-0 flex-1">
+        <div v-if="!props.detailVerified && props.cachedBodyPreview" class="mx-auto max-w-[700px] px-5 pt-6 lg:px-8 lg:pt-9" data-testid="byl-inert-body-preview">
+          <p class="mb-4 text-xs text-muted-foreground" role="status">最近查看的正文预览，正在重新核实原件…</p>
+          <!-- Sanitized structure with no attributes, URLs, media, scripts or actionable controls. -->
+          <div class="byl-inert-preview-body text-[15px] leading-relaxed break-words text-foreground" inert v-html="props.cachedBodyPreview"></div>
+        </div>
         <div
-          v-if="props.selectedEmail"
+          v-else-if="props.detailVerified && props.selectedEmail"
           class="mx-auto max-w-[700px] px-5 pt-6 transition-[max-width,padding] duration-200 lg:px-8 lg:pt-9"
           :class="[
             replyExpanded ? 'pb-6 lg:pb-[260px]' : 'pb-10 lg:pb-28',
@@ -1660,24 +1714,16 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <!-- Clean Sender Metadata Row -->
         <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div ref="senderPopoverHostRef" class="relative flex min-w-0 items-center">
-            <button
-              type="button"
-              class="-ml-1.5 flex min-w-0 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
-              @click="toggleSenderPopover"
-            >
-              <div class="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white" :class="senderAvatarClass()">
-                {{ avatarLabel() }}
-              </div>
+            <div class="-ml-1.5 flex min-w-0 items-center gap-3 rounded-xl px-1.5 py-1 text-left">
+              <button type="button" class="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white" :class="senderAvatarClass()" aria-label="查看发件人详情" @click="toggleSenderPopover">{{ avatarLabel() }}</button>
               <div class="min-w-0">
-                <div class="truncate text-[13.5px] font-semibold text-foreground">
-                  {{ props.selectedEmail.fromName ?? props.selectedEmail.fromAddress }}
-                </div>
-                <div class="mt-0.5 truncate text-xs text-muted-foreground">
-                  {{ props.selectedEmail.fromAddress }}
-                  <span class="opacity-70"> · 发至 {{ props.selectedEmail.account?.email ?? props.selectedAccount?.email }}</span>
+                <button type="button" class="block max-w-full truncate text-left text-[13.5px] font-semibold text-foreground hover:underline" @click="toggleSenderPopover">{{ props.selectedEmail.fromName ?? props.selectedEmail.fromAddress }}</button>
+                <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                  <CopyEmail :email="props.selectedEmail.fromAddress"/>
+                  <span class="opacity-70">· 发至</span><CopyEmail :email="props.selectedEmail.account?.email ?? props.selectedAccount?.email"/>
                 </div>
               </div>
-            </button>
+            </div>
 
             <!-- Sender Quick Action & AI Policy Popover -->
             <div
@@ -1691,7 +1737,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                     {{ props.selectedEmail.fromName || props.selectedEmail.fromAddress }}
                   </div>
                   <div class="truncate text-[11px] text-muted-foreground">
-                    {{ props.selectedEmail.fromAddress }}
+                    <CopyEmail :email="props.selectedEmail.fromAddress"/>
                   </div>
                 </div>
                 <button
@@ -2023,8 +2069,9 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <div class="min-w-0"><MailBody :html="bilingualBodyHtml" /></div>
         </BylConversation>
         <div v-else class="min-w-0"><MailBody :html="bilingualBodyHtml" /></div>
-        <div v-if="props.selectedAccount?.access?.canSend===true && !props.selectedAccount?.bylComposeCapabilities?.aliasOnly && props.selectedEmail.id.endsWith('~inbox') && detailMeta" class="mt-3">
-          <button type="button" class="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-black/[0.045]" @click="openForward">转发原邮件</button>
+        <div v-if="canUseMailActions && !currentReplyTarget" class="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground">
+          <span>原件回复地址无法核实或为本方邮箱，不能自动回复。</span>
+          <button type="button" class="font-medium text-primary hover:underline" @click="openManualReply">手动写新邮件</button>
         </div>
         <!-- Sleek Attachments Strip -->
         <div v-if="props.selectedEmail.attachments?.length" class="mt-7 border-t border-border/60 pt-5">
@@ -2213,7 +2260,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
       <div v-else class="flex min-h-[420px] flex-col items-center justify-center gap-3 text-muted-foreground">
         <Mail class="size-10 stroke-[1.3] opacity-50" />
         <div class="text-xs font-medium">
-          {{ props.detailPending ? '正在加载邮件...' : '选择一封邮件开始阅读' }}
+          {{ props.detailError ? '邮件详情暂不可用，已清除旧正文。' : props.detailPending || props.selectedEmail ? '正在核实邮件原件...' : '选择一封邮件开始阅读' }}
         </div>
       </div>
     </ScrollArea>
@@ -2237,7 +2284,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
     <!-- Mobile Bottom Action Bar (All key actions within thumb reach) -->
     <div
-      v-if="props.selectedEmail && !replyExpanded"
+      v-if="props.detailVerified && props.selectedEmail && !replyExpanded"
       class="flex shrink-0 items-center justify-between gap-1 border-t border-border/70 bg-[var(--koi-sheet)] px-2 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 lg:hidden"
     >
       <div class="flex flex-1 items-center justify-around gap-0.5">
@@ -2252,10 +2299,21 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <button
           type="button"
           class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06] dark:active:bg-white/[0.08]"
+          :disabled="!canUseMailActions"
+          :class="{ 'opacity-40': !canUseMailActions }"
+          aria-label="回复"
           @click="expandQuickReply()"
         >
           <Reply class="size-[18px]" />
           <span>回复</span>
+        </button>
+        <button v-if="replyAllPlan" type="button" class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06]" aria-label="回复全部" @click="openReplyAll">
+          <ReplyAll class="size-[18px]" />
+          <span>全部回复</span>
+        </button>
+        <button v-if="canForward" type="button" class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06]" aria-label="转发原邮件" @click="openForward">
+          <Forward class="size-[18px]" />
+          <span>转发</span>
         </button>
         <button
           type="button"
@@ -2311,7 +2369,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
     <!-- Whisper Floating Inline Reply Dock (Desktop floating, Mobile flex split half-screen so original mail is never covered) -->
     <div
-      v-if="props.selectedEmail && props.selectedAccount?.access?.canSend===true && currentReplyTarget && !props.detailPending"
+      v-if="props.detailVerified && canUseMailActions && currentReplyTarget"
       class="z-20 justify-center lg:pointer-events-none lg:absolute lg:inset-x-8 lg:bottom-4"
       :class="replyExpanded ? 'flex shrink-0' : 'hidden lg:flex'"
     >
@@ -2330,7 +2388,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           @click="expandQuickReply()"
         >
           <span class="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
-            回复 {{ currentReplyTarget || '地址待核对' }}...
+            回复 <CopyEmail v-if="currentReplyTarget" :email="currentReplyTarget"/><span v-else>地址待核对</span>...
           </span>
           <div class="hidden shrink-0 items-center gap-1.5 sm:flex" @click.stop>
             <button
@@ -2353,7 +2411,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <div v-else class="flex min-h-0 flex-1 flex-col gap-2 px-3.5 py-2.5 lg:gap-2.5 lg:p-3">
           <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 pb-1.5 lg:hidden">
             <span class="min-w-0 truncate text-xs font-medium text-foreground">
-              回复 {{ currentReplyTarget || '地址待核对' }}
+              回复 <CopyEmail v-if="currentReplyTarget" :email="currentReplyTarget"/><span v-else>地址待核对</span>
             </span>
             <div class="flex shrink-0 items-center gap-1.5">
               <button
@@ -2376,7 +2434,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
           <div v-if="draftNotice" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {{ draftNotice }}
-            <button v-if="nativeDraft?.sendState==='accepted'||nativeDraft?.sendState==='failed'" type="button" class="text-blue-600 hover:underline" @click="newNativeReply">{{nativeDraft.sendState==='accepted'?'新建下一封回复':'确认新建一次发送操作'}}</button>
+            <button v-if="!protectedReplyDraft&&(nativeDraft?.sendState==='accepted'||nativeDraft?.sendState==='failed')" type="button" class="text-blue-600 hover:underline" @click="newNativeReply">{{nativeDraft.sendState==='accepted'?'新建下一封回复':'确认新建一次发送操作'}}</button>
           </div>
           <div v-if="false" class="flex shrink-0 items-center gap-1.5 overflow-x-auto px-0.5">
             <span class="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
@@ -2403,6 +2461,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <textarea
             ref="quickReplyInputRef"
             v-model="quickReplyText"
+            :disabled="protectedReplyDraft"
             class="min-h-[56px] w-full flex-1 resize-none bg-transparent px-1 text-[14px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none lg:min-h-[84px] lg:flex-none lg:text-[13.5px]"
             :placeholder="isMobileViewport ? '输入回复内容...' : '输入回复内容，按 ⌘+Enter / Ctrl+Enter 发送...'"
             @keydown.meta.enter.prevent="submitQuickReply"
@@ -2439,7 +2498,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               <button
                 type="button"
                 class="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-                :disabled="!quickReplyText.trim() || isSendingQuickReply"
+                :disabled="protectedReplyDraft || !quickReplyText.trim() || isSendingQuickReply"
                 @click="submitQuickReply"
               >
                 <Loader2 v-if="isSendingQuickReply" class="size-3.5 animate-spin" />

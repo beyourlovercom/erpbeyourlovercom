@@ -1,7 +1,11 @@
+import { scopeStorageKey } from '~/lib/vita-scope'
 import { useDebounceFn, useIntervalFn } from '@vueuse/core'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import DOMPurify from 'dompurify'
+import { bodyPreviewScope, InertBodyPreviewCache, type BodyPreview } from '~/lib/inert-body-preview-cache'
 import { getErrorMessage } from '~/composables/useMailFormatters'
 import { textToHtml } from '~/composables/compose-utils'
+import { failedSyncPoll, requestFolderSync, successfulSyncPoll, summarizeSyncAttempts, type SyncReceipt, type SyncStatus } from '~/lib/sync-receipts'
 import type {
   AccountSummary,
   AccountsResponse,
@@ -58,7 +62,7 @@ function readStoredMailboxState() {
   }
 
   try {
-    const parsed = JSON.parse(localStorage.getItem(MAILBOX_STATE_KEY) || '{}')
+    const parsed = JSON.parse(localStorage.getItem(scopeStorageKey(MAILBOX_STATE_KEY)) || '{}')
     return {
       view: normalizeMailboxView(parsed.view),
       accountId: typeof parsed.accountId === 'string' && parsed.accountId ? parsed.accountId : null,
@@ -83,10 +87,10 @@ function readStoredMailboxCache(expectedState: MailboxStateSnapshot): MailboxCac
 
   try {
     if (!canCacheMailbox()) {
-      localStorage.removeItem(MAILBOX_CACHE_KEY)
+      localStorage.removeItem(scopeStorageKey(MAILBOX_CACHE_KEY))
       return null
     }
-    const parsed = JSON.parse(localStorage.getItem(MAILBOX_CACHE_KEY) || 'null') as Partial<MailboxCacheSnapshot> | null
+    const parsed = JSON.parse(localStorage.getItem(scopeStorageKey(MAILBOX_CACHE_KEY)) || 'null') as Partial<MailboxCacheSnapshot> | null
     if (!parsed || parsed.version !== MAILBOX_CACHE_VERSION || !parsed.savedAt) {
       return null
     }
@@ -134,7 +138,7 @@ function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' 
 
   try {
     if (!canCacheMailbox()) return
-    localStorage.setItem(MAILBOX_CACHE_KEY, JSON.stringify({
+    localStorage.setItem(scopeStorageKey(MAILBOX_CACHE_KEY), JSON.stringify({
       version: MAILBOX_CACHE_VERSION,
       savedAt: new Date().toISOString(),
       ownerUserId: currentAuthUserId(),
@@ -148,14 +152,16 @@ function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' 
   }
 }
 
+const activeBodyPreviewClearers=new Set<()=>void>()
 export function clearMailboxClientCache() {
+  for(const clear of activeBodyPreviewClearers)clear()
   if (!import.meta.client) return
   try {
     // 缓存里含主题/发件人/摘要，登出必须清除，否则共享浏览器上下一用户会看到上一用户的邮件。
-    localStorage.removeItem(MAILBOX_CACHE_KEY)
-    localStorage.removeItem(MAILBOX_STATE_KEY)
-    sessionStorage.removeItem('koi-reply-draft')
-    sessionStorage.removeItem('koi-ai-draft')
+    localStorage.removeItem(scopeStorageKey(MAILBOX_CACHE_KEY))
+    localStorage.removeItem(scopeStorageKey(MAILBOX_STATE_KEY))
+    sessionStorage.removeItem(scopeStorageKey('koi-reply-draft'))
+    sessionStorage.removeItem(scopeStorageKey('koi-ai-draft'))
   } catch {
     // Storage may be unavailable; nothing to clear.
   }
@@ -209,12 +215,12 @@ export function useMailbox() {
       ? route.query.label.trim()
       : null,
   )
-  const groupBySender = ref(import.meta.client ? localStorage.getItem('koi:group-by-sender') === '1' : false)
+  const groupBySender = ref(import.meta.client ? localStorage.getItem(scopeStorageKey('koi:group-by-sender')) === '1' : false)
   const selectedSenderAddress = ref<string | null>(null)
   watch(groupBySender, (enabled) => {
     if (!enabled) selectedSenderAddress.value = null
     if (import.meta.client) {
-      try { localStorage.setItem('koi:group-by-sender', enabled ? '1' : '0') } catch {}
+      try { localStorage.setItem(scopeStorageKey('koi:group-by-sender'), enabled ? '1' : '0') } catch {}
     }
   })
   const selectedAccountId = ref<string | null>(initialAccountId)
@@ -283,7 +289,7 @@ export function useMailbox() {
     }
 
     if (import.meta.client) {
-      localStorage.setItem(MAILBOX_STATE_KEY, JSON.stringify(state))
+      localStorage.setItem(scopeStorageKey(MAILBOX_STATE_KEY), JSON.stringify(state))
     }
 
     const nextQuery = { ...route.query }
@@ -439,18 +445,64 @@ export function useMailbox() {
   const senderGroups = computed(() => senderGroupsFetch.data.value?.senders ?? [])
   const senderGroupsPending = senderGroupsFetch.pending
 
+  // Separate bounded body-only cache. No cached detail or permission data enters the live API model.
+  const bodyCache=new InertBodyPreviewCache()
+  const bodyPreview=shallowRef<BodyPreview|null>(null)
+  const verifiedSource=shallowRef<{id:string,actor:string,epoch:number}|null>(null)
+  const pageVisible=ref(typeof document==='undefined'||document.visibilityState==='visible')
+  let previewTimer:ReturnType<typeof setTimeout>|undefined
+  let bodyScope=bodyPreviewScope(currentAuthUserId(),selectedEmailId.value)
+  let cacheEpoch=0, detailRun=0
+  let pendingDetailRequest:Promise<EmailDetailResponse>|null=null
+  let detailRecovery:{id:string,actor:string,epoch:number}|null=null
+  function clearActivePreview(){
+    if(previewTimer)clearTimeout(previewTimer)
+    bodyPreview.value=null
+  }
+  function clearBodyCache(){
+    cacheEpoch++;detailRecovery=null;bodyCache.clear();clearActivePreview();verifiedSource.value=null
+  }
+  function showCachedBody(id:string){
+    clearActivePreview()
+    const scope=bodyPreviewScope(currentAuthUserId(),id)
+    if(!pageVisible.value||!scope||scope!==bodyScope)return
+    const cached=bodyCache.get(scope+':'+id)
+    if(!cached)return
+    bodyPreview.value=cached
+    previewTimer=setTimeout(()=>{if(bodyPreview.value===cached)clearActivePreview()},Math.max(0,cached.expiresAt-Date.now()))
+  }
+  function inertMarkup(email:EmailDetail){
+    const html=email.bodyHtml?.trim()||textToHtml(email.bodyText??'')
+    if(!html||html.length>1024*1024)return ''
+    // Static structural markup only: absolutely no attributes, URLs, media, style or links.
+    return DOMPurify.sanitize(html,{
+      ALLOWED_TAGS:['p','div','span','br','hr','table','thead','tbody','tfoot','tr','td','th','strong','b','em','i','u','s','blockquote','ul','ol','li','pre','code','h1','h2','h3','h4','h5','h6'],
+      ALLOWED_ATTR:[],ALLOW_DATA_ATTR:false,ALLOW_ARIA_ATTR:false,
+      FORBID_TAGS:['script','style','svg','math','iframe','form','object','embed','img','video','audio','link','meta','input','button'],
+    })
+  }
   const selectedEmailFetch = useAsyncData<EmailDetailResponse | null>(
     'selected-email',
     async () => {
-      if (!selectedEmailId.value) {
-        return null
-      }
-
-      return await $fetch<EmailDetailResponse>(`/api/emails/${selectedEmailId.value}`, {
-        query: remoteImagesEnabledEmailIds.value.has(selectedEmailId.value)
-          ? { loadImages: 'true' }
-          : undefined,
+      const id=selectedEmailId.value,actor=currentAuthUserId(),epoch=cacheEpoch,run=++detailRun
+      verifiedSource.value=null
+      if (!id) { clearActivePreview();return null }
+      if(!pageVisible.value)return null
+      showCachedBody(id)
+      const work=$fetch<EmailDetailResponse>(`/api/emails/${id}`, {
+        query: remoteImagesEnabledEmailIds.value.has(id) ? { loadImages:'true' } : undefined,
       })
+      pendingDetailRequest=work
+      const result=await work
+      // The compatibility layer independently rejects stale request results.
+      // Never let a stale response repopulate even the separate preview cache.
+      if(run!==detailRun||id!==selectedEmailId.value||actor!==currentAuthUserId()||epoch!==cacheEpoch||!pageVisible.value)return null
+      if(!actor||result.email?.id!==id||result.email.accountId!==id.split('~')[0])throw new Error('邮件原件校验失败')
+      verifiedSource.value={id,actor,epoch}
+      clearActivePreview()
+      const scope=bodyPreviewScope(actor,id)
+      if(scope&&scope===bodyScope){try{bodyCache.put(scope+':'+id,inertMarkup(result.email))}catch{/* no preview on sanitizer failure */}}
+      return result
     },
     {
       watch: [selectedEmailId, remoteImagesRefreshKey],
@@ -494,7 +546,7 @@ export function useMailbox() {
   const [
     { data: accountsData, pending: accountsPending, error: accountsError, refresh: refreshAccounts },
     { data: emailsData, pending: emailsPending, refresh: refreshEmails },
-    { data: selectedEmailData, pending: detailPending, refresh: refreshDetail },
+    { data: selectedEmailData, pending: detailPending, error: detailError, refresh: refreshDetail },
     { data: ticketHistoryData, refresh: refreshTicketHistory },
     { data: foldersData, refresh: refreshFolders },
   ] = [accountsFetch, emailsFetch, selectedEmailFetch, ticketHistoryFetch, foldersFetch]
@@ -507,13 +559,134 @@ export function useMailbox() {
       .catch(() => undefined)
   }
 
-  const accounts = computed(() => accountsError.value ? [] : accountsData.value?.accounts ?? [])
+  // Counts come only from existing authorized unfiltered unread responses.
+  // No persisted mailbox content and no false 0 before a count is verified.
+  const unreadCounts = ref<Record<string, number>>({})
+  function applyUnreadCounts(counts: Record<string, number> | undefined) {
+    if (!counts) return
+    const next = {...unreadCounts.value}
+    for (const [id, count] of Object.entries(counts)) {
+      if (/^[a-f0-9]{32}$/.test(id) && Number.isSafeInteger(count) && count >= 0) next[id] = count
+    }
+    unreadCounts.value = next
+  }
+  const unreadIncomplete = ref(false)
+  const supportArchiveBusy = computed(() => accountsData.value?.bylSupportArchiveBusy === true && !accountsError.value)
+  const partialSupportList = computed(() => emailsData.value?.bylPartialSupport === true)
+  const partialSupportAccountId = computed(() => partialSupportList.value ? emailsData.value?.bylPartialSupportAccountId ?? null : null)
+  watch(currentAuthUserId, () => { unreadCounts.value = {}; unreadIncomplete.value = false })
+  const accounts = computed(() => accountsError.value ? [] : (accountsData.value?.accounts ?? []).map(account => ({
+    ...account, unreadCount: account.bylUnreadAvailable === false ? null : unreadCounts.value[account.id] ?? null,
+  })))
+
+  const detailVerified=computed(()=>{
+    const key=verifiedSource.value,id=selectedEmailId.value
+    return !!(key&&id&&key.id===id&&key.actor===currentAuthUserId()&&key.epoch===cacheEpoch&&pageVisible.value&&!detailPending.value&&!detailError.value&&selectedEmailData.value?.email?.id===id&&id.split('~')[0]!==partialSupportAccountId.value&&accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true))
+  })
+  const cachedBodyPreview=computed(()=>!detailVerified.value&&!detailError.value&&pageVisible.value?bodyPreview.value?.html??'':'')
+  function invalidateBodyScope(clearDetail=true){
+    clearBodyCache()
+    if(clearDetail)selectedEmailData.value=null
+  }
+  watch(selectedEmailId,(id)=>{
+    detailRun++
+    const scope=bodyPreviewScope(currentAuthUserId(),id)
+    verifiedSource.value=null
+    clearActivePreview()
+    if(scope!==bodyScope||!scope){clearBodyCache();bodyScope=scope}
+    if(id&&scope&&accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true))showCachedBody(id)
+  },{flush:'sync'})
+  watch(detailError,(error)=>{if(error)invalidateBodyScope()},{flush:'sync'})
+  watch(currentAuthUserId,(actor,previous)=>{
+    if(actor===previous)return
+    invalidateBodyScope()
+    bodyScope=bodyPreviewScope(actor,selectedEmailId.value)
+    if(actor&&selectedEmailId.value&&pageVisible.value)void refreshDetail().catch(()=>undefined)
+  },{flush:'sync'})
+  function queueExactDetailRecovery(id:string|null,actor:string|null,epoch=cacheEpoch){
+    if(!id||!actor||id!==selectedEmailId.value||actor!==currentAuthUserId()||epoch!==cacheEpoch)return
+    detailRecovery={id,actor,epoch}
+    void nextTick().then(recoverExactDetail)
+  }
+  function recoverExactDetail(){
+    const intent=detailRecovery
+    if(!intent)return
+    const {id,actor,epoch}=intent
+    if(id!==selectedEmailId.value||actor!==currentAuthUserId()||epoch!==cacheEpoch||!pageVisible.value||detailError.value){
+      detailRecovery=null;return
+    }
+    // Wait for the existing authoritative directory/detail requests to settle.
+    // Never reveal invalidated content or issue duplicate exact reads.
+    if(accountsPending.value||detailPending.value||accountsError.value||id.split('~')[0]===partialSupportAccountId.value)return
+    if(!accounts.value.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true)||detailVerified.value){
+      detailRecovery=null;return
+    }
+    detailRecovery=null
+    void refreshDetail().catch(()=>undefined)
+  }
+  watch(partialSupportAccountId,(unavailable,previous)=>{
+    const id=selectedEmailId.value,actor=currentAuthUserId()
+    if(!id||!actor)return
+    if(unavailable&&id.split('~')[0]===unavailable){
+      invalidateBodyScope()
+      queueExactDetailRecovery(id,actor)
+    }else if(previous&&id.split('~')[0]===previous&&!detailError.value){
+      queueExactDetailRecovery(id,actor)
+    }
+  },{flush:'sync'})
+  watch([accountsPending,detailPending,accountsError,detailVerified],()=>{
+    if(detailRecovery)void nextTick().then(recoverExactDetail)
+  },{flush:'post'})
+  watch(selectedAccountId,(id,previous)=>{
+    if(!previous||id===previous)return
+    // The exact original may remain selected in a global-list view.
+    const original=selectedEmailId.value,actor=currentAuthUserId()
+    invalidateBodyScope()
+    bodyScope=bodyPreviewScope(actor,original)
+    queueExactDetailRecovery(original,actor)
+  },{flush:'sync'})
+  watch([accounts,accountsPending,accountsError],([list,pending,error])=>{
+    const id=selectedEmailId.value,actor=currentAuthUserId()
+    if(pending||!id||!actor)return
+    if(!list.some(a=>a.id===id.split('~')[0]&&a.access?.canRead===true)){
+      // The error is set before pending becomes false; observe both. A transient
+      // directory failure clears the old body now and needs a new exact read on recovery.
+      if(detailRecovery?.id===id&&detailRecovery.actor===actor&&detailRecovery.epoch===cacheEpoch&&error)return
+      invalidateBodyScope()
+      if(error)queueExactDetailRecovery(id,actor)
+    }else if(detailRecovery){
+      void nextTick().then(recoverExactDetail)
+    }
+  },{flush:'sync'})
+  function onBodyVisibility(){
+    pageVisible.value=document.visibilityState==='visible'
+    if(!pageVisible.value){
+      // Keep current-source identity/recipient for an active draft, not its body or attachments.
+      clearBodyCache()
+      const current=selectedEmailData.value
+      if(current?.email)selectedEmailData.value={...current,email:{...current.email,bodyHtml:null,bodyText:'',attachments:[],remoteImages:[]}}
+    }else if(selectedEmailId.value&&!detailError.value){
+      queueExactDetailRecovery(selectedEmailId.value,currentAuthUserId())
+    }
+  }
+  const purgeOnLogout=()=>invalidateBodyScope()
+  activeBodyPreviewClearers.add(purgeOnLogout)
+  if(import.meta.client){
+    document.addEventListener('visibilitychange',onBodyVisibility)
+    window.addEventListener('pagehide',purgeOnLogout)
+  }
+  onScopeDispose(()=>{
+    clearBodyCache();activeBodyPreviewClearers.delete(purgeOnLogout)
+    if(import.meta.client){document.removeEventListener('visibilitychange',onBodyVisibility);window.removeEventListener('pagehide',purgeOnLogout)}
+  })
 
   watch(
     [accounts, accountsPending, accountsError],
     ([list, pending, error]) => {
       if(pending || error)return
       const allowed = new Set(list.map(account=>account.id))
+      const retained = Object.fromEntries(Object.entries(unreadCounts.value).filter(([id])=>allowed.has(id)))
+      if(Object.keys(retained).length !== Object.keys(unreadCounts.value).length) unreadCounts.value = retained
       if (selectedEmailId.value && !allowed.has(selectedEmailId.value.split('~')[0]!)) {
         pinnedEmailId.value=null; selectedEmailId.value=null; selectedEmailData.value=null
       }
@@ -535,6 +708,10 @@ export function useMailbox() {
         skipNextEmailsDataReset = false
         return
       }
+      if (mailboxView.value === 'new') {
+        applyUnreadCounts(payload?.bylUnreadCounts)
+        unreadIncomplete.value=payload?.bylPartialSupport === true
+      }
       const signature = emailsQuerySignature.value
       // A silent first-page refresh must not remove later unread pages that
       // belong to the same frozen visit. Changing view/search/account resets.
@@ -543,8 +720,15 @@ export function useMailbox() {
       if (!preserveUnreadPages) {
         extraEmails.value = []
         const pageItems = payload?.emails ?? []
-        hasMoreEmails.value = Boolean(payload?.hasMore)
+        hasMoreEmails.value = !payload?.bylPartialSupport && Boolean(payload?.hasMore)
         nextEmailsOffset.value = typeof payload?.nextOffset === 'number' ? payload.nextOffset : pageItems.length
+      }
+      if(payload?.bylPartialSupport){
+        // Keep already loaded frozen personal rows, never unavailable source
+        // rows or a cross-account page offset that falsely looks complete.
+        const unavailable=payload.bylPartialSupportAccountId
+        extraEmails.value=extraEmails.value.filter(e=>e.accountId!==unavailable)
+        hasMoreEmails.value=false
       }
     },
     { immediate: true },
@@ -600,12 +784,13 @@ export function useMailbox() {
   }
 
   const emails = computed(() => {
-    const firstPage = emailsData.value?.emails ?? []
+    const allowed=new Set(accounts.value.filter(a=>a.access?.canRead===true&&a.id!==partialSupportAccountId.value).map(a=>a.id))
+    const firstPage = (emailsData.value?.emails ?? []).filter(e=>allowed.has(e.accountId))
     if (!extraEmails.value.length) return firstPage
     const seen = new Set(firstPage.map((item) => item.id))
     const merged = [...firstPage]
     for (const item of extraEmails.value) {
-      if (!seen.has(item.id)) {
+      if (allowed.has(item.accountId) && !seen.has(item.id)) {
         seen.add(item.id)
         merged.push(item)
       }
@@ -659,7 +844,7 @@ export function useMailbox() {
   ))
   const emailBodyHtml = computed(() => {
     const email = selectedEmail.value
-    if (!email) {
+    if (!email || !detailVerified.value) {
       return ''
     }
 
@@ -668,7 +853,11 @@ export function useMailbox() {
       // 纯文本邮件也要保留换行，否则阅读时整封挤成一行。
       : textToHtml(email.bodyText ?? email.snippet ?? '') || '<p>暂无内容。</p>'
   })
-  const totalUnread = computed(() => accounts.value.reduce((sum, account) => sum + account.unreadCount, 0))
+  const totalUnread = computed(() => {
+    const eligible = accounts.value.filter(account => account.bylUnreadAvailable !== false)
+    if (supportArchiveBusy.value || unreadIncomplete.value || (mailboxView.value === 'new' && partialSupportList.value) || !eligible.length || eligible.some(account => account.unreadCount === null)) return null
+    return eligible.reduce((sum,account) => sum + (account.unreadCount ?? 0),0)
+  })
   const starredCount = computed(() => emails.value.filter((email) => email.isFlagged).length)
   const viewTitle = computed(() => {
     if (selectedLabel.value) return `# ${selectedLabel.value}`
@@ -774,19 +963,15 @@ export function useMailbox() {
   }
 
   function updateAccountUnreadCount(accountId: string, delta: number) {
-    if (!delta || !accountsData.value) return
-
-    accountsData.value = {
-      ...accountsData.value,
-      accounts: accountsData.value.accounts.map((account) => account.id === accountId
-        ? { ...account, unreadCount: Math.max(0, account.unreadCount + delta) }
-        : account),
-    }
+    const previous = unreadCounts.value[accountId]
+    if (!delta || previous === undefined) return
+    unreadCounts.value = {...unreadCounts.value, [accountId]:Math.max(0, previous + delta)}
   }
 
   function takeMailboxSnapshot() {
     return {
       accounts: accountsData.value,
+      unreadCounts: {...unreadCounts.value},
       emails: emailsData.value,
       extraEmails: [...extraEmails.value],
       selectedEmail: selectedEmailData.value,
@@ -795,10 +980,25 @@ export function useMailbox() {
 
   function restoreMailboxSnapshot(snapshot: ReturnType<typeof takeMailboxSnapshot>) {
     accountsData.value = snapshot.accounts
+    unreadCounts.value = snapshot.unreadCounts
     skipNextEmailsDataReset = true
     emailsData.value = snapshot.emails
     extraEmails.value = snapshot.extraEmails
     selectedEmailData.value = snapshot.selectedEmail
+  }
+
+  // Canonical PATCH confirms mutable flags only; preserve the separately verified original.
+  function confirmedStatePatch(id:string,payload:Partial<EmailDetail>,email?:EmailDetail):Partial<EmailDetail> {
+    if(email?.id!==id)return payload // transport acknowledgment only, no unbound response fields
+    return {
+      ...payload,
+      ...(payload.isRead!==undefined?{isRead:email.isRead??payload.isRead}:{}),
+      ...(payload.isNew!==undefined?{isNew:email.isNew??payload.isNew}:{}),
+      ...(payload.isFlagged!==undefined?{isFlagged:email.isFlagged??payload.isFlagged}:{}),
+      ...(payload.isDeleted!==undefined?{isDeleted:email.isDeleted??payload.isDeleted}:{}),
+      ...(payload.folder!==undefined?{folder:email.folder??payload.folder}:{}),
+      ...(payload.labels!==undefined?{labels:email.labels??payload.labels}:{}),
+    }
   }
 
   function patchEmailInLocalState(id: string, patch: Partial<EmailDetail>) {
@@ -828,7 +1028,7 @@ export function useMailbox() {
     if (previousDetailEmail && updatedEmail && selectedEmailData.value) {
       selectedEmailData.value = {
         ...selectedEmailData.value,
-        email: updatedEmail,
+        email: { ...previousDetailEmail, ...patch },
       }
     }
 
@@ -875,6 +1075,7 @@ export function useMailbox() {
   }
 
   async function markAllRead(): Promise<string> {
+    if (partialSupportList.value) return '当前列表不完整，请切换单个邮箱后操作。'
     if(isMarkingAllRead.value)return ''
     const ids=emails.value.filter(e=>!e.isRead&&e.folder==='inbox'&&accounts.value.some(a=>a.id===e.accountId&&a.access?.canWrite)).map(e=>e.id)
     if(!ids.length)return '当前已加载范围没有可标记的未读邮件'
@@ -898,12 +1099,13 @@ export function useMailbox() {
     folder?: string
     labels?: string[]
   }) {
-    if (!selectedEmail.value) {
+    if (!detailVerified.value || !selectedEmail.value) {
       return
     }
 
     if (selectedEmail.value.accountId && accounts.value.find(a => a.id === selectedEmail.value?.accountId)?.access?.canWrite === false) return
     const emailId = selectedEmail.value.id
+    const actor=currentAuthUserId(),epoch=cacheEpoch
     const snapshot = takeMailboxSnapshot()
     patchEmailInLocalState(emailId, payload)
 
@@ -911,12 +1113,14 @@ export function useMailbox() {
       method: 'PATCH',
       body: payload,
     }).catch((error) => {
-      restoreMailboxSnapshot(snapshot)
+      if(actor!==currentAuthUserId()||epoch!==cacheEpoch)return null
+      if(selectedEmailId.value===emailId&&detailVerified.value)restoreMailboxSnapshot(snapshot)
+      else void refreshEmails().catch(()=>undefined)
       operationNotice.value = `更新失败：${getErrorMessage(error)}`
       return null
     })
 
-    if (!response) {
+    if (!response||actor!==currentAuthUserId()||epoch!==cacheEpoch) {
       return
     }
 
@@ -924,7 +1128,7 @@ export function useMailbox() {
       operationNotice.value = `已在本地更新；远端同步失败：${response.remoteSync.error}`
     }
 
-    patchEmailInLocalState(emailId, response.email ?? payload)
+    patchEmailInLocalState(emailId, confirmedStatePatch(emailId,payload,response.email))
   }
 
   async function updateSelectedTicket(payload: {
@@ -963,6 +1167,7 @@ export function useMailbox() {
     selectedEmailId.value = emailId
   }
 
+  const autoReadInFlight=new Set<string>()
   async function selectEmail(email: EmailListItem) {
     pinnedEmailId.value=email.id
     const isSameId = selectedEmailId.value === email.id
@@ -971,13 +1176,18 @@ export function useMailbox() {
       ticketHistoryData.value = { history: [] }
     }
     selectedEmailId.value = email.id
-    if (isSameId && (!selectedEmailData.value || selectedEmailData.value.email?.id !== email.id)) {
-      void refreshDetail().catch(() => undefined)
-    }
+    if (isSameId && !detailPending.value)void refreshDetail().catch(()=>undefined)
+    await nextTick()
+    try{if(pendingDetailRequest)await pendingDetailRequest}catch{return}
+    await nextTick()
+    if(selectedEmailId.value!==email.id||!detailVerified.value)return
 
     const account = accounts.value.find(item => item.id === email.accountId)
     if (account?.access?.canWrite === false) return
-    if (!email.isRead || email.isNew) {
+    const current=selectedEmailData.value?.email
+    const actor=currentAuthUserId(),epoch=cacheEpoch,readKey=JSON.stringify([actor,epoch,email.id])
+    if (current?.id===email.id&&(!current.isRead||current.isNew)&&!autoReadInFlight.has(readKey)) {
+      autoReadInFlight.add(readKey)
       const snapshot = takeMailboxSnapshot()
       patchEmailInLocalState(email.id, { isRead: true, isNew: false })
 
@@ -985,13 +1195,16 @@ export function useMailbox() {
         method: 'PATCH',
         body: { isRead: true, isNew: false },
       }).catch((error) => {
-        restoreMailboxSnapshot(snapshot)
+        if(actor!==currentAuthUserId()||epoch!==cacheEpoch)return null
+        if(selectedEmailId.value===email.id&&detailVerified.value)restoreMailboxSnapshot(snapshot)
         operationNotice.value = `已读状态更新失败：${getErrorMessage(error)}`
         return null
-      })
+      }).finally(()=>autoReadInFlight.delete(readKey))
 
-      if (response) {
-        patchEmailInLocalState(email.id, response.email ?? { isRead: true, isNew: false })
+      if (response&&actor===currentAuthUserId()&&epoch===cacheEpoch) {
+        // The read-mark receipt changes state, not the freshly verified original.
+        // Never replace an exact detail with a list row or a concurrent PATCH body.
+        patchEmailInLocalState(email.id, confirmedStatePatch(email.id,{isRead:true,isNew:false},response.email))
         if (response.remoteSync?.error) {
           operationNotice.value = `已在本地标记为已读；远端同步失败并已加入重试：${response.remoteSync.error}`
         }
@@ -1069,6 +1282,7 @@ export function useMailbox() {
       delete: { isDeleted: true },
     }[action]
 
+    const actor=currentAuthUserId(),epoch=cacheEpoch
     const snapshot = takeMailboxSnapshot()
     patchEmailInLocalState(email.id, payload)
 
@@ -1077,12 +1291,15 @@ export function useMailbox() {
         method: 'PATCH',
         body: payload,
       })
-      patchEmailInLocalState(email.id, response.email ?? payload)
+      if(actor!==currentAuthUserId()||epoch!==cacheEpoch)return
+      patchEmailInLocalState(email.id, confirmedStatePatch(email.id,payload,response.email))
       if (response.remoteSync?.error) {
         operationNotice.value = `已在本地更新；远端同步失败：${response.remoteSync.error}`
       }
     } catch (error) {
-      restoreMailboxSnapshot(snapshot)
+      if(actor!==currentAuthUserId()||epoch!==cacheEpoch)return
+      if(selectedEmailId.value===snapshot.selectedEmail?.email?.id&&detailVerified.value)restoreMailboxSnapshot(snapshot)
+      else void refreshEmails().catch(()=>undefined)
       operationNotice.value = `邮件操作失败：${getErrorMessage(error)}`
     }
   }
@@ -1114,7 +1331,7 @@ export function useMailbox() {
   }
 
   async function loadRemoteImagesForSelectedEmail() {
-    if (!selectedEmail.value) {
+    if (!detailVerified.value || !selectedEmail.value) {
       return
     }
 
@@ -1124,7 +1341,7 @@ export function useMailbox() {
   }
 
   async function alwaysLoadRemoteImagesForSelectedEmail(scope: 'sender' | 'account') {
-    if (!selectedEmail.value) {
+    if (!detailVerified.value || !selectedEmail.value) {
       return
     }
 
@@ -1149,40 +1366,42 @@ export function useMailbox() {
 
   const markUnread = async () => updateSelectedEmail({ isRead: false })
   const toggleFlag = async () => updateSelectedEmail({ isFlagged: !selectedEmail.value?.isFlagged })
-  const archiveEmail = async () => {operationNotice.value='原邮件服务未授权归档。'}
+  const archiveEmail = async () => {if(detailVerified.value)operationNotice.value='原邮件服务未授权归档。'}
 
-  type SyncReceipt={state:string,requested:number|null,completed:number|null,pendingCount:number|null,messageCount:number|null}
-  const syncStatus=ref<Record<string,SyncReceipt>>({})
+  const syncStatus=ref<Record<string,SyncStatus>>({})
+  let syncGeneration=0
+  const authorizedSyncFolder=(j:{id:string,folder:string})=>accounts.value.some(a=>a.id===j.id&&(a.bylSyncFolders??[]).includes(j.folder as 'inbox'|'sent'))
   async function pollSyncStatus(){
+    if(isSyncing.value)return
+    const generation=syncGeneration
     const jobs=accounts.value.flatMap(a=>(a.bylSyncFolders??[]).map(folder=>({id:a.id,folder})))
     await Promise.all(jobs.map(async j=>{
       const key=j.id+'/'+j.folder
-      try{const result=await $fetch<SyncReceipt>('/api/byl-sync/'+key);if(accounts.value.some(a=>a.id===j.id&&(a.bylSyncFolders??[]).includes(j.folder)))syncStatus.value[key]=result}
-      catch{delete syncStatus.value[key]}
+      const current=()=>generation===syncGeneration&&!isSyncing.value&&authorizedSyncFolder(j)
+      try{const result=await $fetch<SyncReceipt>('/api/byl-sync/'+key);if(current())syncStatus.value[key]=successfulSyncPoll(syncStatus.value[key],result)}
+      catch{if(current())syncStatus.value[key]=failedSyncPoll(syncStatus.value[key])}
     }))
   }
   async function syncAllMailboxes() {
     if(isSyncing.value)return
+    syncGeneration++
     isSyncing.value=true;operationNotice.value=''
     const selected=mailboxView.value==='history'?selectedAccountId.value:null
     const jobs=accounts.value.filter(a=>!selected||a.id===selected).flatMap(a=>(a.bylSyncFolders??[]).map(folder=>({id:a.id,folder})))
     if(!jobs.length){operationNotice.value='当前邮箱没有同步操作权限。';isSyncing.value=false;return}
-    let accepted=0,uncertain=0,rejected=0
+    const results:SyncStatus[]=[]
     try{
       for(const j of jobs){
-        const key=j.id+'/'+j.folder;let before:SyncReceipt|undefined
-        try{before=await $fetch<SyncReceipt>('/api/byl-sync/'+key)}catch{/* readback cannot prove old timestamp */}
-        try{const result=await $fetch<SyncReceipt>('/api/byl-sync/'+key,{method:'POST',body:{}});syncStatus.value[key]=result;accepted++}
-        catch(error){
-          const status=(error as {statusCode?:number,status?:number})?.statusCode??(error as {status?:number})?.status
-          if(status&&[400,403,409,422].includes(status)){rejected++;continue}
-          // Recover with read-only status, never repeat an ambiguous sync POST.
-          try{const actual=await $fetch<SyncReceipt>('/api/byl-sync/'+key);syncStatus.value[key]=actual;
-            if(before&&((actual.requested??0)>(before.requested??0)||(actual.completed??0)>(before.completed??0))||['queued','running'].includes(actual.state))accepted++;else uncertain++
-          }catch{uncertain++}
-        }
+        if(!authorizedSyncFolder(j))continue
+        const key=j.id+'/'+j.folder
+        const result=await requestFolderSync({
+          read:()=>$fetch<SyncReceipt>('/api/byl-sync/'+key),
+          submit:()=>$fetch<SyncReceipt>('/api/byl-sync/'+key,{method:'POST',body:{}}),
+        },syncStatus.value[key])
+        if(authorizedSyncFolder(j))syncStatus.value[key]=result
+        results.push(result)
       }
-      operationNotice.value=`同步任务：已受理 ${accepted}，待核实 ${uncertain}，拒绝 ${rejected}。受理不等于同步完成。`
+      operationNotice.value=summarizeSyncAttempts(results)
       freshList.value=true;try{await refreshEmails()}finally{freshList.value=false}
     }finally{isSyncing.value=false}
   }
@@ -1251,12 +1470,12 @@ export function useMailbox() {
 
   function replyToSelectedEmail(initialBodyText?: string) {
     const email = selectedEmail.value
-    if (!email) {
+    if (!detailVerified.value || !email) {
       return
     }
 
     // R2: keep original message key in memory only; no stored reply body.
-    if (typeof window !== 'undefined') sessionStorage.removeItem('koi-reply-draft')
+    if (typeof window !== 'undefined') sessionStorage.removeItem(scopeStorageKey('koi-reply-draft'))
 
     void router.push({
       name: 'compose',
@@ -1277,25 +1496,33 @@ export function useMailbox() {
     }
 
     isLiveRefreshing.value = true
+    const original=selectedEmailId.value,actor=currentAuthUserId()
     try {
       freshList.value=true
-      const [newMail] = await Promise.all([
-        $fetch<EmailsResponse>('/api/emails', { query: { view: 'new', refresh:'true' } }),
+      const [newMail] = await Promise.allSettled([
+        $fetch<EmailsResponse>('/api/emails', { query: { view: 'new', refresh:'true' } })
+          .then(result=>{applyUnreadCounts(result.bylUnreadCounts);unreadIncomplete.value=result.bylPartialSupport===true;return result})
+          .catch(error=>{unreadCounts.value={};unreadIncomplete.value=true;throw error}),
         refreshEmails(),
         refreshAccounts(),
         pollSyncStatus(),
       ])
-
-      updateNewMailMonitor(newMail.emails)
-    } catch { /* keep the last verified UI on temporary service failure */
+      if(newMail.status==='fulfilled')updateNewMailMonitor(newMail.value.emails)
     } finally {
       freshList.value=false
       isLiveRefreshing.value = false
+      // Reordering alone never reloads a body. Reconcile only an invalidated
+      // original that still belongs to the same exact selection and actor.
+      if(original&&actor&&original===selectedEmailId.value&&actor===currentAuthUserId()
+        &&pageVisible.value&&!detailVerified.value&&!detailError.value){
+        queueExactDetailRecovery(original,actor)
+      }
     }
   }
 
+  // Start the existing read-only refresh timer without an immediate network request.
   useIntervalFn(refreshLiveMailboxState, 180_000, {
-    immediate: false,
+    immediate: true, immediateCallback: false,
   })
 
   // R2 does not enable native EventSource jobs. Existing authoritative mailbox reads remain polled.
@@ -1324,6 +1551,7 @@ export function useMailbox() {
     operationNotice,
     accountsPending,
     accountsError,
+    supportArchiveBusy, partialSupportList,
     refreshAccounts,
     emailsPending,
     hasMoreEmails,
@@ -1335,7 +1563,7 @@ export function useMailbox() {
     refreshMailboxState,
     restartUnreadSession,
     refreshDetail,
-    detailPending,
+    detailPending, detailVerified, detailError, cachedBodyPreview,
     isRefreshingBootCache,
     accounts,
     selectedAccount,

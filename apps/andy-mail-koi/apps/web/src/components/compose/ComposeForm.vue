@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
+import CopyEmail from "../mail/CopyEmail.vue"
 import MailBody from '~/components/mail/MailBody.vue'
 import { onClickOutside } from '@vueuse/core'
 import { AlertCircle, BellRing, Check, CheckCircle2, ChevronDown, Clock, Download, Eye, Languages, Loader2, Mail, Maximize2, Minimize2, Paperclip, RotateCcw, Send, ShieldAlert, ShieldCheck, Sparkles, Upload, X } from 'lucide-vue-next'
@@ -38,7 +40,7 @@ const emit = defineEmits<{
 const genericCompose=computed(()=>props.composeAccount?.bylComposeCapabilities?.multipleRecipients===true)
 const multipleTo=computed(()=>genericCompose.value||props.composeAccount?.bylComposeCapabilities?.multipleTo===true&&!compose.value.sourceNativeId)
 const attachmentAllowed=computed(()=>props.composeAccount?.bylComposeCapabilities?.attachments===true)
-const inlinePreviews=computed(()=>Object.fromEntries(compose.value.attachments.filter(a=>a.cid).map(a=>[a.cid!,a.contentBase64?'data:'+a.contentType+';base64,'+a.contentBase64:compose.value.draftId&&a.id?'/api/drafts/'+compose.value.draftId+'/inline/'+a.id:''])))
+const inlinePreviews=computed(()=>Object.fromEntries(compose.value.attachments.filter(a=>a.cid).map(a=>[a.cid!,a.contentBase64?'data:'+a.contentType+';base64,'+a.contentBase64:compose.value.draftId&&a.id?vitaApiPath('/api/drafts/'+compose.value.draftId+'/inline/'+a.id):''])))
 async function pasteInline(event:ClipboardEvent){
   const files=Array.from(event.clipboardData?.items??[]).filter(x=>x.kind==='file').map(x=>x.getAsFile()).filter((x):x is File=>!!x)
   if(!files.length)return
@@ -864,7 +866,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             :class="isValidRecipient(recipient) ? 'border-border/80 bg-[var(--koi-sheet-subtle)] text-foreground' : 'border-destructive/40 bg-destructive/10 text-destructive'"
             :title="isValidRecipient(recipient) ? getRecipientEmail(recipient) : '邮箱地址无效'"
           >
-            <span class="max-w-[220px] truncate">{{ recipient }}</span>
+            <CopyEmail class="max-w-[220px]" :email="getRecipientEmail(recipient)" :label="recipient"/>
             <button
               type="button"
               class="rounded-full text-muted-foreground hover:text-foreground"
@@ -1172,7 +1174,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
               </button>
               <a
                 v-if="attachment.id && attachment.status === 'saved' && canPreviewComposeAttachment(attachment)"
-                :href="`/api/attachments/${attachment.id}?preview=1`"
+                :href="vitaApiPath(`/api/attachments/${attachment.id}?preview=1`)"
                 class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -1182,7 +1184,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
               </a>
               <a
                 v-if="attachment.id && attachment.status === 'saved' && attachment.downloadable"
-                :href="`/api/attachments/${attachment.id}`"
+                :href="vitaApiPath(`/api/attachments/${attachment.id}`)"
                 class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
                 target="_blank"
                 rel="noopener noreferrer"

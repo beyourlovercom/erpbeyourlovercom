@@ -11,7 +11,7 @@ final class MailNativeGenericScope
 {
     public function __construct(private readonly MailCenterSettingsGateway $gateway) {}
 
-    public function profile(User $actor, string $mailbox): ?array
+    public function profile(User $actor, string $mailbox, bool $requireAvailable = false): ?array
     {
         if (config('mail-native.send_enabled') !== true || config('mail-native.generic_send_enabled') !== true
             || $mailbox === SupportTriageAccess::mailbox() || ! preg_match('/^[a-f0-9]{32}$/D', $mailbox)
@@ -20,10 +20,21 @@ final class MailNativeGenericScope
         }
         $res = $this->gateway->call($actor, 'GET', '/v1/settings', [], $mailbox);
         if ($res['status'] !== 200) {
+            // A fresh explicit denial is not the same as an unavailable provider.
+            abort_if($requireAvailable && ! in_array($res['status'], [401, 403], true), 503);
+
             return null;
         }
-        $rows = array_values(array_filter($res['data']['mailboxes'] ?? [], fn ($r) => is_array($r) && ($r['id'] ?? null) === $mailbox));
+        $directory = $res['data']['mailboxes'] ?? null;
+        if (! is_array($directory) || ! array_is_list($directory)) {
+            abort_if($requireAvailable, 503);
+
+            return null;
+        }
+        $rows = array_values(array_filter($directory, fn ($r) => is_array($r) && ($r['id'] ?? null) === $mailbox));
         if (count($rows) !== 1) {
+            abort_if($requireAvailable && count($rows) > 1, 503);
+
             return null;
         }
         $row = $rows[0];
@@ -31,7 +42,7 @@ final class MailNativeGenericScope
             return null;
         }
 
-        return $this->receiptProfile($actor, $mailbox, $row['address']);
+        return $this->receiptProfile($actor, $mailbox, $row['address'], $requireAvailable);
     }
 
     /** Projection only: this row originates from the same request's signed
@@ -51,11 +62,18 @@ final class MailNativeGenericScope
         return $this->receiptProfile($actor, $mailbox, $row['address']);
     }
 
-    private function receiptProfile(User $actor, string $mailbox, string $address): ?array
+    private function receiptProfile(User $actor, string $mailbox, string $address, bool $requireAvailable = false): ?array
     {
         $receipt = $this->gateway->call($actor, 'GET', '/v1/mailboxes/'.$mailbox.'/outbox/operations');
         $data = $receipt['data'] ?? [];
-        if ($receipt['status'] !== 200 || ($data['operation_receipt'] ?? false) !== true || ($data['version'] ?? null) !== 1 || ! is_array($data['items'] ?? null) || ! array_is_list($data['items']) || count($data['items']) > 20) {
+        if ($receipt['status'] !== 200) {
+            abort_if($requireAvailable && ! in_array($receipt['status'], [401, 403], true), 503);
+
+            return null;
+        }
+        if (($data['operation_receipt'] ?? false) !== true || ($data['version'] ?? null) !== 1 || ! is_array($data['items'] ?? null) || ! array_is_list($data['items']) || count($data['items']) > 20) {
+            abort_if($requireAvailable, 503);
+
             return null;
         }
 
@@ -64,6 +82,8 @@ final class MailNativeGenericScope
             if (! is_array($job) || ! is_string($job['id'] ?? null) || ! preg_match('/^[a-f0-9]{32}$/D', $job['id'])
                 || isset($seen[$job['id']]) || ! in_array($job['state'] ?? null, ['queued', 'sending', 'accepted', 'failed', 'uncertain'], true)
                 || ! array_key_exists('accepted_at', $job) || ($job['accepted_at'] !== null && (! is_int($job['accepted_at']) || $job['accepted_at'] <= 0))) {
+                abort_if($requireAvailable, 503);
+
                 return null;
             }
             $seen[$job['id']] = true;

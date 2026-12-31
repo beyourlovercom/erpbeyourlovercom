@@ -170,6 +170,26 @@ final class MailNativeDraftTest extends TestCase
         $this->assertSame('forward', end($fake->recoveries)['kind']);
         $this->assertSame('accepted', $call('/api/drafts/'.$f['id'].'/send', 'POST', ['revision' => 0])[1]['draft']['sendState']);
         $this->assertCount(2, $fake->submits);
+        // Stable compose token fences response-loss replay; never overwrite a concurrent editor.
+        $compose = ['accountId' => $box, 'kind' => 'compose', 'composeToken' => str_repeat('d', 32), 'to' => 'buyer@example.invalid', 'subject' => 'Token fixture', 'bodyText' => 'First snapshot'];
+        $first = $call('/api/drafts', 'POST', $compose);
+        $this->assertSame(200, $first[0]);
+        $replayed = $call('/api/drafts', 'POST', array_replace($compose, ['bodyText' => 'New unsaved input']));
+        $this->assertSame($first[1]['draft']['id'], $replayed[1]['draft']['id']);
+        $this->assertSame('First snapshot', $replayed[1]['draft']['bodyText']);
+        $this->assertSame(0, $replayed[1]['draft']['revision']);
+        $tokenPath = '/api/drafts/compose-token/'.$box.'/'.$compose['composeToken'];
+        $this->assertSame($first[1]['draft']['id'], $call($tokenPath)[1]['draft']['id']);
+        $this->assertSame(403, $call($tokenPath, 'GET', [], 'other')[0]);
+        $this->assertSame(404, $call('/api/drafts/compose-token/'.$box.'/'.str_repeat('0', 32))[0]);
+        $this->assertSame(1, DB::table('mail_native_drafts')->where('id', $first[1]['draft']['id'])->count());
+        $this->assertSame(403, $call('/api/drafts', 'POST', $compose, 'other')[0]);
+        $this->assertSame(422, $call('/api/drafts', 'POST', array_replace($compose, ['composeToken' => 'invalid']))[0]);
+        $this->assertSame(422, $call('/api/drafts/'.$first[1]['draft']['id'], 'PATCH', $compose + ['revision' => 0])[0]);
+        $this->assertSame(200, $call('/api/drafts/'.$first[1]['draft']['id'], 'PATCH', array_replace(array_diff_key($compose, ['composeToken' => true]), ['revision' => 0, 'bodyText' => 'New unsaved input']))[0]);
+        $second = $call('/api/drafts', 'POST', array_replace($compose, ['composeToken' => str_repeat('e', 32)]));
+        $this->assertNotSame($first[1]['draft']['id'], $second[1]['draft']['id']);
+        $this->assertCount(2, $fake->submits);
         // Shared contacts are a single canonical revision, not Koi-local contacts.
         $contacts = $call('/api/byl-contacts');
         $this->assertSame(200, $contacts[0]);

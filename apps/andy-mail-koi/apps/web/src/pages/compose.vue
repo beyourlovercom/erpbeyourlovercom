@@ -14,9 +14,14 @@ const {
   composeAccountId,
   selectedAccountId,
   operationNotice,
+  manualReplyNotice,
+  replyAllNotice,
+  canApplyReplyAll,
+  applyReplyAllRecipients,
   isSending,
   isSavingDraft,
   draftSaveStatus,
+  tokenRecoveryPending,
   draftSaveLabel,
   deletingDraftId,
   compose,
@@ -172,6 +177,8 @@ function draftStatusClass(status: string) {
 
     <!-- Main Workspace -->
     <div class="mx-auto flex min-h-0 w-full max-w-[1320px] flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-4">
+      <div v-if="replyAllNotice" role="status" data-testid="byl-reply-all-notice" class="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-border bg-[var(--koi-sheet)] px-3 py-2 text-xs text-muted-foreground"><span>{{ replyAllNotice }}</span><button v-if="canApplyReplyAll" type="button" class="text-primary font-medium hover:underline" @click="applyReplyAllRecipients">添加核实的全部抄送地址</button></div>
+      <div v-if="manualReplyNotice && !compose.sourceNativeId && !compose.draftId" role="status" class="shrink-0 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">原件回复地址无法核实或为本方邮箱。当前为独立新邮件，请手动确认并填写收件人；不会自动发送或关联为原件回复。</div>
       <div v-if="recoveryConflict" class="shrink-0 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3.5 text-amber-900 dark:text-amber-200">
         <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div class="min-w-0">
@@ -202,8 +209,13 @@ function draftStatusClass(status: string) {
         </div>
       </div>
 
+      <div v-if="draftSaveStatus === 'error'" role="alert" class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+        <span>{{ draftSaveLabel }} 当前内容保留在编辑器内。</span>
+        <button type="button" class="rounded-md border px-2 py-1 font-medium" :disabled="isSavingDraft || !composeAccount?.access?.canSend" @click="saveDraft()">手动保存并核对</button>
+      </div>
       <div class="grid min-h-0 min-w-0 flex-1 gap-4 overflow-hidden" :class="showDesktopSidePane ? 'xl:grid-cols-[minmax(0,1fr)_348px]' : 'mx-auto w-full max-w-[920px]'">
-        <ComposeForm
+        <div v-if="tokenRecoveryPending" role="status" class="p-4 text-sm text-muted-foreground">正在核对原草稿…</div>
+        <ComposeForm v-else
           v-model:compose-account-id="composeAccountId"
           v-model:compose="compose"
           :accounts="accounts"

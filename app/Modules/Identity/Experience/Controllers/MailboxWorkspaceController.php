@@ -79,12 +79,12 @@ final class MailboxWorkspaceController
     }
 
     /** Native mail reader reuses the exact existing per-actor mailbox directory. */
-    public function nativeDirectoryRows(User $user, ?string $onlyMailbox = null): array
+    public function nativeDirectoryRows(User $user, ?string $onlyMailbox = null, bool $allowBusyPartial = false): array
     {
-        return $this->directoryRows($user, true, $onlyMailbox);
+        return $this->directoryRows($user, true, $onlyMailbox, $allowBusyPartial);
     }
 
-    private function directoryRows(User $user, bool $strict = false, ?string $onlyMailbox = null): array
+    private function directoryRows(User $user, bool $strict = false, ?string $onlyMailbox = null, bool $allowBusyPartial = false): array
     {
         $regular = $onlyMailbox === null ? $this->gateway->workspaceEnabled($user)
             : ($onlyMailbox === SupportTriageAccess::mailbox()
@@ -100,7 +100,17 @@ final class MailboxWorkspaceController
             : ['status'=>503, 'data'=>[]];
         // Native must not silently project half a known configured directory as a
         // successful empty/partial mailbox set when one required service is offline.
-        if ($strict && (($regular && $result['status'] !== 200) || ($support && $supportResult['status'] !== 200))) return ['offline', []];
+        $busyPartial = $allowBusyPartial && $onlyMailbox === null && $regular && $support
+            && $result['status'] === 200 && $supportResult['status'] === 503
+            && ($supportResult['data']['error'] ?? null) === 'archive_busy';
+        if ($strict && ! $busyPartial && (($regular && $result['status'] !== 200) || ($support && $supportResult['status'] !== 200))) return ['offline', []];
+        if ($busyPartial) {
+            // Only the independently verified generic rows remain authoritative.
+            // An archive_busy response never supplies a readable Support account.
+            $result['data']['mailboxes'] = array_values(array_filter($result['data']['mailboxes'] ?? [],
+                fn ($row) => is_array($row) && ($row['id'] ?? null) !== SupportTriageAccess::mailbox()));
+            $supportResult['data'] = [];
+        }
         if ($result['status'] !== 200 && $supportResult['status'] !== 200) return ['offline', []];
 
         $supportRows = collect($supportResult['data']['mailboxes'] ?? [])->filter(fn ($row) => is_array($row)
@@ -123,7 +133,7 @@ final class MailboxWorkspaceController
                 'authenticated'=>($row['auth_state'] ?? null) === 'passed'
                     && ($row['auth_imap'] ?? false) === true && ($row['auth_smtp'] ?? false) === true,
             ])->values()->all();
-        return ['ready', $rows];
+        return [$busyPartial ? 'support_archive_busy' : 'ready', $rows];
     }
 
     public function index(Request $request, string $mailbox): \Symfony\Component\HttpFoundation\Response
@@ -233,7 +243,9 @@ final class MailboxWorkspaceController
             413 => '邮件或附件超过当前大小限制。',
             default => '邮件服务暂时不可用，请稍后刷新。',
         };
-        return response()->json($ok ? $result['data'] : ['ok'=>false,'message'=>$message], $status)
+        $failure = ['ok'=>false,'message'=>$message];
+        if ($status === 503 && ($result['data']['error'] ?? null) === 'archive_busy') $failure['code'] = 'archive_busy';
+        return response()->json($ok ? $result['data'] : $failure, $status)
             ->header('Cache-Control', 'no-store, private')->header('X-Content-Type-Options', 'nosniff');
     }
 
@@ -479,6 +491,26 @@ final class MailboxWorkspaceController
             }
             return array_values($out);
         }catch(\Throwable){return [];}
+    }
+
+    /** Native-only direction proof: the original body endpoint does not identify a folder.
+     * Verify exact current Sent membership before treating a detail as already read.
+     * No route, marker, cache or permission change is introduced here.
+     */
+    public function assertNativeSentMembership(Request $request, string $mailbox, string $message): void
+    {
+        abort_unless(preg_match('/^[a-f0-9]{32}$/D', $message), 404);
+        $result = $this->call($request, $mailbox, 'POST', 'folders/sent/search', [
+            'query' => '', 'page' => 0, 'limit' => 20, 'sort' => 'desc', 'include_ids' => [$message],
+        ]);
+        abort_unless($result['status'] === 200, in_array($result['status'], [403, 404], true) ? $result['status'] : 503);
+        $data = $result['data'] ?? [];
+        $items = $data['items'] ?? null;
+        abort_unless(is_array($items) && array_is_list($items) && is_int($data['total'] ?? null)
+            && array_key_exists('next', $data) && $data['next'] === null, 503);
+        abort_if($data['total'] === 0 && $items === [], 404);
+        abort_unless($data['total'] === 1 && count($items) === 1 && ($items[0]['id'] ?? null) === $message
+            && ($items[0]['folder'] ?? null) === 'sent', 503);
     }
 
     public function message(Request $request, string $mailbox, string $message): JsonResponse

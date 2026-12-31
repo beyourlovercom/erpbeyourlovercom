@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
 import {
   ArrowDownUp,
   Download,
@@ -268,7 +269,7 @@ function coverToneClass(item: AttachmentCenterItem) {
           </div>
 
           <a
-            href="/api/attachments/export-invoices"
+            :href="vitaApiPath('/api/attachments/export-invoices')"
             class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
           >
             <Download class="size-3.5 text-muted-foreground" />
@@ -372,7 +373,7 @@ function coverToneClass(item: AttachmentCenterItem) {
             >
               <img
                 v-if="item.category === 'image' && !brokenThumbIds.has(item.id)"
-                :src="`/api/attachments/${item.id}?inline=1`"
+                :src="vitaApiPath(`/api/attachments/${item.id}?inline=1`)"
                 :alt="item.filename"
                 loading="lazy"
                 class="size-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
@@ -402,7 +403,7 @@ function coverToneClass(item: AttachmentCenterItem) {
                 </AppTooltip>
                 <AppTooltip content="下载">
                   <a
-                    :href="`/api/attachments/${item.id}?download=1`"
+                    :href="vitaApiPath(`/api/attachments/${item.id}?download=1`)"
                     class="inline-flex size-7 items-center justify-center rounded-md text-foreground hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
                     @click.stop
                   >
@@ -473,7 +474,7 @@ function coverToneClass(item: AttachmentCenterItem) {
                 >
                   <img
                     v-if="item.category === 'image' && !brokenThumbIds.has(item.id)"
-                    :src="`/api/attachments/${item.id}?inline=1`"
+                    :src="vitaApiPath(`/api/attachments/${item.id}?inline=1`)"
                     :alt="item.filename"
                     loading="lazy"
                     class="size-full object-cover"
@@ -530,7 +531,7 @@ function coverToneClass(item: AttachmentCenterItem) {
                 </AppTooltip>
                 <AppTooltip content="下载附件">
                   <a
-                    :href="`/api/attachments/${item.id}?download=1`"
+                    :href="vitaApiPath(`/api/attachments/${item.id}?download=1`)"
                     class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
                   >
                     <Download class="size-3.5" />
@@ -572,7 +573,7 @@ function coverToneClass(item: AttachmentCenterItem) {
             <DialogTitle class="truncate text-sm">{{ previewItem?.filename }}</DialogTitle>
             <div v-if="previewItem" class="flex shrink-0 items-center gap-1.5">
               <a
-                :href="`/api/attachments/${previewItem.id}?download=1`"
+                :href="vitaApiPath(`/api/attachments/${previewItem.id}?download=1`)"
                 class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/75 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-foreground hover:bg-black/[0.04]"
               >
                 <Download class="size-3.5" />
@@ -593,13 +594,13 @@ function coverToneClass(item: AttachmentCenterItem) {
         <div v-if="previewItem" class="mt-2 flex max-h-[75vh] items-center justify-center overflow-auto rounded-xl bg-black/[0.03] p-2 dark:bg-white/[0.03]">
           <img
             v-if="previewItem.category === 'image'"
-            :src="`/api/attachments/${previewItem.id}?inline=1`"
+            :src="vitaApiPath(`/api/attachments/${previewItem.id}?inline=1`)"
             :alt="previewItem.filename"
             class="max-h-[70vh] max-w-full rounded-lg object-contain"
           >
           <iframe
             v-else-if="previewItem.category === 'pdf'"
-            :src="`/api/attachments/${previewItem.id}?inline=1`"
+            :src="vitaApiPath(`/api/attachments/${previewItem.id}?inline=1`)"
             class="h-[70vh] w-full rounded-lg border-0"
           />
         </div>

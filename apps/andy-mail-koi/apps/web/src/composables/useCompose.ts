@@ -1,4 +1,5 @@
 import { safeQuotedHtml } from '~/composables/compose-utils'
+import { canonicalReplyAll, missingReplyAllCc, splitRecipients, type ReplyAllPlan } from '~/lib/reply-all'
 import { useDebounceFn } from '@vueuse/core'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
@@ -56,6 +57,12 @@ export function useCompose() {
   const composeAccountId = ref<string | null>(typeof route.query.accountId === 'string' ? route.query.accountId : null)
   const selectedAccountId = ref<string | null>(typeof route.query.accountId === 'string' ? route.query.accountId : null)
   const operationNotice = ref('')
+  const manualReplyNotice = ref(route.query.manualReply === '1')
+  const replyAllGate=ref<'pending'|'blocked'|'ready'|null>('replyAllTo' in route.query?'pending':null)
+  const replyAllNotice=ref('')
+  const replyAllPlan=ref<ReplyAllPlan|null>(null)
+  let replyAllInFlight=''
+  const replyAllBlocked=computed(()=>replyAllGate.value==='pending'||replyAllGate.value==='blocked')
   const isSending = ref(false)
   const isSavingDraft = ref(false)
   const draftSaveStatus = ref<'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'blocked'>('idle')
@@ -65,15 +72,30 @@ export function useCompose() {
   const initializedQueryKey = ref('')
   const appliedDefaultSignatureKey = ref('')
   const compose = ref<ComposeState>(createEmptyCompose())
-  if(typeof route.query.recipient==='string'&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(route.query.recipient))compose.value.to=route.query.recipient
+  if(!replyAllGate.value&&!manualReplyNotice.value&&typeof route.query.recipient==='string'&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(route.query.recipient))compose.value.to=route.query.recipient
   let lastSavedContent = ''
-  const fingerprint = () => JSON.stringify([composeAccountId.value,compose.value.sourceNativeId,compose.value.kind,compose.value.to,compose.value.subject,compose.value.bodyText,compose.value.bodyHtml,compose.value.quoteHtml,compose.value.quoteText,compose.value.includeSignature,compose.value.cc,compose.value.bcc,compose.value.attachments.map(a=>[a.id,a.cid,a.size])])
+  const effectiveAttachments=()=>compose.value.attachments.filter(a=>!composeAccount.value?.bylComposeCapabilities?.inlineImages||!a.inline||!a.cid||compose.value.bodyHtml.includes('cid:'+a.cid))
+  const fingerprint = () => JSON.stringify([composeAccountId.value,compose.value.sourceNativeId,compose.value.kind,compose.value.to,compose.value.subject,compose.value.bodyText,compose.value.bodyHtml,compose.value.quoteHtml,compose.value.quoteText,compose.value.includeSignature,compose.value.cc,compose.value.bcc,effectiveAttachments().map(a=>[a.id,a.cid,a.size])])
+  const hasDraftContent=()=>!!(compose.value.to.trim()||compose.value.cc.trim()||compose.value.bcc.trim()||compose.value.subject.trim()||compose.value.bodyText.trim()||compose.value.quoteHtml||compose.value.quoteText||effectiveAttachments().length||compose.value.bodyHtml.replace(/<[^>]*>/g,'').replace(/&nbsp;|&#160;/gi,'').trim()||/<(?:img|table|hr)\b/i.test(compose.value.bodyHtml))
+  const authState=useState<{user?:{id?:string}|null}|null>('auth-me')
+  const actorId=()=>authState.value?.user?.id??null
+  let active=true
+  const draftSaveBlocked=ref(false)
+  let saveInFlight:Promise<void>|null=null
+  let recoveryAttempt:ReturnType<typeof makeSaveAttempt>|null=null
+  let composeToken=typeof route.query.composeToken==='string'&&/^[a-f0-9]{32}$/.test(route.query.composeToken)?route.query.composeToken:''
+  let composeTokenState:ComposeState|null=composeToken?compose.value:null
+  function resetSaveIdentity(){lastSavedContent='';draftSaveBlocked.value=false;recoveryAttempt=null;composeToken='';composeTokenState=null}
+
+  const tokenMailbox=typeof route.query.accountId==='string'?route.query.accountId:null
+  const tokenRecoveryPending=ref(!!composeToken&&!route.query.draftId)
+  let tokenRecoveryStarted=false
   const pendingRecoverySnapshot = ref<ComposeRecoverySnapshot | null>(null)
   const recoveryConflict = ref<ComposeRecoveryConflict | null>(null)
   const retryableAttachmentFiles = new Map<string, File>()
   const restoredRecoverySnapshot = readComposeRecoverySnapshot()
   if (false) {
-  } else if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo) {
+  } else if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo && !route.query.forwardTo && !replyAllGate.value && !manualReplyNotice.value) {
     composeAccountId.value = restoredRecoverySnapshot.composeAccountId
     selectedAccountId.value = restoredRecoverySnapshot.selectedAccountId
     pendingRecoverySnapshot.value = restoredRecoverySnapshot
@@ -109,7 +131,7 @@ export function useCompose() {
   ] = [accountsFetch, draftMessagesFetch, contactsFetch, signaturesFetch, templatesFetch]
 
   const accounts = computed(() => accountsData.value?.accounts ?? [])
-  const composeAccount = computed(() => accounts.value.find((account) => account.id === composeAccountId.value) ?? null)
+  const composeAccount = computed(() => replyAllBlocked.value?null:accounts.value.find((account) => account.id === composeAccountId.value) ?? null)
   const draftMessages = computed(() => draftMessagesData.value?.drafts.filter(d=>d.sendState!=='accepted').slice(0,10)??[])
   const contacts = computed(() => contactsData.value?.contacts ?? [])
   const signatures = computed(() => signaturesData.value?.signatures ?? [])
@@ -163,12 +185,40 @@ export function useCompose() {
 
   watch(signatures, () => applyDefaultSignature())
 
+  const validReplyAllRoute=(source:string)=>typeof route.query.replyAllTo==='string'&&route.query.replyAllTo===source&&/^[a-f0-9]{32}~[a-f0-9]{32}~inbox$/.test(source)&&!['draftId','replyTo','forwardTo','recipient','accountId','manualReply'].some(key=>key in route.query)
+  function rejectReplyAll(){
+    replyAllGate.value='blocked'
+    replyAllNotice.value='无法核实当前原件或全部回复权限，未写入收件人或发送。请返回原邮件重新操作。'
+  }
+  async function verifyReplyAll(source:string,email?:EmailDetailResponse['email']){
+    if(!validReplyAllRoute(source))return null
+    const exact=email??(await $fetch<EmailDetailResponse>(`/api/emails/${source}`)).email
+    const directory=await $fetch<AccountsResponse>('/api/accounts')
+    if(!validReplyAllRoute(source)||exact.id!==source)return null
+    return canonicalReplyAll(exact,directory.accounts.find(a=>a.id===exact.accountId)??null)
+  }
+  const canApplyReplyAll=computed(()=>replyAllGate.value==='ready'&&!!replyAllPlan.value&&validReplyAllRoute(replyAllPlan.value.sourceId)&&!!compose.value.draftId&&compose.value.sourceNativeId===replyAllPlan.value.sourceId&&composeAccountId.value===replyAllPlan.value.accountId&&compose.value.sendState==='draft'&&missingReplyAllCc(replyAllPlan.value,compose.value).length>0)
+  async function applyReplyAllRecipients(){
+    const current=compose.value, source=replyAllPlan.value?.sourceId
+    if(!source||!canApplyReplyAll.value)return
+    try{
+      const plan=await verifyReplyAll(source)
+      if(!plan||compose.value!==current||!canApplyReplyAll.value||current.sourceNativeId!==plan.sourceId||composeAccountId.value!==plan.accountId){replyAllNotice.value='原件或回复权限已变化，保留原草稿，未添加抄送。';return}
+      const extra=missingReplyAllCc(plan,current)
+      if(extra.length)current.cc=[...splitRecipients(current.cc),...extra].join(', ')
+      replyAllPlan.value=plan
+      replyAllNotice.value=extra.length?'已按人工确认补充核实的抄送地址；原草稿正文、原收件人及密送保留。':'原草稿收件人未改变。'
+    }catch{replyAllNotice.value='无法核实当前原件，原草稿未改变。'}
+  }
   async function initializeFromQuery() {
     const draftId = typeof route.query.draftId === 'string' ? route.query.draftId : ''
+    const isReplyAll='replyAllTo' in route.query
     const forward=typeof route.query.forwardTo==='string'
-    const replyTo = forward ? String(route.query.forwardTo) : typeof route.query.replyTo === 'string' ? route.query.replyTo : ''
+    const replyTo = isReplyAll ? String(route.query.replyAllTo??'') : forward ? String(route.query.forwardTo) : typeof route.query.replyTo === 'string' ? route.query.replyTo : ''
     const kind=forward?'forward':'reply'
-    const queryKey = draftId ? `draft:${draftId}` : replyTo ? `${kind}:${replyTo}` : ''
+    const queryKey = isReplyAll ? `reply-all:${replyTo}` : draftId ? `draft:${draftId}` : replyTo ? `${kind}:${replyTo}` : ''
+    if(isReplyAll&&!validReplyAllRoute(replyTo)){rejectReplyAll();return}
+    if(isReplyAll&&replyAllInFlight===queryKey)return
 
     if (!queryKey || initializedQueryKey.value === queryKey) {
       return
@@ -184,16 +234,35 @@ export function useCompose() {
       return
     }
 
+    if(isReplyAll)replyAllInFlight=queryKey
     try {
       const response = await $fetch<EmailDetailResponse>(`/api/emails/${replyTo}`)
       const email = response.email
+      const allPlan=isReplyAll?await verifyReplyAll(replyTo,email):null
+      if(isReplyAll&&!allPlan){rejectReplyAll();return}
+      if (!forward && !email.bylReplyTarget) {
+        // Never bind an ambiguous or self-addressed original as a reply.
+        // Deliberate independent compose with no guessed address or copied quote.
+        composeAccountId.value=email.accountId
+        selectedAccountId.value=email.accountId
+        resetSaveIdentity()
+        compose.value=createEmptyCompose()
+        manualReplyNotice.value=true
+        initializedQueryKey.value=queryKey
+        return
+      }
       const prefix=forward?'Fwd:':'Re:'
       const subject = email.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? email.subject : `${prefix} ${email.subject}`
 
       let initialReplyText = ''
       const freshDrafts=await $fetch<DraftMessagesResponse>('/api/drafts')
       const serverDraft=(freshDrafts.drafts??[]).find(d=>d.sourceNativeId===email.id&&(d.kind??'reply')===kind)
-      if(serverDraft){loadDraft(serverDraft,false);initializedQueryKey.value=queryKey;return}
+      if(isReplyAll&&!validReplyAllRoute(replyTo)){rejectReplyAll();return}
+      if(serverDraft){
+        loadDraft(serverDraft,false)
+        if(allPlan){replyAllPlan.value=allPlan;replyAllGate.value='ready';replyAllNotice.value='已打开原回复草稿，未覆盖原收件人或正文。可人工确认补充核实的抄送地址。'}
+        initializedQueryKey.value=queryKey;return
+      }
 
       const rawOriginalText = email.bodyText?.trim()
         ? email.bodyText
@@ -223,12 +292,13 @@ export function useCompose() {
 
       composeAccountId.value = email.accountId
       selectedAccountId.value = email.accountId
+      resetSaveIdentity()
       compose.value = {
         draftId: '',
         sourceNativeId: email.id,
         kind,
-        to: forward?'':email.bylReplyTarget || '',
-        cc: '',
+        to: forward?'':allPlan?.to??email.bylReplyTarget??'',
+        cc: allPlan?.cc.join(', ')??'',
         bcc: '',
         subject,
         bodyText: initialReplyText,
@@ -239,10 +309,14 @@ export function useCompose() {
         inReplyTo: forward?undefined:email.messageId,
         references: !forward&&email.messageId ? [email.messageId] : [],
       }
+      if(allPlan){replyAllPlan.value=allPlan;replyAllGate.value='ready';replyAllNotice.value='已填入核实的回复地址和原件抄送地址，请人工核对；密送未自动添加。'}
       initializedQueryKey.value = queryKey
       appliedDefaultSignatureKey.value = ''
     } catch (error) {
-      operationNotice.value = `加载回复邮件失败：${getErrorMessage(error)}`
+      if(isReplyAll)rejectReplyAll()
+      else operationNotice.value = `加载回复邮件失败：${getErrorMessage(error)}`
+    } finally {
+      if(isReplyAll)replyAllInFlight=''
     }
   }
 
@@ -251,7 +325,33 @@ export function useCompose() {
     resolvePendingRecoverySnapshot()
   }, { immediate: true })
 
+  watch([accounts,authState],()=>{
+    if(!tokenRecoveryPending.value||tokenRecoveryStarted||!accounts.value.length||!actorId())return
+    tokenRecoveryStarted=true
+    if(!tokenMailbox||!accounts.value.some(a=>a.id===tokenMailbox&&a.access?.canSend===true)){
+      blockSave('原发件身份当前不可用，未核对或重建草稿。');tokenRecoveryPending.value=false;return
+    }
+    composeAccountId.value=tokenMailbox;selectedAccountId.value=tokenMailbox
+    void recoverComposeToken()
+  },{immediate:true})
+
+  async function recoverComposeToken(){
+    const token=composeToken,account=tokenMailbox,actor=actorId()
+    if(!token||!account){tokenRecoveryPending.value=false;return}
+    try{
+      const existing=(await $fetch<{draft:DraftMessageItem}>(`/api/drafts/compose-token/${account}/${token}`)).draft
+      if(active&&actor===actorId()&&composeToken===token&&composeAccountId.value===account){
+        loadDraft(existing)
+        operationNotice.value='已核对原草稿并恢复服务端保存内容。'
+      }
+    }catch(error){
+      const e=error as {status?:number,statusCode?:number,response?:{status?:number}}
+      if(active&&actor===actorId()&&composeToken===token&&(e.statusCode??e.status??e.response?.status)!==404)blockSave('原草稿核对失败。保留原标识，手动保存可核对。')
+    }finally{tokenRecoveryPending.value=false}
+  }
+
   function clearCompose() {
+    resetSaveIdentity()
     compose.value = createEmptyCompose()
     retryableAttachmentFiles.clear()
     initializedQueryKey.value = ''
@@ -262,6 +362,7 @@ export function useCompose() {
   }
 
   function loadDraft(message: DraftMessageItem, updateRoute = true) {
+    resetSaveIdentity()
     pendingRecoverySnapshot.value = null
     recoveryConflict.value = null
     composeAccountId.value = message.accountId
@@ -292,120 +393,99 @@ export function useCompose() {
     draftSaveStatus.value = 'saved'
     draftSaveError.value = ''
     if (updateRoute) {
+      replyAllGate.value=null;replyAllPlan.value=null;replyAllNotice.value=''
       initializedQueryKey.value = `draft:${message.id}`
       void router.replace({ query: { draftId: message.id } })
     }
   }
 
+  function makeSaveAttempt(accountId:string) {
+    const state=compose.value
+    if(composeTokenState!==state){composeToken=opaqueId();composeTokenState=state}
+    const attachments=effectiveAttachments()
+    const kind=state.kind??(state.sourceNativeId?'reply':'compose')
+    const payload={
+      accountId, sourceNativeId:state.sourceNativeId||null,kind,revision:state.revision,
+      ...(!state.draftId&&kind==='compose'?{composeToken}:{}),
+      includeSignature:state.includeSignature===true,to:state.to,cc:state.cc,bcc:state.bcc,subject:state.subject,
+      bodyText:state.bodyText,bodyHtml:state.bodyHtml,quoteHtml:state.quoteHtml||'',quoteText:state.quoteText||'',
+      draftAttachmentIds:attachments.filter(a=>a.id&&!a.contentBase64&&a.status==='saved').map(a=>a.id),
+      attachments:attachments.filter(a=>a.contentBase64).map(a=>({id:a.id,cid:a.cid||null,inline:a.inline===true,filename:a.filename,contentType:a.contentType,size:a.size,contentBase64:a.contentBase64})),
+    }
+    return {state,accountId,actor:actorId(),id:state.draftId,payload,fingerprint:fingerprint(),expectedAttachments:attachments.map(a=>a.id).sort().join('|')}
+  }
+  function matchesAttempt(returned:DraftMessageItem,attempt:ReturnType<typeof makeSaveAttempt>){
+    const p=attempt.payload
+    return /^[a-f0-9]{32}$/.test(returned.id)&&Number.isInteger(returned.revision)&&returned.accountId===attempt.accountId&&(!attempt.id||returned.id===attempt.id)&&returned.sendState==='draft'&&
+      (returned.kind??(returned.sourceNativeId?'reply':'compose'))===p.kind&&(returned.sourceNativeId||null)===p.sourceNativeId&&
+      (returned.to||'')===p.to&&(returned.subject||'')===p.subject&&(returned.bodyText||'')===p.bodyText&&(returned.bodyHtml||'')===p.bodyHtml&&
+      (returned.quoteHtml||'')===p.quoteHtml&&(returned.quoteText||'')===p.quoteText&&(returned.includeSignature===true)===p.includeSignature&&
+      (returned.cc||'')===p.cc&&(returned.bcc||'')===p.bcc&&(returned.attachments??[]).map(a=>a.id).sort().join('|')===attempt.expectedAttachments
+  }
+  function blockSave(message:string,attempt:ReturnType<typeof makeSaveAttempt>|null=null){
+    draftSaveBlocked.value=true;recoveryAttempt=attempt;draftSaveStatus.value='error';draftSaveError.value=message
+  }
   async function saveDraft(options: { silent?: boolean, updateRoute?: boolean } = {}) {
-    const accountId = composeAccountId.value || selectedAccountId.value
-    if (!accountId || composeAccount.value?.access?.canSend!==true) return
-    if(compose.value.sendState && compose.value.sendState!=='draft')return
-    if(compose.value.draftId && fingerprint()===lastSavedContent){draftSaveStatus.value='saved';return}
-
-    if (hasPendingAttachments()) {
-      draftSaveStatus.value = 'blocked'
-      draftSaveError.value = '附件仍在上传或扫描，稍后自动保存'
-      if (!options.silent) {
-        operationNotice.value = '附件仍在上传或扫描，稍后再保存草稿'
-      }
-      return
-    }
-
-    const hasContent = compose.value.to || compose.value.cc || compose.value.bcc || compose.value.subject || compose.value.bodyText || compose.value.bodyHtml || compose.value.quoteHtml || compose.value.quoteText || compose.value.attachments.length
-    if (!hasContent) {
-      draftSaveStatus.value = 'idle'
-      draftSaveError.value = ''
-      if (!options.silent) {
-        operationNotice.value = '草稿为空'
-      }
-      return
-    }
-
-    if(composeAccount.value?.bylComposeCapabilities?.inlineImages)compose.value.attachments=compose.value.attachments.filter(a=>!a.inline||!a.cid||compose.value.bodyHtml.includes('cid:'+a.cid))
-    draftSaveStatus.value = 'saving'
-    draftSaveError.value = ''
-    if (!options.silent) {
-      isSavingDraft.value = true
-    }
-    try {
-      const payload = {
-        accountId,
-        sourceNativeId: compose.value.sourceNativeId || null,
-        kind: compose.value.kind??(compose.value.sourceNativeId?'reply':'compose'),
-        revision: compose.value.revision,
-        includeSignature: compose.value.includeSignature===true,
-        to: compose.value.to,
-        cc: compose.value.cc,
-        bcc: compose.value.bcc,
-        subject: compose.value.subject,
-        bodyText: compose.value.bodyText,
-        bodyHtml: compose.value.bodyHtml,
-        quoteHtml:compose.value.quoteHtml||'', quoteText:compose.value.quoteText||'',
-        draftAttachmentIds: compose.value.attachments
-          .filter((attachment) => attachment.id && !attachment.contentBase64 && attachment.status === 'saved')
-          .map((attachment) => attachment.id),
-        attachments: compose.value.attachments
-          .filter((attachment) => attachment.contentBase64)
-          .map((attachment) => ({
-            id:attachment.id, cid:attachment.cid||null, inline:attachment.inline===true,
-            filename: attachment.filename,
-            contentType: attachment.contentType,
-            size: attachment.size,
-            contentBase64: attachment.contentBase64,
-          })),
-      }
-      const savedFingerprint=fingerprint()
-      const expectedAttachments=compose.value.attachments.map(a=>a.id).sort().join('|')
-      const response = compose.value.draftId
-        ? await $fetch<{ draft: DraftMessageItem }>(`/api/drafts/${compose.value.draftId}`, {
-            method: 'PATCH',
-            body: payload,
-          })
-        : await $fetch<{ draft: DraftMessageItem }>('/api/drafts', {
-            method: 'POST',
-            body: payload,
-      })
-
-      // A concurrent editor may already own the source-scoped draft. Never
-      // send its content just because the create POST returned a valid ID.
-      const returned=response.draft
-      const kind=returned.kind??(returned.sourceNativeId?'reply':'compose')
-      if(kind!==payload.kind || (returned.sourceNativeId||null)!==payload.sourceNativeId || (returned.to||'')!==payload.to
-        || (returned.subject||'')!==payload.subject || (returned.bodyText||'')!==payload.bodyText || (returned.bodyHtml||'')!==payload.bodyHtml
-        || (returned.quoteHtml||'')!==payload.quoteHtml || (returned.quoteText||'')!==payload.quoteText || (returned.includeSignature===true)!==payload.includeSignature || (returned.cc||'')!==payload.cc || (returned.bcc||'')!==payload.bcc
-        ||(returned.attachments??[]).map(a=>a.id).sort().join('|')!==expectedAttachments){
-        draftSaveStatus.value='blocked';draftSaveError.value='已存在另一份草稿；请载入核对。';operationNotice.value=draftSaveError.value
-        return
-      }
-      compose.value.draftId = response.draft.id
-      compose.value.revision = response.draft.revision
-      compose.value.sendState = response.draft.sendState
-      lastSavedContent=savedFingerprint
-      const saved=new Map((response.draft.attachments??[]).map(a=>[a.id,mapStoredAttachmentToCompose(a)]))
-      compose.value.attachments=compose.value.attachments.map(a=>saved.get(a.id)??a)
-      if (!options.silent) {
-        operationNotice.value = '草稿已保存'
-      }
-      await refreshDraftMessages()
-      initializedQueryKey.value = `draft:${response.draft.id}`
-      if (options.updateRoute !== false) {
-        void router.replace({ query: { draftId: response.draft.id } })
-      }
-      lastDraftSavedAt.value = new Date().toISOString()
-      draftSaveStatus.value = 'saved'
-      draftSaveError.value = ''
-    } catch (error) {
-      draftSaveStatus.value = 'error'
-      draftSaveError.value = getErrorMessage(error)
-      if (!options.silent) {
-        operationNotice.value = `保存草稿失败：${getErrorMessage(error)}`
-      }
-    } finally {
-      if (!options.silent) {
-        isSavingDraft.value = false
+    if(saveInFlight)return saveInFlight
+    if(tokenRecoveryPending.value||(options.silent&&draftSaveBlocked.value))return
+    const accountId=composeAccountId.value||selectedAccountId.value
+    if(!accountId||composeAccount.value?.access?.canSend!==true){if(accountId)blockSave('当前发件权限不可用，正文已保留。');return}
+    if(compose.value.sendState&&compose.value.sendState!=='draft')return
+    if(!draftSaveBlocked.value&&compose.value.draftId&&fingerprint()===lastSavedContent){draftSaveStatus.value='saved';return}
+    if(hasPendingAttachments()){draftSaveStatus.value='blocked';draftSaveError.value='附件仍在上传或扫描，稍后自动保存';return}
+    if(!hasDraftContent()&&!compose.value.draftId){draftSaveStatus.value='idle';return}
+    const retry=recoveryAttempt
+    if(retry&&(retry.state!==compose.value||retry.accountId!==accountId||retry.actor!==actorId())){blockSave('上次保存结果待核对；请返回原发件身份或原草稿。',retry);return}
+    const attempt=retry??makeSaveAttempt(accountId)
+    const stillCurrent=()=>active&&attempt.actor===actorId()&&attempt.state===compose.value&&attempt.accountId===composeAccountId.value
+    draftSaveStatus.value='saving';draftSaveError.value='';isSavingDraft.value=true
+    const run=async()=>{
+      try{
+        if('composeToken' in attempt.payload&&attempt.payload.composeToken&&!route.query.draftId){
+          // Persist only actor-bound opaque recovery identity, not content or recipients.
+          await router.replace({query:{...route.query,accountId:attempt.accountId,composeToken:attempt.payload.composeToken}})
+          if(!stillCurrent())return
+        }
+        let returned:DraftMessageItem
+        if(retry&&attempt.id){
+          // Unknown PATCH: exact read-back first. Never overwrite a concurrent revision.
+          const existing=(await $fetch<{draft:DraftMessageItem}>('/api/drafts/'+attempt.id)).draft
+          if(matchesAttempt(existing,attempt)&&existing.revision===Number(attempt.payload.revision)+1)returned=existing
+          else if(existing.revision===attempt.payload.revision&&existing.sendState==='draft')returned=(await $fetch<{draft:DraftMessageItem}>('/api/drafts/'+attempt.id,{method:'PATCH',body:attempt.payload})).draft
+          else {if(stillCurrent())blockSave('草稿版本已变化，请核对原草稿；保留当前编辑内容。',attempt);return}
+        }else{
+          const path=attempt.id?'/api/drafts/'+attempt.id:'/api/drafts'
+          returned=(await $fetch<{draft:DraftMessageItem}>(path,{method:attempt.id?'PATCH':'POST',body:attempt.payload})).draft
+        }
+        if(!stillCurrent())return
+        if(!matchesAttempt(returned,attempt)){blockSave('已存在另一份草稿；请载入核对，当前内容未覆盖。',attempt);return}
+        const state=compose.value
+        state.draftId=returned.id;state.revision=returned.revision;state.sendState=returned.sendState
+        lastSavedContent=attempt.fingerprint
+        const saved=new Map((returned.attachments??[]).map(a=>[a.id,mapStoredAttachmentToCompose(a)]))
+        // Preserve concurrent editor/attachment changes. Do not rewrite an empty/same array.
+        if(saved.size)state.attachments=state.attachments.map(a=>saved.get(a.id)??a)
+        draftSaveBlocked.value=false;recoveryAttempt=null
+        initializedQueryKey.value=options.updateRoute===false&&typeof route.query.replyAllTo==='string'?`reply-all:${route.query.replyAllTo}`:`draft:${returned.id}`
+        if(options.updateRoute!==false||(!state.sourceNativeId&&!route.query.draftId)){const {composeToken:unusedToken,...query}=route.query;void router.replace({query:{...query,draftId:returned.id}})}
+        lastDraftSavedAt.value=new Date().toISOString()
+        draftSaveStatus.value=fingerprint()===lastSavedContent?'saved':'pending'
+        if(!options.silent)operationNotice.value='草稿已保存'
+        void refreshDraftMessages().catch(()=>undefined)
+      }catch(error){
+        if(!stillCurrent())return
+        const e=error as {status?:number,statusCode?:number,response?:{status?:number}}
+        const status=e.statusCode??e.status??e.response?.status
+        const uncertain=!status||status>=500||status===408||status===429
+        blockSave(status===403?'保存权限未通过。已停止自动保存，请核对权限后手动保存。':uncertain?'保存结果待核实。已停止自动保存；请手动保存以核对原草稿。':`保存失败：${getErrorMessage(error)}。已停止自动保存。`,(uncertain||retry||status===409)?attempt:null)
       }
     }
+    saveInFlight=run().finally(()=>{
+      saveInFlight=null;isSavingDraft.value=false
+      if(!stillCurrent())return
+      if(!draftSaveBlocked.value&&fingerprint()!==lastSavedContent&&(hasDraftContent()||compose.value.draftId))saveServerDraft()
+    })
+    return saveInFlight
   }
 
   async function sendMessage() {
@@ -419,7 +499,7 @@ export function useCompose() {
     isSending.value=true
     try {
       if (compose.value.sendState==='draft'||!compose.value.sendState) {
-        await saveDraft({updateRoute:false})
+        await saveDraft({silent:true,updateRoute:false})
         if(draftSaveStatus.value!=='saved'||lastSavedContent!==fingerprint()||!compose.value.draftId||compose.value.revision===undefined)throw new Error('草稿尚未确认保存')
       }
       const id=compose.value.draftId
@@ -553,7 +633,7 @@ export function useCompose() {
 
   function resolvePendingRecoverySnapshot() {
     const snapshot = pendingRecoverySnapshot.value
-    if (!snapshot || route.query.draftId || route.query.replyTo || recoveryConflict.value) {
+    if (!snapshot || route.query.draftId || route.query.replyTo || route.query.forwardTo || replyAllGate.value || manualReplyNotice.value || recoveryConflict.value) {
       return
     }
 
@@ -603,6 +683,7 @@ export function useCompose() {
     recoveryConflict.value = null
     clearComposeRecoverySnapshot()
     retryableAttachmentFiles.clear()
+    resetSaveIdentity()
     compose.value = createEmptyCompose()
     initializedQueryKey.value = ''
     appliedDefaultSignatureKey.value = ''
@@ -618,6 +699,7 @@ export function useCompose() {
     recoveryConflict.value = null
     composeAccountId.value = snapshot.composeAccountId
     selectedAccountId.value = snapshot.selectedAccountId
+    resetSaveIdentity()
     compose.value = sanitizeRecoveredCompose(snapshot.compose)
     retryableAttachmentFiles.clear()
     initializedQueryKey.value = compose.value.draftId ? `recovered:${compose.value.draftId}` : 'recovered:local'
@@ -639,7 +721,7 @@ export function useCompose() {
   }, 250)
 
   const saveServerDraft = useDebounceFn(() => {
-    if (isSending.value || isSavingDraft.value || (compose.value.sendState && compose.value.sendState!=='draft') || !hasComposeContent(compose.value)) {
+    if (isSending.value || isSavingDraft.value || tokenRecoveryPending.value || draftSaveBlocked.value || fingerprint()===lastSavedContent || (compose.value.sendState && compose.value.sendState!=='draft') || (!hasDraftContent()&&!compose.value.draftId)) {
       return
     }
     if (hasPendingAttachments()) {
@@ -653,11 +735,13 @@ export function useCompose() {
   watch(
     [compose, composeAccountId, selectedAccountId],
     () => {
-      if (pendingRecoverySnapshot.value || recoveryConflict.value) {
+      if (replyAllBlocked.value || tokenRecoveryPending.value || pendingRecoverySnapshot.value || recoveryConflict.value) {
         return
       }
 
-      if (hasComposeContent(compose.value)) {
+      if (hasDraftContent()||compose.value.draftId) {
+        if(draftSaveBlocked.value){saveLocalRecovery();return}
+        if(fingerprint()===lastSavedContent)return
         if (draftSaveStatus.value !== 'saving') {
           draftSaveStatus.value = hasPendingAttachments() ? 'blocked' : 'pending'
           draftSaveError.value = hasPendingAttachments() ? '附件仍在上传或扫描，稍后自动保存' : ''
@@ -674,10 +758,10 @@ export function useCompose() {
     { deep: true },
   )
 
-  const unsaved=()=>hasComposeContent(compose.value)&&(!compose.value.sendState||compose.value.sendState==='draft')&&fingerprint()!==lastSavedContent
+  const unsaved=()=>(hasDraftContent()||!!compose.value.draftId)&&(!compose.value.sendState||compose.value.sendState==='draft')&&fingerprint()!==lastSavedContent
   const protectUnsaved=(e:BeforeUnloadEvent)=>{if(unsaved()){e.preventDefault();e.returnValue=''}}
   onMounted(()=>window.addEventListener('beforeunload',protectUnsaved))
-  onBeforeUnmount(()=>window.removeEventListener('beforeunload',protectUnsaved))
+  onBeforeUnmount(()=>{active=false;window.removeEventListener('beforeunload',protectUnsaved)})
   onBeforeRouteLeave(async()=>{
     if(!unsaved())return true
     await saveDraft({silent:true,updateRoute:false})
@@ -690,9 +774,14 @@ export function useCompose() {
     composeAccountId,
     selectedAccountId,
     operationNotice,
+    manualReplyNotice,
+    replyAllNotice,
+    canApplyReplyAll,
+    applyReplyAllRecipients,
     isSending,
     isSavingDraft,
     draftSaveStatus,
+    tokenRecoveryPending,
     draftSaveLabel,
     draftSaveError,
     lastDraftSavedAt,

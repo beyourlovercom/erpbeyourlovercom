@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vitaApiPath } from '~/lib/vita-scope'
+import CopyEmail from "./CopyEmail.vue"
 import { onClickOutside } from '@vueuse/core'
 import {
   Ban,
@@ -435,7 +437,7 @@ onBeforeUnmount(() => {
                 class="absolute right-0 top-full z-40 mt-1 w-36 rounded-xl border border-border bg-[var(--koi-sheet)] p-1 shadow-[var(--koi-shadow-float)]"
               >
                 <a
-                  href="/api/contacts/export?format=csv"
+                  :href="vitaApiPath('/api/contacts/export?format=csv')"
                   class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
                   @click="showExportMenu = false"
                 >
@@ -443,7 +445,7 @@ onBeforeUnmount(() => {
                   <span>导出 CSV</span>
                 </a>
                 <a
-                  href="/api/contacts/export?format=vcf"
+                  :href="vitaApiPath('/api/contacts/export?format=vcf')"
                   class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
                   @click="showExportMenu = false"
                 >
@@ -517,10 +519,9 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else class="flex flex-col gap-0.5">
-          <button
+          <div
             v-for="item in filteredContacts"
             :key="item.id"
-            type="button"
             class="group flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors"
             :class="[
               !isCreatingNew && selectedId === item.id
@@ -540,19 +541,19 @@ onBeforeUnmount(() => {
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5">
-                <span class="truncate text-[13px] font-medium text-foreground">{{ contactDisplayLabel(item) }}</span>
+                <button type="button" class="truncate text-left text-[13px] font-medium text-foreground hover:underline" @click.stop="selectContactItem(item)">{{ contactDisplayLabel(item) }}</button>
                 <span v-if="item.isBlocked" class="shrink-0 rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] font-medium text-red-600 dark:text-red-400">已屏蔽</span>
                 <span v-else-if="item.autoTranslateIncoming || item.autoExtractTasks || item.preSendGuard" class="inline-flex shrink-0 items-center text-amber-600 dark:text-amber-400">
                   <Sparkles class="size-3" />
                 </span>
               </div>
-              <div class="truncate text-[11.5px] text-muted-foreground">{{ item.email }}</div>
+              <div class="truncate text-[11.5px] text-muted-foreground"><CopyEmail :email="item.email"/></div>
             </div>
             <div class="shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
               <div>{{ item.emailCount }} 封</div>
               <div v-if="item.lastEmailAt" class="text-[10.5px] opacity-70">{{ formatEmailDate(item.lastEmailAt) }}</div>
             </div>
-          </button>
+          </div>
         </div>
       </div>
     </aside>
@@ -633,7 +634,7 @@ onBeforeUnmount(() => {
                   </span>
                 </div>
                 <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                  <span class="truncate">{{ form.email || '输入邮箱地址以创建联系人' }}</span>
+                  <CopyEmail v-if="form.email" :email="form.email"/><span v-else>输入邮箱地址以创建联系人</span>
                   <template v-if="selectedContact">
                     <span class="opacity-45">·</span>
                     <span class="tabular-nums">收到 {{ selectedContact.receivedCount }}</span>
