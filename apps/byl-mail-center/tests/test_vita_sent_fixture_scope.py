@@ -1,7 +1,7 @@
 import tempfile,unittest,json
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from vita_sent_fixture_scope import FixtureScope, TRACE, SUBJECT, RECIPIENT
+from vita_sent_fixture_scope import FixtureScope, TRACE, SUBJECT, RECIPIENT, TRACE_M07, SUBJECT_M07
 SOURCE="a"*32
 class FixtureScopeTest(unittest.TestCase):
     def setUp(self):
@@ -36,3 +36,17 @@ class FixtureScopeTest(unittest.TestCase):
     def test_partial_binding_never_overwritten(self):
         self.s.bound.write_text("{")
         self.assertFalse(self.binds());self.assertIsNone(self.s.selected());self.assertEqual(self.s.bound.read_text(),"{")
+
+    def test_m07_explicit_reply_only_preserves_m05_binding(self):
+        self.assertTrue(self.binds())
+        old=self.s.bound.read_bytes()
+        self.s.path.write_text(json.dumps({"v":2,"issued":999,"expires":1020,"source":SOURCE}))
+        msg={"to":[RECIPIENT],"subject":SUBJECT_M07,"body":TRACE_M07+"\n\noriginal","_quote_source":SOURCE}
+        self.assertFalse(self.binds(msg=msg))
+        self.assertFalse(self.binds(parent=SOURCE,msg=self.msg))
+        self.assertFalse(self.binds(parent=SOURCE,msg=dict(msg,body=TRACE_M07.replace("M07","M02"))))
+        self.assertTrue(self.binds(j="d"*32,idem="d"*64,parent=SOURCE,msg=msg))
+        self.assertEqual(self.s.selected(),"d"*32)
+        self.assertEqual(self.s.bound.read_bytes(),old)
+        self.assertFalse(self.binds(j="e"*32,idem="e"*64,parent=SOURCE,msg=msg))
+        self.now=1020;self.assertIsNone(self.s.selected())
