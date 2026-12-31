@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -48,6 +49,11 @@ return new class extends Migration
 
     public function down(): void
     {
+        foreach (['shipping_email_tasks', 'shipping_email_settings', 'shipping_email_templates'] as $table) {
+            if (Schema::hasTable($table) && DB::table($table)->exists()) {
+                throw new RuntimeException('Tracking-ready mail evidence is populated; roll back code while retaining tables.');
+            }
+        }
         Schema::dropIfExists('shipping_email_tasks');
         Schema::dropIfExists('shipping_email_settings');
         Schema::dropIfExists('shipping_email_templates');
