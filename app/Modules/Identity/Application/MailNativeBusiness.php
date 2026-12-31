@@ -73,6 +73,7 @@ final class MailNativeBusiness
     public function overview(User $actor, string $nativeId): array
     {
         [$mailbox,$message,$mail] = $this->verifiedSource($actor, $nativeId);
+
         return $this->overviewFromVerifiedSource($actor, $mailbox, $message, $mail);
     }
 

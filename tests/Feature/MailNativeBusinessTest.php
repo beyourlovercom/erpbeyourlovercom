@@ -61,7 +61,9 @@ final class MailNativeBusinessTest extends TestCase
             }
             if (str_ends_with($req->url(), '/settings')) {
                 $settingsReads++;
-                if ($busyAfterFirst && $settingsReads > 1) return Http::response(['error' => 'archive_busy'], 503);
+                if ($busyAfterFirst && $settingsReads > 1) {
+                    return Http::response(['error' => 'archive_busy'], 503);
+                }
 
                 return Http::response(['mailboxes' => [['id' => $a, 'address' => 'support@beyourlover.com', 'enabled' => true, 'read' => true]]]);
             }
