@@ -422,6 +422,9 @@ final class AllocationRatePreviewTest extends TestCase
 
     public function test_public_usps_postage_is_reused_for_each_warehouse_in_allocation_preview_without_extra_item_markup(): void
     {
+        // The immutable fixture's zone chart ends 2026-12-30; test inside that actual window.
+        // Production stays fail-closed after expiry.
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-15 12:00:00'));
         $u = $this->actor(['logistics.view', 'logistics.operate']);
         $o = $this->order($u);
         $origins = $this->publicUspsRates($u);

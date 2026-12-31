@@ -95,9 +95,11 @@ final class AutoExactWarehouseSkuMappingTest extends TestCase
         $batch = $svc->preview($w, [$row], 'xlsx', 'partial', 'fixture.xlsx', null, $actor);
         self::assertSame(1, $batch->preview_warning_rows);
         self::assertSame(0, $batch->preview_error_rows);
-        self::assertNull(app(WarehouseFinalSkuResolver::class)->expected($p->id, $w->id));
-        $svc->confirm($batch, $actor);
+        // Manual Amazon may use the exact ERP canonical SKU, but that is not a provider mapping.
+        self::assertNull(app(WarehouseFinalSkuResolver::class)->mapped($p->id, $w->id));
         self::assertSame('MANUAL-SKU', app(WarehouseFinalSkuResolver::class)->expected($p->id, $w->id));
+        $svc->confirm($batch, $actor);
+        self::assertSame('MANUAL-SKU', app(WarehouseFinalSkuResolver::class)->mapped($p->id, $w->id));
         $this->assertDatabaseHas('warehouse_inventory', ['product_id' => $p->id, 'warehouse_id' => $w->id, 'quantity_on_hand' => 2]);
     }
 
