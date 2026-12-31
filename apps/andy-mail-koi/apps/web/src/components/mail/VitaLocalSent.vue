@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import MailBody from './MailBody.vue'
 import {vitaScoped} from '~/lib/vita-scope'
-type Original={id:string,message_id:string,original_source:'vita_local_sent',folder:'local_sent',subject:string,from:string,to:string,snippet?:string,text?:string,body_html?:string,accepted_at:number}
+type Original={id:string,message_id:string,original_source:'vita_local_sent',folder:'local_sent',subject:string,from:string,to:string,snippet?:string,text?:string,body_html?:string,accepted_at:number,fixture_only?:boolean}
 const props=defineProps<{query:string,remoteIds:string[]}>()
 const rows=ref<Original[]>([]), detail=ref<Original|null>(null),available=ref(false),loading=ref(false),notice=ref(''),expanded=ref(false),next=ref<number|null>(null)
 let epoch=0,detailEpoch=0
@@ -37,14 +37,14 @@ onBeforeUnmount(()=>{epoch++;detailEpoch++;if(timer)clearTimeout(timer);rows.val
       <p class="text-muted-foreground">仅记录启用后 SMTP 已受理的加密原始邮件，不代表送达，也不是腾讯已同步邮件。保留90天，最多500封及64MiB。当前列表已显示的相同原件不会重复列出。</p>
       <p v-if="loading">加载中…</p><p v-if="notice" role="status">{{notice}}</p><p v-if="!loading&&!visibleRows.length&&!notice">没有匹配的本地原件。</p>
       <button v-for="row in visibleRows" :key="row.id" type="button" class="block w-full rounded-lg border border-border/60 p-2 text-left hover:bg-muted" @click="open(row)">
-        <span class="block truncate font-medium">{{row.subject||'无主题'}}</span><span class="block truncate text-muted-foreground">{{row.to}}</span><span class="block truncate">{{row.snippet}}</span>
+        <span class="block truncate font-medium">{{row.subject||'无主题'}}</span><span v-if="row.fixture_only" class="block text-amber-700">限时历史验收原件（不归档、不补发）</span><span class="block truncate text-muted-foreground">{{row.to}}</span><span class="block truncate">{{row.snippet}}</span>
       </button>
       <button v-if="next!==null" type="button" class="text-blue-600" :disabled="loading" @click="load(next)">加载更多本地原件</button>
       <div v-if="detail" class="min-w-0 rounded-lg border border-border p-2">
         <button type="button" class="text-blue-600" @click="closeDetail">关闭原件详情</button>
         <h3 class="my-2 break-words font-semibold">{{detail.subject}}</h3>
         <p class="break-all">{{detail.from}} → {{detail.to}}</p>
-        <p class="my-1 text-muted-foreground">SMTP 已受理 · 本地真实原件</p>
+        <p class="my-1 text-muted-foreground">SMTP 已受理 · 本地真实原件 <span v-if="detail.fixture_only"> · 限时历史验收</span></p>
         <MailBody v-if="detail.body_html" :html="detail.body_html" compact />
         <p v-else class="whitespace-pre-wrap break-words">{{detail.text}}</p>
       </div>

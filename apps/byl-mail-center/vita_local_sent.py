@@ -2,6 +2,7 @@
 This is not IMAP, an APPEND retry, a sender, or a second outbox.
 """
 import hashlib
+import json
 import re
 from protocols import message_preview
 from mail_store import parse_message
@@ -108,19 +109,54 @@ def detail_original(box,*,actor,mailbox,expected_mailbox,gate,job):
 
 class LocalSentMode:
     """Guarded private flag holds immutable activation Unix seconds."""
-    def __init__(self,private,guarded):
-        self.private,self.guarded=private,guarded
+    def __init__(self,private,guarded,kind="private",conflict_private=None):
+        self.private,self.guarded,self.kind=private,guarded,kind
+        self.conflicts=conflict_private or private
     def gate(self):
         path=self.private/"sent-local-on"
-        if not path.is_file() or (self.private/"sent-archive-on").exists() or (self.private/"sent-archive-test").exists():
+        if not path.is_file() or (self.conflicts/"sent-archive-on").exists() or (self.conflicts/"sent-archive-test").exists():
             raise PermissionError("local sent mode disabled or conflicting")
-        self.guarded(path,"private")
+        self.guarded(path,self.kind)
         raw=path.read_bytes()
         if len(raw)>16 or not re.fullmatch(rb"[1-9][0-9]{0,11}\r?\n?",raw):raise PermissionError("invalid local mode flag")
         return int(raw)
+    def fixture(self,now):
+        path=self.private/"sent-local-fixture"
+        if not path.is_file():return None
+        if (self.private/"sent-local-on").exists():raise PermissionError("fixture/local mode conflict")
+        self.guarded(path,self.kind)
+        raw=path.read_bytes()
+        if len(raw)>4096:raise PermissionError("fixture marker too large")
+        marker=json.loads(raw)
+        keys={"job","mailbox","actor","sha256","trace","subject","recipient","accepted_at","expires_at"}
+        if not isinstance(marker,dict) or set(marker)!=keys or not ID.fullmatch(marker.get("job","")) or not re.fullmatch(r"[a-f0-9]{64}",marker.get("sha256","")) or marker.get("actor")!=ACTOR:
+            raise PermissionError("invalid fixture marker")
+        if type(marker["expires_at"]) is not int or not now<marker["expires_at"]<=now+900 or type(marker["accepted_at"]) is not int or marker["accepted_at"]<=0:
+            raise PermissionError("fixture lease unavailable")
+        for k in ("trace","subject","recipient"):
+            if not isinstance(marker[k],str) or not 0<len(marker[k])<=1000:raise PermissionError("invalid fixture identity")
+        return marker
     def enabled(self):
         try:self.gate();return True
         except (PermissionError,OSError,ValueError):return False
+
+def fixture_original(box,actor,mailbox,expected_mailbox,mode,marker,job=None):
+    if not box.enabled or actor!=ACTOR or mailbox!=expected_mailbox or marker["mailbox"]!=mailbox:
+        raise PermissionError("fixture scope invalid")
+    box.guard()
+    if job is not None and job!=marker["job"]:raise KeyError("not found")
+    with box.tx() as c:
+        row=c.execute("""SELECT a.sealed_mime,a.sha256,s.accepted FROM sent_archive a JOIN send s ON s.id=a.job
+            WHERE a.job=? AND s.state='accepted' AND a.state IN ('pending','attempted')""",(marker["job"],)).fetchone()
+    if not row or row[1]!=marker["sha256"] or row[2]!=marker["accepted_at"] or not row[0]:
+        raise PermissionError("fixture original unavailable")
+    raw=box.unlock_text(marker["job"],row[0])
+    mid,sender,recipient,subject=identity(raw,marker["job"])
+    preview=message_preview(raw)
+    if hashlib.sha256(raw).hexdigest()!=marker["sha256"] or recipient!=marker["recipient"] or subject!=marker["subject"] or marker["trace"] not in preview.get("text",""):
+        raise PermissionError("fixture original mismatch")
+    if mode.fixture(int(box.clock()))!=marker:raise PermissionError("fixture revoked")
+    return marker["job"],raw,row[2]
 
 def signed_route(box, *, method, path, actor, expected_mailbox, mode, data):
     """Called only AFTER existing Vita ingress signature/nonce verification.
@@ -132,6 +168,20 @@ def signed_route(box, *, method, path, actor, expected_mailbox, mode, data):
     mailbox=parts[3]
     args=dict(actor=actor,mailbox=mailbox,expected_mailbox=expected_mailbox,gate=mode.gate)
     try:
+        marker=mode.fixture(int(box.clock()))
+        if marker is not None:
+            if method=="POST" and len(parts)==7 and parts[6]=="search" and isinstance(data,dict) and set(data)=={"query","offset","limit"}:
+                q,offset,limit=data["query"],data["offset"],data["limit"]
+                if not isinstance(q,str) or len(q)>200 or type(offset) is not int or not 0<=offset<=MAX_ROWS or type(limit) is not int or not 1<=limit<=50:raise ValueError("invalid fixture list")
+                row=fixture_original(box,actor,mailbox,expected_mailbox,mode,marker)
+                p=message_preview(row[1]);needle=q.strip().casefold()
+                match=not needle or needle in " ".join(str(p.get(k,"")) for k in ("subject","from","to","text")).casefold()
+                item=projection(*row);item["fixture_only"]=True
+                return 200,{"source":"vita_local_sent","items":[item] if match and offset==0 else [],"total":1 if match else 0,"next":None,"fixture_only":True}
+            if method=="GET" and len(parts)==7 and not data:
+                item=projection(*fixture_original(box,actor,mailbox,expected_mailbox,mode,marker,parts[6]),detail=True);item["fixture_only"]=True
+                return 200,item
+            return 404,{"error":"not_found"}
         if method=="POST" and len(parts)==7 and parts[6]=="search" and isinstance(data,dict) and set(data)=={"query","offset","limit"}:
             return 200,list_originals(box,**args,**data)
         if method=="GET" and len(parts)==7 and not data:
