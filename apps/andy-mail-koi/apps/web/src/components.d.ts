@@ -86,5 +86,6 @@ declare module 'vue' {
     TodayCenter: typeof import('./components/mail/TodayCenter.vue')['default']
     UserGroupsPanel: typeof import('./components/settings/UserGroupsPanel.vue')['default']
     UserManagementPanel: typeof import('./components/settings/UserManagementPanel.vue')['default']
+    VitaLocalSent: typeof import('./components/mail/VitaLocalSent.vue')['default']
   }
 }
