@@ -25,6 +25,7 @@ use App\Modules\Orders\Application\OrderWorkflowStatusProjection;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductWarehouseSku;
+use App\Modules\Shell\Application\UserUiPreferenceService;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use App\Modules\Sync\Application\ManualSyncStatus;
 use App\Modules\Sync\Application\SyncOrchestrationService;
@@ -1343,6 +1344,47 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page->where('canOperate', false));
         $this->actingAs($viewer)->get('/logistics/oversea?view=pending')->assertOk()
             ->assertInertia(fn (Assert $page) => $page->where('canOperate', false));
+    }
+
+    public function test_amazon_column_preferences_are_account_and_view_scoped_without_overwriting_legacy_warehouse_layout(): void
+    {
+        config(['order_field_registry.pilot' => true]);
+        $operator = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
+        $viewer = $this->userWith(['logistics.view', 'orders.view']);
+        $this->warehouses();
+        $amazon = Warehouse::query()->where('code', 'US-AMZ')->firstOrFail();
+        $this->orderAt($amazon, '007-AMZ-COLUMNS-UAT');
+        $preferences = app(UserUiPreferenceService::class);
+        $legacyKey = 'grid.logistics.oversea.review.global.v1';
+        $amazonKey = 'grid.logistics.oversea.us-amz.review.global.v1';
+        $legacy = ['version' => 1, 'columns' => [
+            ['colId' => 'dispatch', 'hide' => false], ['colId' => 'oms_order', 'hide' => false], ['colId' => 'of__orders__currency', 'hide' => false],
+        ], 'pinnedLeft' => 1, 'pinnedRight' => 1, 'density' => 'compact', 'pageSize' => 50];
+        $preferences->put($operator, $legacyKey, $legacy);
+        $this->actingAs($operator)->get('/logistics/oversea/us-amz?view=review')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('gridPreferenceNamespace', $amazonKey)->where('orderFields.selected', []));
+        $this->assertSame($legacy, $preferences->get($operator, $legacyKey));
+        $this->assertNull($preferences->get($operator, $amazonKey));
+        $revision = $this->actingAs($operator)->getJson('/ui/preferences/'.$amazonKey)->assertOk()->json('revision');
+        $amazonLayout = ['version' => 1, 'columns' => [['colId' => 'of__orders__order_date', 'hide' => false]],
+            'pinnedLeft' => 0, 'pinnedRight' => 0, 'fixedLeftIds' => [], 'fixedRightIds' => [], 'density' => 'compact', 'pageSize' => 50];
+        $this->putJson('/ui/preferences/'.$amazonKey, ['value' => $amazonLayout, 'baseRevision' => $revision])->assertOk();
+        $this->get('/logistics/oversea/us-amz?view=review')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('gridPreferenceNamespace', $amazonKey)
+                ->where('orderFields.selected', ['of__orders__order_date']));
+        $this->get('/logistics/oversea/us-amz?view=pending')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('gridPreferenceNamespace', 'grid.logistics.oversea.us-amz.pending.global.v1')->where('orderFields.selected', []));
+        foreach (['', '/us-ny', '/us-moreplus', '/us-3sm', '/de-tianyun', '/ca'] as $scope) {
+            $this->get('/logistics/oversea'.$scope.'?view=review')->assertOk()
+                ->assertInertia(fn (Assert $page) => $page->where('gridPreferenceNamespace', $legacyKey)
+                    ->where('orderFields.selected', ['of__orders__currency']));
+        }
+        $this->assertSame($legacy, $preferences->get($operator, $legacyKey));
+        $this->actingAs($viewer)->get('/logistics/oversea/us-amz?view=review')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('gridPreferenceNamespace', $amazonKey)->where('orderFields.selected', []));
+        $this->assertNull($preferences->get($viewer, $amazonKey));
+        $this->assertSame($amazonLayout, $preferences->get($operator, $amazonKey));
     }
 
     public function test_amazon_manual_warehouse_workbench_reviews_legacy_and_manually_ships_without_stock_or_provider_dispatch(): void

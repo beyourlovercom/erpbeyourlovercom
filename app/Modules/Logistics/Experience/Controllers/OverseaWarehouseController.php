@@ -210,12 +210,17 @@ final class OverseaWarehouseController
         $metadata = app(ProductOrderItemMetadata::class);
         $fallbackProducts = $metadata->fallbackProductsForOrders($shipments->getCollection()->pluck('order')->filter()->values());
 
-        $orderFields = app(OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), 'grid.logistics.oversea.'.$view.'.global.v1');
+        // Amazon's manual-only table has a different column catalog. A shared legacy
+        // provider layout can contain visible OMS columns that cannot be migrated safely.
+        // Keep existing staff preferences byte-for-byte intact in their previous namespace.
+        $gridPreferenceNamespace = 'grid.logistics.oversea.'.($warehouseKey === 'us-amz' ? 'us-amz.' : '').$view.'.global.v1';
+        $orderFields = app(OrderFieldRegistry::class)->forPage($request, $shipments->getCollection()->pluck('order')->filter()->values(), $gridPreferenceNamespace);
 
         return Inertia::render('Logistics/Oversea/Show', [
             'billingManagerEntry' => config('billing_manager.enabled') && $request->user()->can('billing.overseas'),
             'billingManagerEnabled' => (bool) config('billing_manager.enabled'),
             'orderFields' => $orderFields,
+            'gridPreferenceNamespace' => $gridPreferenceNamespace,
             'warehouseKey' => $warehouseKey,
             'warehouse' => $selectedWarehouse,
             'warehouseOptions' => array_values($warehouseMap),
