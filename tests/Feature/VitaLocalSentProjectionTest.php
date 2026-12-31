@@ -33,6 +33,6 @@ final class VitaLocalSentProjectionTest extends TestCase
         $bad = fn () => ['status' => 200, 'data' => array_replace($row, ['folder' => 'sent'])];
         $this->assertSame(503, $method->invoke($service, $bad, $path, ['job' => $id])['status']);
         $this->assertSame(422, $method->invoke($service, $send, $path, ['job' => 'other'])['status']);
-        $this->assertCount(2,$calls);
+        $this->assertCount(2, $calls);
     }
 }
