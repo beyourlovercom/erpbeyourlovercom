@@ -1,4 +1,4 @@
-"""Temporary exact approved M05 or M07 archive lease. No general send or capture authorization."""
+"""Temporary exact approved M05, M07 or M09 archive lease. No general send or capture authorization."""
 import hashlib,json,os,re,time
 from pathlib import Path
 
@@ -7,20 +7,22 @@ SUBJECT="Fwd: [Andy Mail V1.2 UAT] M01 20261229"
 RECIPIENT="andy@beyourlover.com"
 TRACE_M07="Controlled internal acceptance test. No action required. Trace: ANDY-MAIL-V12-20261231-M07."
 SUBJECT_M07="Re: [Andy Mail V1.2 UAT] M01 20261229"
+TRACE_M09="Controlled internal acceptance test. No action required. Trace: ANDY-MAIL-V12-20261231-M09."
+SUBJECT_M09="Re: [Andy Mail V1.2 UAT] M08 20261231"
 HEX=re.compile(r"[a-f0-9]{32}\Z")
 IDEM=re.compile(r"[a-f0-9]{64}\Z")
 
 class FixtureScope:
     def __init__(self,private,guard,clock=time.time):
         self.private=Path(private);self.guard=guard;self.clock=clock
-        self.path=self.private/"sent-archive-test";self.bound=self.private/"sent-archive-test-bound";self.bound_m07=self.private/"sent-archive-test-bound-m07"
+        self.path=self.private/"sent-archive-test";self.bound=self.private/"sent-archive-test-bound";self.bound_m07=self.private/"sent-archive-test-bound-m07";self.bound_m09=self.private/"sent-archive-test-bound-m09"
 
     def lease(self):
         try:
             self.guard(self.private,"private");self.guard(self.path,"private")
             if self.path.stat().st_size>256:return None
             raw=self.path.read_bytes();d=json.loads(raw)
-            if not isinstance(d,dict) or set(d)!={"v","issued","expires","source"} or type(d["v"]) is not int or d["v"] not in (1,2):return None
+            if not isinstance(d,dict) or set(d)!={"v","issued","expires","source"} or type(d["v"]) is not int or d["v"] not in (1,2,3):return None
             if type(d["issued"]) is not int or type(d["expires"]) is not int:return None
             now=int(self.clock())
             if not d["issued"]<=now<d["expires"] or not 0<d["expires"]-d["issued"]<=1800:return None
@@ -42,9 +44,9 @@ class FixtureScope:
             if live is None:return False
             d,lease=live
             if not isinstance(job,str) or not HEX.fullmatch(job) or not isinstance(idem,str) or not IDEM.fullmatch(idem):return False
-            is_reply=d["v"]==2
+            is_reply=d["v"] in (2,3)
             expected_parent=d["source"] if is_reply else None
-            trace,subject,bound=(TRACE_M07,SUBJECT_M07,self.bound_m07) if is_reply else (TRACE,SUBJECT,self.bound)
+            trace,subject,bound={1:(TRACE,SUBJECT,self.bound),2:(TRACE_M07,SUBJECT_M07,self.bound_m07),3:(TRACE_M09,SUBJECT_M09,self.bound_m09)}[d["v"]]
             if type(created) is not int or not d["issued"]<=created<d["expires"] or parent!=expected_parent:return False
             if not isinstance(msg,dict) or msg.get("_quote_source")!=d["source"] or msg.get("to")!=[RECIPIENT] or msg.get("subject")!=subject:return False
             body=msg.get("body")
@@ -65,7 +67,7 @@ class FixtureScope:
         try:
             live=self.lease()
             if live is None:return None
-            d=self._read_bound(live[1],self.bound_m07 if live[0]["v"]==2 else self.bound)
+            d=self._read_bound(live[1],{1:self.bound,2:self.bound_m07,3:self.bound_m09}[live[0]["v"]])
             return d["job"] if d else None
         except Exception:return None
 
