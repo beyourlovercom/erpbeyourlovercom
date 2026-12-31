@@ -6,6 +6,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 final class UserUiPreferenceController
 {
+    // JavaScript exact integer precision is the representation bound, not a
+    // user/business column-width maximum. Accept historical zero widths in the
+    // compact format; the new Grid normalizes them to its actual 10px minimum.
+    private const MAX_SAFE_GRID_WIDTH = 9_007_199_254_740_991;
     public function __construct(private readonly UserUiPreferenceService $preferences) {}
     public function show(Request $request, string $namespace): JsonResponse
     {
@@ -31,7 +35,7 @@ final class UserUiPreferenceController
             [$id,$hide,$width,$sort] = $column;
             if (! is_string($id) || strlen($id) > 200 || ! preg_match('/^[A-Za-z0-9_.:-]+$/D',$id)) return false;
             if (! in_array($hide,[0,1],true)) return false;
-            if ($width !== null && (! is_int($width) || $width < 0 || $width > 10000)) return false;
+            if ($width !== null && (! is_int($width) || $width < 0 || $width > self::MAX_SAFE_GRID_WIDTH)) return false;
             if (! in_array($sort,[null,'asc','desc'],true)) return false;
         }
         foreach (['pinnedLeft','pinnedRight'] as $key) {

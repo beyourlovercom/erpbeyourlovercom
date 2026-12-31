@@ -1,0 +1,56 @@
+name: ERP Global Grid native column resize
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'resources/js/Components/DataGrid/**'
+      - 'app/Modules/Shell/Experience/Controllers/UserUiPreferenceController.php'
+      - 'tests/Feature/UserUiPreferenceTest.php'
+      - 'tests/e2e/global-grid/global-grid-column-resize.spec.ts'
+      - 'tests/e2e/support/**'
+      - 'composer.lock'
+      - 'package-lock.json'
+      - '.github/workflows/erp-global-grid-column-resize.yml'
+permissions:
+  contents: read
+jobs:
+  global-grid-native-resize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring,pdo_sqlite,sqlite3,zip,bcmath,gd
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Locked dependencies
+        run: |
+          composer install --no-interaction --prefer-dist --no-progress
+          npm ci --no-audit --no-fund
+      - name: Actual Chromium and compiled ERP
+        run: |
+          browser_path="${RUNNER_TEMP}/grid-resize-playwright/1.62.1"
+          mkdir -p "$browser_path"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browser_path" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$browser_path" ./node_modules/.bin/playwright install --with-deps chromium
+          npm run typecheck
+          npm run typecheck:e2e
+          npm run build
+      - name: Width persistence and original migration/revision protection
+        run: |
+          npm run test -- resources/js/Components/DataGrid/omsGridState.test.ts resources/js/Components/DataGrid/OmsGrid.preference-stability.test.ts resources/js/Components/DataGrid/GlobalGrid.test.ts
+          php artisan test tests/Feature/UserUiPreferenceTest.php
+      - name: Actual mouse gestures, independent account and view scopes
+        env:
+          BYL_E2E_BROWSER: ''
+        run: node tests/e2e/support/run-global-grid-column-resize.mjs
+      - name: Verify disposable environment cleanup
+        if: always()
+        run: |
+          test ! -e .env
+          test ! -e database/e2e.sqlite

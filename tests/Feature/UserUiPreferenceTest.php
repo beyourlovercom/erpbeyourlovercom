@@ -21,7 +21,7 @@ final class UserUiPreferenceTest extends TestCase
         $user=User::factory()->create();
         $other=User::factory()->create();
         $url='/ui/preferences/grid.orders.master.v1';
-        $columns=array_map(fn ($i)=>['of__synthetic__'.str_repeat('a',45).$i,0,180,null],range(1,1600));
+        $columns=array_map(fn ($i)=>['of__synthetic__'.str_repeat('a',45).$i,0,$i===1?10:($i===2?15000:180),null],range(1,1600));
         $layout=['version'=>1,'compactColumns'=>$columns,'pinnedLeft'=>1,'pinnedRight'=>1,'density'=>'compact','pageSize'=>50];
         $this->assertGreaterThan(65535,strlen(json_encode($layout)));
         $revision=$this->actingAs($user)->getJson($url)->assertOk()->json('revision');
@@ -32,6 +32,9 @@ final class UserUiPreferenceTest extends TestCase
         $this->actingAs($other)->getJson($url)->assertOk()->assertJsonPath('value',null);
         $malformed=$layout;
         $malformed['compactColumns'][0][2]=['arbitrary'=>'blob'];
+        $this->actingAs($user)->putJson($url,['value'=>$malformed])->assertUnprocessable();
+        $malformed=$layout;
+        $malformed['compactColumns'][0][2]=9007199254740992;
         $this->actingAs($user)->putJson($url,['value'=>$malformed])->assertUnprocessable();
         $malformed=$layout+['blob'=>str_repeat('x',500)];
         $this->actingAs($user)->putJson($url,['value'=>$malformed])->assertUnprocessable();

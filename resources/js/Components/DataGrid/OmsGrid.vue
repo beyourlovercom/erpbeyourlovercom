@@ -20,7 +20,7 @@ import {
   CellStyleModule, LocaleModule, TextEditorModule, ModuleRegistry, themeBalham,
   type ColDef, type ColGroupDef, type ColumnState, type GridApi, type GridReadyEvent, type SortChangedEvent, type CellDoubleClickedEvent,
 } from 'ag-grid-community'
-import { pinnedStateForVisibleColumns, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, retainOmsGridPreference, mergeUnavailableGridColumns, restoreSavedGridColumns, serializeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
+import { pinnedStateForVisibleColumns, normalizeGridColumnWidth, restoreColumnWidths, resolveFixedColumnIds, verifyLegacyFixedIds, resizeFixedSide, retainOmsGridPreference, mergeUnavailableGridColumns, restoreSavedGridColumns, serializeOmsGridPreference, sanitizeLegacyNativeGridPreference, type OmsDensity, type OmsGridPreference } from './omsGridState'
 
 // Only register features used by the shared table. Unused AG Grid community
 // editors, infinite models and optional modules stay out of its lazy chunk.
@@ -130,10 +130,19 @@ const settingsOpen = ref(false)
 // Stateful definition properties must never overwrite restored account state.
 const knownLayoutIds = ref(new Set<string>())
 const newOptionalIds = ref(new Set<string>())
-const renderColumns = computed(() => leafColumns.value.map(({hide,pinned,...col}) => {
+const rememberKnownLayoutIds = (columns: ColumnState[]) => {
+  const next = new Set(columns.map(c => c.colId))
+  if (next.size !== knownLayoutIds.value.size || [...next].some(id => !knownLayoutIds.value.has(id))) {
+    knownLayoutIds.value = next
+  }
+}
+const renderColumns = computed(() => leafColumns.value.map(({hide,pinned,width,flex,minWidth:_minWidth,maxWidth:_maxWidth,...col}) => {
   const id = col.colId ?? col.field ?? ''
   const isNew = layoutReady.value && !knownLayoutIds.value.has(id) && !required.value.has(id)
-  return {...col, initialHide:isNew ? true : hide ?? col.initialHide,
+  // Width and flex are stateful AG Grid definitions. Only use initial values;
+  // otherwise a new Vue columnDefs array overwrites an in-progress drag.
+  return {...col, resizable:true, minWidth:10, initialWidth:width ?? col.initialWidth,
+    initialFlex:flex ?? col.initialFlex, initialHide:isNew ? true : hide ?? col.initialHide,
     initialPinned:isNew ? false : pinned ?? col.initialPinned}
 }))
 const fieldCatalog = computed(() => existingFieldCatalog(leafColumns.value.map(c=>newOptionalIds.value.has(c.colId??c.field??'')?{...c,hide:true,initialHide:true}:c), props.fieldGroups ?? {}, props.requiredColumnIds))
@@ -167,7 +176,7 @@ const storageKey = computed(() => actorId.value > 0
   ? 'oms-grid-pref:user:' + actorId.value + ':' + props.namespace : null)
 const scopedStorageKey = (namespace: string) => 'oms-grid-pref:user:' + actorId.value + ':' + namespace
 
-const defaultColDef: ColDef<GridRow> = { sortable: true, filter: true, floatingFilter: true, resizable: true, minWidth: 85 }
+const defaultColDef: ColDef<GridRow> = { sortable: true, filter: true, floatingFilter: true, resizable: true, minWidth: 10 }
 const effectiveDefaultColDef = computed<ColDef<GridRow>>(() => props.serverPagination
   ? { ...defaultColDef, sortable: false, filter: false, floatingFilter: false }
   : defaultColDef)
@@ -298,7 +307,7 @@ const onSelectionChanged = (event: { api: GridApi<GridRow>; source?: string }) =
 watch(() => props.selectedOrderIds, () => restoreSelections())
 const getRowId = (params: { data: GridRow }) => String(params.data[props.rowIdentityKey ?? 'id'] ?? '')
 const snapshot = (): OmsGridPreference => ({
-  version: 1, columns: mergeUnavailableGridColumns((api.value?.getColumnState() ?? []).filter(c => ids.value.includes(c.colId)).map(c=>({colId:c.colId,hide:!!c.hide,width:c.width,sort:c.sort??null})),lastLayout?.columns??[],new Set(ids.value)),
+  version: 1, columns: mergeUnavailableGridColumns((api.value?.getColumnState() ?? []).filter(c => ids.value.includes(c.colId)).map(c=>({colId:c.colId,hide:!!c.hide,width:normalizeGridColumnWidth(c.width),sort:c.sort??null})),lastLayout?.columns??[],new Set(ids.value)),
   pinnedLeft: pinnedLeft.value, pinnedRight: pinnedRight.value,
   density: density.value, pageSize: pageSize.value,
   ...(props.actionDefinitions?.length || lastLayout?.actionChoices ? {actionChoices: actionChoices.value} : {}),
@@ -395,7 +404,7 @@ const scheduleSave = () => {
   refresh()
   pendingValue = snapshot()
   lastLayout = pendingValue
-  knownLayoutIds.value = new Set(pendingValue.columns.map(c=>c.colId))
+  rememberKnownLayoutIds(pendingValue.columns)
   cache(pendingValue)
   writePending(pendingValue)
   if (timer) clearTimeout(timer)
@@ -456,13 +465,10 @@ const restore = (value: OmsGridPreference) => {
   if (!props.serverPagination) pageSize.value = value.pageSize
   pinnedLeft.value = value.pinnedLeft
   pinnedRight.value = value.pinnedRight
-  const limits = Object.fromEntries(leafColumns.value.map(col => [
-    col.colId ?? col.field ?? '', { minWidth: col.minWidth, maxWidth: col.maxWidth },
-  ]))
   const savedIds = new Set(value.columns.map(c=>c.colId))
   newOptionalIds.value = new Set([...newOptionalIds.value,...(value.defaultHiddenIds??[]),...ids.value.filter(id=>!savedIds.has(id) && !required.value.has(id))])
   fixedIds = resolveFixedColumnIds(value, lockedPins())
-  const state = restoreColumnWidths(restoreSavedGridColumns(value.columns, api.value.getColumnState().filter(c => ids.value.includes(c.colId)), fixedIds, required.value,hideableFixedActions()), limits).map(col => ({
+  const state = restoreColumnWidths(restoreSavedGridColumns(value.columns, api.value.getColumnState().filter(c => ids.value.includes(c.colId)), fixedIds, required.value,hideableFixedActions())).map(col => ({
     ...col,
     hide: required.value.has(col.colId) ? false : col.hide,
     sort: props.serverPagination
@@ -476,7 +482,7 @@ const restore = (value: OmsGridPreference) => {
   refresh()
   lastLayout = value
   lastLayout = snapshot()
-  knownLayoutIds.value = new Set(lastLayout.columns.map(c=>c.colId))
+  rememberKnownLayoutIds(lastLayout.columns)
 }
 // R5: verify the actual V1 renderer on this authorized page while it is still
 // hidden. A guessed list of historical field IDs is never sufficient to write.
@@ -489,10 +495,9 @@ const restoreLegacyRuntime = (value:OmsGridPreference) => {
   if (!api.value) return null
   restoring = true
   const allowed=new Set(ids.value)
-  const limits=Object.fromEntries(leafColumns.value.map(c=>[c.colId??c.field??'',{minWidth:c.minWidth,maxWidth:c.maxWidth}]))
   // Apply the original V1 restore and pin algorithm using the live page's
   // actual authorized catalog and lock rules, not a server-side guess.
-  const legacy=restoreColumnWidths(value.columns.filter(c=>allowed.has(c.colId)),limits).map(c=>({
+  const legacy=restoreColumnWidths(value.columns.filter(c=>allowed.has(c.colId))).map(c=>({
     ...c,hide:required.value.has(c.colId)?false:c.hide,
     sort:props.serverPagination?(props.serverSort?.colId===c.colId?props.serverSort.direction:null):c.sort,
   }))
@@ -510,7 +515,7 @@ const restoreLegacyRuntime = (value:OmsGridPreference) => {
   if(!props.serverPagination){pageSize.value=value.pageSize;api.value.setGridOption('paginationPageSize',resolvedPageSize())}
   lastLayout=value
   lastLayout=snapshot()
-  knownLayoutIds.value=new Set(lastLayout.columns.map(c=>c.colId))
+  rememberKnownLayoutIds(lastLayout.columns)
   restoring=false
   refresh()
   return {state,pins}
@@ -594,7 +599,7 @@ const load = async () => {
     }
     if (!settingsBlocked.value) cache(snapshot())
   }
-  else if (!value) { restoring = true; applyPins(); restoring = false; lastLayout = snapshot(); knownLayoutIds.value = new Set(lastLayout.columns.map(c=>c.colId)) }
+  else if (!value) { restoring = true; applyPins(); restoring = false; lastLayout = snapshot(); rememberKnownLayoutIds(lastLayout.columns) }
   if (pendingValue) { void save(); return }
   // Add identities to the exact V1 server record, without rewriting its columns.
   // CAS prevents this one-time migration from replacing a concurrent human edit.
@@ -745,8 +750,10 @@ watch(ids, (next, previous) => {
   const saved = lastLayout
   void nextTick(() => { if (!disposed && api.value && syncState.value!=='migration') restore(saved) })
 })
-const onColumnLayoutEvent = (event: {source?:string}) => {
+const onColumnLayoutEvent = (event: {source?:string;finished?:boolean}) => {
   if (!['uiColumnMoved','uiColumnResized','uiColumnDragged','toolPanelUi','toolPanelDragAndDrop','columnMenu'].includes(event.source ?? '')) return
+  // Native drag emits many intermediate events. Persist once on release.
+  if (event.source === 'uiColumnResized' && event.finished === false) return
   scheduleSave()
 }
 const preservePinnedColumns = () => []
@@ -929,6 +936,11 @@ onBeforeUnmount(() => {
    state still control whether space is reserved; vertical scroll is unchanged. */
 .oms-ag-grid :deep(.ag-body-horizontal-scroll.ag-scrollbar-invisible){position:relative;inset:auto;flex:none;background:var(--ag-data-background-color,#fff)}
 .oms-ag-grid :deep(.ag-body-horizontal-scroll.ag-scrollbar-invisible.ag-apple-scrollbar){opacity:1;visibility:visible}
+/* The AG theme's horizontal padding is 20px in total. Its 10px
+ * column model otherwise renders a 20px box and overlaps the next column.
+ * On native integer widths below 20px only, reduce padding so both header
+ * and body use the exact model width (body has two 1px borders). */
+:deep(:is(.ag-header-cell,.ag-cell):is([style*="width: 10px;"],[style*="width: 11px;"],[style*="width: 12px;"],[style*="width: 13px;"],[style*="width: 14px;"],[style*="width: 15px;"],[style*="width: 16px;"],[style*="width: 17px;"],[style*="width: 18px;"],[style*="width: 19px;"])){padding-inline:4px!important}
 .oms-grid-layout-loading{position:absolute;inset:40px 0 40px;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:12px;pointer-events:none}
 .oms-pagination-size{position:absolute;left:12px;bottom:0;z-index:2;height:32px;display:flex;align-items:center;gap:6px;background:#fff;font-size:11px;color:#64748b}.oms-pagination-size select{padding:3px 5px;min-width:66px;font-size:12px}
 .oms-server-pagination{height:38px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 14px;border-top:1px solid #dbe1e9;font-size:12px;color:#526072;white-space:nowrap}
