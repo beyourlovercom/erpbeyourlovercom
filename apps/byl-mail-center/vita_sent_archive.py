@@ -110,7 +110,7 @@ def _remote_status(conn,mid,sender,to,subject,before=lambda:None):
         exact+=1
     return "verified" if exact==1 else "conflict" if exact>1 else "missing"
 
-def step(box, *, actor, mailbox, factory=None, allow_network=False, only_job=None, scope_guard=None):
+def step(box, *, actor, mailbox, factory=None, allow_network=False, only_job=None, scope_guard=None, diagnostic=None):
     """Run at most one archive-only operation; prior APPEND intent permits readback only."""
     if factory is None and not allow_network:raise PermissionError("live IMAP disabled")
     if not box.enabled or actor!="erp-18" or not re.fullmatch(r"[a-f0-9]{32}", mailbox):raise PermissionError("sender disabled or wrong authorization")
@@ -118,6 +118,12 @@ def step(box, *, actor, mailbox, factory=None, allow_network=False, only_job=Non
         if not re.fullmatch(r"[a-f0-9]{32}",only_job) or scope_guard is None:raise PermissionError("exact scoped archive required")
         scope_guard()
     elif scope_guard is not None:raise PermissionError("exact scoped archive required")
+    def emit(phase):
+        # Fixed diagnostic categories only. Failure cannot affect archive or SMTP.
+        print("VITA_SENT_ARCHIVE_"+phase.upper())
+        if diagnostic is not None:
+            try:diagnostic(phase)
+            except Exception:pass
     purge_expired(box)
     now=int(box.clock())
     with box.tx() as c:
@@ -160,21 +166,38 @@ def step(box, *, actor, mailbox, factory=None, allow_network=False, only_job=Non
             update(result);return result
         if state=="attempted":
             update("attempted");return "archive_unknown"
+        # A pre-command failure must not fabricate an APPEND attempt. Once the
+        # durable intent exists, even guard/deadline failures forbid any replay.
+        budget.check(conn)
         # Intent is durable BEFORE any possible APPEND. A crash cannot replay it.
         with box.tx() as c:
             if c.execute("UPDATE sent_archive SET state='attempted',remote=?,epoch=?,attempted_at=?,checked_at=? WHERE job=? AND state='pending'",
                          (folder,epoch,now,now,job)).rowcount!=1:raise RuntimeError("archive intent changed")
         try:
             budget.check(conn)
-            ok(conn.append('"'+folder+'"',"\\Seen",datetime.fromtimestamp(accepted,timezone.utc),raw))
         except Exception:
+            emit("pre_append_guard_or_deadline")
             return "archive_unknown"
+        try:
+            reply=conn.append('"'+folder+'"',"\\Seen",datetime.fromtimestamp(accepted,timezone.utc),raw)
+        except Exception:
+            emit("append_transport_unknown")
+            return "archive_unknown"
+        # Never log provider text, identifiers, credentials or MIME. Even an
+        # explicit refusal has no replay authority after durable intent.
+        if not isinstance(reply,tuple) or len(reply)!=2 or reply[0]!="OK":
+            emit("append_tagged_refusal" if isinstance(reply,tuple) and len(reply)==2 and reply[0] in ("NO","BAD") else "append_response_unknown")
+            return "archive_unknown"
+        emit("append_tagged_ok")
         # Do not call APPEND again, even when exact readback is delayed or unavailable.
         try:
             result=_remote_status(conn,mid,sender,to,subject,lambda:budget.check(conn))
-        except Exception:return "archive_unknown"
+        except Exception:
+            emit("post_append_readback_unknown")
+            return "archive_unknown"
         if result in ("verified","conflict"):
             state="attempted";update(result);return result
+        emit("post_append_exact_missing")
         return "archive_unknown"
 
 def probe_accepted(box, *, actor, mailbox, job, factory=None, allow_network=False):
