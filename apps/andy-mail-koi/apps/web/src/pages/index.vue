@@ -61,7 +61,7 @@ const mailListRef = ref<{
 const mailDetailRef = ref<{ focusReply?: () => void } | null>(null)
 let savedListScrollTop = 0
 
-const isDark = useDark()
+const isDark = useDark({ storageKey: scopeStorageKey('vueuse-color-scheme') })
 const toggleDark = useToggle(isDark)
 
 const {

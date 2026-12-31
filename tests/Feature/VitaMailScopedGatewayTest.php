@@ -33,8 +33,7 @@ final class VitaMailScopedGatewayTest extends TestCase
         $s = app(MailNativeSession::class);
         $g = app(VitaMailGatewayController::class);
         $normal = app(MailNativeGatewayController::class);
-        $req = fn ($path, $method = 'GET', $data = [], $cookies = [], $origin = 'https://mail.beyourlover.com') =>
-            Request::create('https://mail.beyourlover.com/internal/mail-native/vita-gateway', $method, $data, $cookies, [], ['ANDY_MAIL_ORIGINAL_URI' => $path, 'HTTP_ORIGIN' => $origin]);
+        $req = fn ($path, $method = 'GET', $data = [], $cookies = [], $origin = 'https://mail.beyourlover.com') => Request::create('https://mail.beyourlover.com/internal/mail-native/vita-gateway', $method, $data, $cookies, [], ['ANDY_MAIL_ORIGINAL_URI' => $path, 'HTTP_ORIGIN' => $origin]);
         $this->assertSame(404, $g->gateway($req('/vita/api/auth/me'))->getStatusCode());
         config(['mail-native.vita_scoped_enabled' => true]);
         $ordinary = $s->exchange($s->issue($vita, $sid));

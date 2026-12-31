@@ -53,6 +53,7 @@ final class VitaMailGatewayController
     private function scoped(mixed $token): bool
     {
         $key = $this->scopedKey($token);
+
         return $key !== null && Cache::store(config('mail-native.cache_store'))->get($key) === 18;
     }
 
@@ -111,6 +112,7 @@ final class VitaMailGatewayController
             }
             if (! Cache::store(config('mail-native.cache_store'))->add($this->scopedKey($token), 18, 7200)) {
                 $this->sessions->revoke($token);
+
                 return $this->deny(503);
             }
             $this->revokeScoped($grant);

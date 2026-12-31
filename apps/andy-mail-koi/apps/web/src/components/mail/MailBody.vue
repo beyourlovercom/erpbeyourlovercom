@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DOMPurify from 'dompurify'
+import { scopeStorageKey } from '~/lib/vita-scope'
 import { externalImageUrl, helperEnabled, loadExternalImage } from '~/lib/remote-image-helper'
 import { signatureIconData } from '../../../../../../../resources/js/Pages/Identity/Account/mailSignatureImages'
 import { linkifyElement } from '~/lib/linkify'
@@ -10,7 +11,7 @@ const props = defineProps<{
   compact?: boolean
 }>()
 
-const isDark = useDark()
+const isDark = useDark({ storageKey: scopeStorageKey('vueuse-color-scheme') })
 const { resolvedBodyFontFamily } = useReadingPreferences()
 const host = ref<HTMLElement | null>(null)
 let shadowRoot: ShadowRoot | null = null
