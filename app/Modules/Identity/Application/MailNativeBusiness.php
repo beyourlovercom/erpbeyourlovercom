@@ -73,6 +73,16 @@ final class MailNativeBusiness
     public function overview(User $actor, string $nativeId): array
     {
         [$mailbox,$message,$mail] = $this->verifiedSource($actor, $nativeId);
+        return $this->overviewFromVerifiedSource($actor, $mailbox, $message, $mail);
+    }
+
+    /** Internal same-request reuse only: the caller already obtained the exact
+     * provider-authorized Inbox original. Never pass request-supplied mail. */
+    public function overviewFromVerifiedSource(User $actor, string $mailbox, string $message, array $mail): array
+    {
+        abort_unless(self::allowed($actor, $mailbox), 403);
+        abort_unless(DB::table('support_mail_index')->where('id', $message)->where('direction', 'inbox')->exists(), 404);
+        abort_if(isset($mail['id']) && $mail['id'] !== $message, 503);
         $orders = ['state' => 'denied', 'canLink' => false];
         $recommend = ['state' => 'denied'];
         $tickets = ['state' => 'unavailable'];

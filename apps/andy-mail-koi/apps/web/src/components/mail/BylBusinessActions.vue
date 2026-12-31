@@ -17,11 +17,11 @@ let epoch=0,refreshRun=0,searchRun=0,ticketSearchRun=0
 async function call<T>(object:'orders'|'tickets',body:Record<string,unknown>) {
   return $fetch<T>('/api/emails/'+props.source.id+'/byl-'+object,{method:'POST',body})
 }
-async function refresh() {
+async function refresh(initial=false) {
   const token=epoch,run=++refreshRun
   refreshing.value=true
   try {
-    const x=await $fetch<Overview>('/api/emails/'+props.source.id+'/byl-business-overview')
+    const x:Overview=initial&&props.source.bylBusinessOverview ? props.source.bylBusinessOverview : await $fetch<Overview>('/api/emails/'+props.source.id+'/byl-business-overview')
     if(token!==epoch||run!==refreshRun)return
     orderState.value=x.orders.state;recommendState.value=x.recommend.state;ticketState.value=x.tickets.state
     linked.value=x.orders.state==='ready'?x.orders.items??[]:[]
@@ -41,8 +41,8 @@ async function refresh() {
     notice.value='暂时无法核对邮件原件，请重试。'
   }}finally{if(token===epoch&&run===refreshRun)refreshing.value=false}
 }
-watch(()=>props.source.id,()=>{++epoch;open.value=true;create.value=false;valid.value=false;canOrderLink.value=false;canTicketLink.value=false;orderRevision.value=null;ticketRevision.value=null;orderState.value='loading';recommendState.value='loading';ticketState.value='loading';selected.value=[];query.value='';ticketQuery.value='';result.value=[];ticketResults.value=[];candidates.value=[];linked.value=[];tickets.value=[];notice.value='';searchNotice.value='';ticketSearchNotice.value='';searchPending.value=false;ticketSearchPending.value=false;searched.value=false;subject.value=props.source.subject?.slice(0,120)||'客服咨询';createOrder.value=null;noOrder.value=false;allowExisting.value=false;note.value='';void refresh()})
-onMounted(()=>void refresh())
+watch(()=>props.source.id,()=>{++epoch;open.value=true;create.value=false;valid.value=false;canOrderLink.value=false;canTicketLink.value=false;orderRevision.value=null;ticketRevision.value=null;orderState.value='loading';recommendState.value='loading';ticketState.value='loading';selected.value=[];query.value='';ticketQuery.value='';result.value=[];ticketResults.value=[];candidates.value=[];linked.value=[];tickets.value=[];notice.value='';searchNotice.value='';ticketSearchNotice.value='';searchPending.value=false;ticketSearchPending.value=false;searched.value=false;subject.value=props.source.subject?.slice(0,120)||'客服咨询';createOrder.value=null;noOrder.value=false;allowExisting.value=false;note.value='';void refresh(true)})
+onMounted(()=>void refresh(true))
 async function show(){open.value=!open.value;if(open.value)await refresh()}
 async function search(){
   if(!query.value.trim())return
@@ -82,7 +82,7 @@ function createTicket(){
   <section class="mt-3 rounded-[11px] border border-border/70 bg-[var(--koi-sheet-subtle)] p-3" data-testid="byl-business-actions" :aria-disabled="disabled" :class="disabled?'pointer-events-none opacity-70':''">
     <div class="text-sm font-medium">关联订单 / 工单</div>
     <div v-if="open" class="mt-3 grid gap-3 text-xs">
-      <div class="flex items-center justify-between gap-2"><span class="font-medium">推荐订单（最多20条，勾选后确认）</span><button type="button" class="text-blue-600 disabled:opacity-40" :disabled="refreshing||disabled" @click="refresh">{{refreshing ? '核对中…' : '刷新'}}</button></div>
+      <div class="flex items-center justify-between gap-2"><span class="font-medium">推荐订单（最多20条，勾选后确认）</span><button type="button" class="text-blue-600 disabled:opacity-40" :disabled="refreshing||disabled" @click="refresh()">{{refreshing ? '核对中…' : '刷新'}}</button></div>
       <label v-for="order in candidates" :key="order.id" class="flex items-center gap-2"><input v-model="selected" type="checkbox" :value="order.id"> #{{order.number}} · {{order.customer}}<small v-if="order.match" class="text-muted-foreground"> · {{matchLabel(order.match)}}</small></label>
       <p v-if="recommendState==='loading'" role="status" class="text-muted-foreground">正在核对订单号和发件邮箱…</p>
       <p v-else-if="recommendState==='unavailable'" role="alert" class="text-muted-foreground">推荐暂不可用，可手动搜索或刷新。</p>

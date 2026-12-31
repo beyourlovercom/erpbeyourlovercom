@@ -656,6 +656,20 @@ final class MailNativeReadProjection
         $email['bylConversationAvailable'] = config('byl_mail_center.conversation_enabled') === true && ! $alias && ! $this->isGreta($actor, $m);
 
         $email['bylCanManageBusiness'] = MailNativeBusiness::allowed($actor, $m) && $folder === 'inbox' && $actor->can('orders.view') && $actor->hasPermission('customers.operate');
+        // The same freshly authorized inbox detail already proves source identity.
+        // Bundle only read-only business data; all independent actions still
+        // use their existing fresh source and authorization/revision checks.
+        if ($email['bylCanManageBusiness']) {
+            try {
+                $email['bylBusinessOverview'] = app(MailNativeBusiness::class)->overviewFromVerifiedSource($actor, $m, $message, $data);
+            } catch (\Throwable) {
+                $email['bylBusinessOverview'] = [
+                    'orders' => ['state' => 'unavailable', 'canLink' => false],
+                    'recommend' => ['state' => 'unavailable'],
+                    'tickets' => ['state' => 'unavailable'],
+                ];
+            }
+        }
         $email['bylOrders'] = [];
         // Same canonical order scope already enforced by MailOrderLinks. Re-check each bound root,
         // and reuse the order detail's existing cached-only TrackingProgress projection.

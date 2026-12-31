@@ -53,13 +53,15 @@ final class MailNativeBusinessTest extends TestCase
         $ghost = false;
         $sourceReads = 0;
         $settingsReads = 0;
+        $busyAfterFirst = false;
         Http::preventStrayRequests();
-        Http::fake(function ($req) use ($a, $b, $c, $d, $e, $vita, $rows, &$ghost, &$sourceReads, &$settingsReads) {
+        Http::fake(function ($req) use ($a, $b, $c, $d, $e, $vita, $rows, &$ghost, &$sourceReads, &$settingsReads, &$busyAfterFirst) {
             if (! $req->hasHeader('X-BYL-Actor', 'erp-'.$vita->id)) {
                 return Http::response([], 403);
             }
             if (str_ends_with($req->url(), '/settings')) {
                 $settingsReads++;
+                if ($busyAfterFirst && $settingsReads > 1) return Http::response(['error' => 'archive_busy'], 503);
 
                 return Http::response(['mailboxes' => [['id' => $a, 'address' => 'support@beyourlover.com', 'enabled' => true, 'read' => true]]]);
             }
@@ -99,6 +101,23 @@ final class MailNativeBusinessTest extends TestCase
         [$status,$body] = $call($id($b));
         $this->assertSame(200, $status);
         $this->assertSame(['buyer@example.invalid', 'OTHER@example.invalid'], $body['email']['bylReplyAll']);
+        // Reproduce the real lease timing: first detail succeeds, next signed
+        // settings call is busy. The bundled UI needs neither second read nor
+        // cached authority; any independent manual operation still fails closed.
+        $sourceReads = $settingsReads = 0;
+        $busyAfterFirst = true;
+        [$bundleStatus, $bundleBody] = $call($id($b));
+        $this->assertSame(200, $bundleStatus);
+        $bundled = $bundleBody['email']['bylBusinessOverview'];
+        $this->assertSame([$order, $other], array_column($bundled['recommend']['items'], 'id'));
+        $this->assertSame('ready', $bundled['orders']['state']);
+        $this->assertTrue($bundled['tickets']['manualCreateEnabled']);
+        $this->assertSame(1, $sourceReads);
+        $this->assertSame(1, $settingsReads);
+        $this->assertSame(503, $call($id($b).'/byl-orders', 'POST', ['op' => 'search', 'query' => '58241'])[0]);
+        $this->assertSame(503, $call($id($b).'/byl-orders', 'POST', ['op' => 'add', 'ids' => [$order], 'revision' => 0])[0]);
+        $this->assertDatabaseCount('mail_business_links', 0);
+        $busyAfterFirst = false;
         $this->assertSame('buyer@example.invalid', $call($id($d))[1]['email']['bylReplyTarget']);
         $this->assertNull($call($id($e))[1]['email']['bylReplyTarget']);
         [$status,$body] = $call($id($b).'/byl-conversation');
