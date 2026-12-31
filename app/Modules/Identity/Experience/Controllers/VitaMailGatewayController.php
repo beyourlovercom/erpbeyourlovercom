@@ -17,6 +17,9 @@ final class VitaMailGatewayController
 
     public const PREFIX = '/vita';
 
+    // A non-numeric typed scope marker round-trips identically through Redis and array stores.
+    private const SCOPED_ACTOR_MARKER = 'vita-mail:erp-18:v1';
+
     public function __construct(private readonly MailNativeSession $sessions, private readonly MailNativeGatewayController $gateway) {}
 
     private function enabled(): bool
@@ -55,7 +58,7 @@ final class VitaMailGatewayController
     {
         $key = $this->scopedKey($token);
 
-        return $key !== null && Cache::store(config('mail-native.cache_store'))->get($key) === 18;
+        return $key !== null && Cache::store(config('mail-native.cache_store'))->get($key) === self::SCOPED_ACTOR_MARKER;
     }
 
     private function revokeScoped(mixed $token): void
@@ -111,7 +114,7 @@ final class VitaMailGatewayController
 
                 return $this->deny();
             }
-            if (! Cache::store(config('mail-native.cache_store'))->add($this->scopedKey($token), 18, 7200)) {
+            if (! Cache::store(config('mail-native.cache_store'))->add($this->scopedKey($token), self::SCOPED_ACTOR_MARKER, 7200)) {
                 $this->sessions->revoke($token);
 
                 return $this->deny(503);

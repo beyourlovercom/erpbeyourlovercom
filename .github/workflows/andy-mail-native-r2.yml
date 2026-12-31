@@ -29,15 +29,23 @@ jobs:
   identity-read-boundary:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: mbstring,bcmath,pdo_sqlite,sqlite3,zip
+          extensions: mbstring,bcmath,pdo_sqlite,sqlite3,zip,redis
           coverage: none
       - run: composer install --no-interaction --prefer-dist --no-progress
       - name: Canonical session, role, source identity and read-only gateway
+        env:
+          VITA_TEST_REDIS_PORT: ${{ job.services.redis.ports[6379] }}
         run: |
           php vendor/bin/phpunit tests/Feature/VitaMailScopedGatewayTest.php tests/Feature/VitaLocalSentProjectionTest.php tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php tests/Feature/MailNativeBusinessTest.php tests/Feature/MailNativeDraftTest.php tests/Feature/MailNativeUnreadParityTest.php tests/Feature/MailNativeGenericAdapterTest.php tests/Feature/MailNativeGretaAliasAdapterTest.php tests/Feature/MailNativeAccountProjectionLatencyTest.php tests/Feature/MailOrderRecommendationUnionTest.php tests/Feature/MailNativeReplyActionsTest.php tests/Feature/MailNativeReplyAllTest.php tests/Feature/Identity/MailCenterHotCacheTest.php tests/Feature/Identity/MailContactsTest.php tests/Feature/Identity/MailboxSettingsTest.php tests/Feature/Identity/GretaAndyReadTest.php tests/Feature/Identity/SupportMailTriageTest.php
           vendor/bin/pint --test app/Modules/Identity/Experience/Controllers/VitaMailGatewayController.php tests/Feature/VitaMailScopedGatewayTest.php app/Modules/Identity/Application/VitaSupportOutbox.php tests/Feature/VitaLocalSentProjectionTest.php app/Modules/Identity/Application/MailNativeDetailTiming.php app/Modules/Identity/Application/MailNativeCanonicalSender.php app/Modules/Identity/Application/MailNativeDrafts.php database/migrations/2026_12_29_041500_create_mail_native_drafts.php tests/Feature/MailNativeDraftTest.php app/Modules/Identity/Application/MailNativeBusiness.php tests/Feature/MailNativeBusinessTest.php app/Modules/Identity/Application/MailNativeSession.php app/Modules/Identity/Application/MailNativeReadProjection.php app/Modules/Identity/Experience/Controllers/MailNativeGatewayController.php config/mail-native.php tests/Feature/MailNativeSessionTest.php tests/Feature/MailNativeGatewayTest.php tests/Feature/MailNativeRoleProjectionTest.php tests/Feature/MailNativeUnreadParityTest.php app/Modules/Identity/Application/MailCenterHotCache.php app/Modules/Identity/Application/MailNativeGenericScope.php tests/Feature/MailNativeGenericAdapterTest.php app/Modules/Identity/Application/MailNativeGretaAliasScope.php tests/Feature/MailNativeGretaAliasAdapterTest.php tests/Feature/MailNativeAccountProjectionLatencyTest.php tests/Feature/MailOrderRecommendationUnionTest.php tests/Feature/MailNativeReplyActionsTest.php tests/Feature/MailNativeReplyAllTest.php
