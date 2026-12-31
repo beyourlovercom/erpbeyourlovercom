@@ -76,6 +76,16 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         $this->assertDatabaseHas('warehouse_inventory',['warehouse_id'=>$amazon->id,'product_id'=>$product->id,'quantity_on_hand'=>0,'quantity_reserved'=>0]);
         $this->assertDatabaseMissing('inventory_reservations',['order_id'=>$order->id]);
         $this->assertDatabaseHas('oversea_warehouse_reviews',['order_id'=>$order->id,'status'=>'approved']);
+        // A previously imported manual count is not an ERP shipping authority and cannot be decremented.
+        WarehouseInventory::query()->where('warehouse_id',$amazon->id)->where('product_id',$product->id)->update(['quantity_on_hand'=>1]);
+        $carrier = \App\Modules\Logistics\Infrastructure\Models\Carrier::query()->firstOrCreate(
+            ['name'=>'USPS'],['name_en'=>'USPS','name_zh'=>'美国邮政','is_active'=>true]);
+        $carrier->services()->firstOrCreate(['service_value'=>'USPS Priority Mail'],['service_key'=>'amz-stock-test','is_active'=>true,'sort_order'=>1]);
+        $this->actingAs($user)->patch('/logistics/oversea/orders/'.$order->id.'/draft',['carrier'=>'USPS','service'=>'USPS Priority Mail'])->assertRedirect();
+        $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/manual-ship',['tracking_number'=>'AMZ-MIRROR-UAT'])->assertRedirect();
+        $this->assertDatabaseHas('shipments',['order_id'=>$order->id,'shipment_status'=>'shipped','tracking_number'=>'AMZ-MIRROR-UAT']);
+        $this->assertDatabaseHas('warehouse_inventory',['warehouse_id'=>$amazon->id,'product_id'=>$product->id,'quantity_on_hand'=>1,'quantity_reserved'=>0]);
+        $this->assertDatabaseMissing('inventory_reservations',['order_id'=>$order->id]);
         \Illuminate\Support\Facades\Http::assertNothingSent();
     }
 

@@ -14,10 +14,14 @@ test('Amazon real Chromium operator and view-only controls',async({page,browser}
   await expect(page.getByText('上传物流回传表',{exact:false})).toHaveCount(0)
   await expect(page.getByText('下载仓库下单表',{exact:false})).toHaveCount(0)
   await rail.getByRole('button',{name:'切换仓库：全部海外仓'}).click()
-  await expect(page).toHaveURL(/\/logistics\/oversea\?/)
+  await expect(page).toHaveURL(u=>u.pathname==='/logistics/oversea' && u.searchParams.get('view')==='pending')
+  await expect(rail.getByRole('button',{name:'切换仓库：全部海外仓'})).toHaveClass(/active/)
   await expect(page.getByText('E2E-AMZ-MANUAL',{exact:true}).first()).toBeVisible()
   await rail.getByRole('button',{name:'切换仓库：亚马逊仓库发货'}).click()
-  await expect(page).toHaveURL(/\/logistics\/oversea\/us-amz\?/)
+  await expect(page).toHaveURL(u=>u.pathname==='/logistics/oversea/us-amz' && u.searchParams.get('view')==='pending')
+  await expect(rail.getByRole('button',{name:'切换仓库：亚马逊仓库发货'})).toHaveClass(/active/)
+  await expect(page.getByTestId('amazon-manual-flow')).toBeVisible()
+  await expect(page.getByText('E2E-AMZ-MANUAL',{exact:true}).first()).toBeVisible()
   const writes:{url:string,body:any}[]=[]
   await page.route('**/logistics/oversea/orders/*/draft',async route=>{
     const r=route.request(); const body=r.postDataJSON(); writes.push({url:r.url(),body})
@@ -29,7 +33,9 @@ test('Amazon real Chromium operator and view-only controls',async({page,browser}
   })
   // The row's warehouse-specific workflow uses the common editable grid.
   const fill=page.getByRole('button',{name:'填写物流',exact:true})
-  if(await fill.count()===0) await page.getByRole('button',{name:'操作',exact:true}).first().click()
+  const compact=page.getByRole('button',{name:'操作',exact:true})
+  await expect(fill.or(compact).first()).toBeVisible()
+  if(!await fill.first().isVisible()) await compact.first().click()
   await fill.first().click()
   const pop=page.getByTestId('domestic-pending-popover')
   await expect(pop).toBeVisible()
