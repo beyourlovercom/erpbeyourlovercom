@@ -402,7 +402,7 @@ final class OverseaWarehouseController
         $warehouse = in_array($warehouse, ['us-sm', 'us-sj', 'usa-sj'], true) ? 'us-3sm' : $warehouse;
         $warehouseMap = $this->warehouseMap();
         $selectedWarehouse = $warehouseMap[$warehouse] ?? null;
-        abort_unless($selectedWarehouse, 404, '仓库尚未建立');
+        abort_unless($selectedWarehouse && $selectedWarehouse['code'] !== 'US-AMZ', 404, '仓库尚未建立或仅支持人工逐单发货');
 
         $shipments = Shipment::query()
             ->with(['order.address', 'order.items.product', 'order.shipment.warehouse', 'order.manualSync', 'order.fulfillmentParent', 'order.fulfillmentAllocation', 'order.operationalMarkers', 'order.originalFulfillmentChildren.shipment.warehouse', 'order.originalFulfillmentChildren.shipment.overseaReview', 'order.originalFulfillmentChildren.operationalMarkers', 'warehouse', 'overseaReview'])
@@ -466,7 +466,7 @@ final class OverseaWarehouseController
     public function previewTrackingReturn(Request $request, string $warehouse): RedirectResponse
     {
         $warehouse = in_array($warehouse, ['us-sm', 'us-sj', 'usa-sj'], true) ? 'us-3sm' : $warehouse;
-        abort_unless(array_key_exists($warehouse, OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY), 404);
+        abort_unless($warehouse !== 'us-amz' && array_key_exists($warehouse, OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY), 404);
         $request->validate(['file' => ['required', 'file', 'extensions:xlsx,csv,txt', 'max:10240']]);
         $preview = $this->trackingReturns->preview($warehouse, $request->file('file'));
         $request->session()->put($this->trackingSessionKey($warehouse), $preview);
@@ -478,7 +478,7 @@ final class OverseaWarehouseController
     public function applyTrackingReturn(Request $request, string $warehouse): RedirectResponse|JsonResponse
     {
         $warehouse = in_array($warehouse, ['us-sm', 'us-sj', 'usa-sj'], true) ? 'us-3sm' : $warehouse;
-        abort_unless(array_key_exists($warehouse, OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY), 404);
+        abort_unless($warehouse !== 'us-amz' && array_key_exists($warehouse, OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY), 404);
         $data = $request->validate(['token' => ['required', 'string', 'size:64'], 'risk_confirmation' => ['sometimes', 'nullable', 'string', 'max:4096']]);
         $key = $this->trackingSessionKey($warehouse);
         $stored = $request->session()->get($key);
@@ -550,6 +550,11 @@ final class OverseaWarehouseController
 
         if ($confirmShipped) {
             abort_unless($this->executionAccess->allows($request->user()), 403, '当前账号没有确认发货权限');
+            $order->loadMissing('shipment.warehouse');
+            $currentCode = OverseaWarehouseReviewService::canonicalWarehouseCode($order->shipment?->warehouse?->code);
+            $targetCode = isset($data['warehouse_id']) ? Warehouse::query()->whereKey($data['warehouse_id'])->value('code') : null;
+            abort_if($currentCode === 'US-AMZ' || OverseaWarehouseReviewService::canonicalWarehouseCode($targetCode) === 'US-AMZ',
+                409, '亚马逊仓请先暂存 Tracking，再逐单确认真实发货。');
         }
         if (! $this->executionAccess->allows($request->user())) {
             $forbidden = array_diff(array_keys($data), ['warehouse_id', 'expected_warehouse_id', 'note']);
@@ -741,7 +746,7 @@ final class OverseaWarehouseController
                     'key' => $key,
                     'id' => $warehouse->id,
                     'code' => $code,
-                    'label' => $warehouse->name,
+                    'label' => $code === 'US-AMZ' ? '亚马逊仓库发货' : $warehouse->name,
                     'carrier' => OverseaWarehouseReviewService::CARRIER_BY_CODE[$code] ?? null,
                     'url' => "/logistics/oversea/{$key}",
                 ]];

@@ -24,7 +24,7 @@ final class OverseaManualShipmentService
         $order->refresh()->load(['shipment.warehouse', 'shipment.overseaReview', 'externalReferences']);
         $shipment = $order->shipment;
         $code = OverseaWarehouseReviewService::canonicalWarehouseCode($shipment?->warehouse?->code);
-        abort_unless(in_array($code, ['US-NY', 'DE', 'CA', 'US-LA', ...($takeoverReference !== null ? ['US-SM'] : [])], true), 409,
+        abort_unless(in_array($code, ['US-NY', 'DE', 'CA', 'US-LA', 'US-AMZ', ...($takeoverReference !== null ? ['US-SM'] : [])], true), 409,
             '该仓库不适用此确认发货入口。');
         abort_unless($order->order_status?->value === 'pending_shipment'
             && ! $order->isOperationallyArchived() && ! $order->trashed() && $order->archived_at === null

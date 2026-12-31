@@ -137,6 +137,7 @@ final class OrderWarehouseRouting
             'US-SM' => 'us-3sm',
             'DE' => 'de-tianyun',
             'CA' => 'ca',
+            'US-AMZ' => 'us-amz',
         ];
         if (isset($overseas[$route])) {
             $queue = app(OverseaWarehouseQueueQuery::class)->destination((int) $order->id)

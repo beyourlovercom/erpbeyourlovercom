@@ -443,7 +443,7 @@ final class OrderWarehouseRoutingV1Test extends TestCase
         $this->patchJson('/orders/'.$order->id.'/warehouse-route', [
             'warehouse_code' => 'US-AMZ', 'expected_routing_revision' => 1,
         ])->assertOk()->assertJsonPath('target_url',
-            '/orders?warehouse_route_code=US-AMZ&view=pending_review');
+            '/logistics/oversea/us-amz?view=review&global_grid=1');
         $this->assertDatabaseHas('orders', [
             'id' => $order->id, 'routing_warehouse_code' => 'US-AMZ',
         ]);

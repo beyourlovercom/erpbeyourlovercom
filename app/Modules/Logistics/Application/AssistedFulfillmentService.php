@@ -54,7 +54,7 @@ final class AssistedFulfillmentService
 
             $warehouseId = (int) $recommendation['warehouse']['id'];
             try {
-                if (!ExternalWarehouseInventoryPolicy::warehouse($warehouseId)) $this->reservations->reserve(
+                if (!ExternalWarehouseInventoryPolicy::reservationFreeWarehouse($warehouseId)) $this->reservations->reserve(
                     (int) $lockedOrder->getKey(),
                     $warehouseId,
                     'assist-'.$lockedOrder->getKey().'-'.Str::uuid(),
@@ -96,7 +96,7 @@ final class AssistedFulfillmentService
 
                 if ($requestedWarehouseId !== null) {
                     try {
-                        if (!ExternalWarehouseInventoryPolicy::warehouse($requestedWarehouseId)) $this->reservations->reserve(
+                        if (!ExternalWarehouseInventoryPolicy::reservationFreeWarehouse($requestedWarehouseId)) $this->reservations->reserve(
                             (int) $order->getKey(),
                             $requestedWarehouseId,
                             'manual-'.$order->getKey().'-'.Str::uuid(),

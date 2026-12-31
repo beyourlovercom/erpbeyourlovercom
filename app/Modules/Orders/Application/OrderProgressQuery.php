@@ -164,7 +164,7 @@ final class OrderProgressQuery
                                 // this is display-only, never a logistics dispatch gate.
                                 $factory->whereHas('operationalMarkers', fn ($m) => $m->where('marker', 'domestic_reviewed'));
                             })->orWhereHas('shipment', fn ($shipment) => $this->overseasReady($shipment)
-                                ->whereHas('warehouse', fn ($warehouse) => $warehouse->whereIn('code', ['US-NY', 'US-LA', 'US-SM', 'DE', 'CA'])));
+                                ->whereHas('warehouse', fn ($warehouse) => $warehouse->whereIn('code', array_values(OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY))));
                         });
                 });
         });
@@ -240,7 +240,7 @@ final class OrderProgressQuery
                         $factory->whereHas('shipment.warehouse', fn ($w) => $w->where('code', 'FACTORY'));
                         $this->domesticReview($factory);
                     })->orWhereHas('shipment', fn ($s) => $this->overseasReview($s)
-                        ->whereHas('warehouse', fn ($w) => $w->whereIn('code', ['US-NY', 'US-LA', 'US-SM', 'DE', 'CA'])));
+                        ->whereHas('warehouse', fn ($w) => $w->whereIn('code', array_values(OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY))));
                 }),
             'out_of_stock' => $orders->where(function (Builder $q): void {
                 $q->where('workflow_status', 'out_of_stock')

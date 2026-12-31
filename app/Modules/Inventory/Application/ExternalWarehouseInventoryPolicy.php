@@ -14,6 +14,14 @@ final class ExternalWarehouseInventoryPolicy
 {
     public const CODES = ['US-NY', 'US-LA', 'US-SM', 'DE', 'CA'];
 
+    /** Manual Amazon is reservation-free too, without being provider-synced. */
+    public const RESERVATION_FREE_CODES = [...self::CODES, 'US-AMZ'];
+
+    public static function reservationFreeWarehouse(int $id): bool
+    {
+        return in_array(strtoupper((string) Warehouse::query()->whereKey($id)->value('code')), self::RESERVATION_FREE_CODES, true);
+    }
+
     public static function owns(?string $code): bool
     {
         return in_array(strtoupper((string)$code), self::CODES, true);

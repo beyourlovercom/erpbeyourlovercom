@@ -42,6 +42,42 @@ const mountPage = (overrides: Record<string, unknown> = {}) => mount(Show, { pro
   shipoutProductionMinOrderId:1, shipoutProductionOperatorAllowed:true, ...overrides,
 } })
 
+describe('Amazon manual overseas workflow', () => {
+  const amazon={key:'us-amz',id:3,code:'US-AMZ',label:'亚马逊仓库发货',carrier:null,url:'/logistics/oversea/us-amz'}
+  const amazonRows={...usSmPendingRows,data:[{...usSmPendingRows.data[0],warehouse_id:3,warehouse_code:'US-AMZ',warehouse_name:amazon.label,carrier:'DHL',service:'DHL PAKET International',tracking_number:'MANUAL-AMZ-99'}]}
+  const carrierOptions=[{value:'DHL',label:'DHL',services:[{value:'DHL PAKET International',label:'DHL PAKET International'}]}]
+  it('shows Amazon rail and manual-only explanation, no file, OMS or batch shipment tools',async()=>{
+    const wrapper=mountPage({globalGridEnabled:true,warehouseKey:'us-amz',warehouse:amazon,warehouseOptions:[...warehouseOptions,amazon],rows:amazonRows,carrierOptions})
+    await flushPromises()
+    expect(wrapper.get('.warehouse-link[title="亚马逊仓库发货"]').classes()).toContain('active')
+    expect(wrapper.get('[data-testid="amazon-manual-flow"]').text()).toContain('ERP 不推送仓库订单、不管理亚马逊库存')
+    expect(wrapper.find('a[href="/logistics/oversea/us-amz/export"]').exists()).toBe(false)
+    expect(wrapper.find('.tracking-preview').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('上传物流回传表')
+    expect(wrapper.text()).not.toContain('一键推送仓库')
+    expect(wrapper.text()).not.toContain('批量已发货')
+    routerVisit.mockClear()
+    await wrapper.get('.warehouse-link[title="全部海外仓"]').trigger('click')
+    expect(routerVisit.mock.lastCall?.[0]).toContain('/logistics/oversea?')
+    wrapper.unmount()
+  })
+  it('stages Tracking and explicitly confirms a single Amazon order in all-overseas view',async()=>{
+    const wrapper=mountPage({globalGridEnabled:true,warehouseKey:'all',warehouse:null,warehouseOptions:[...warehouseOptions,amazon],rows:amazonRows,carrierOptions})
+    await flushPromises()
+    const columns=wrapper.findComponent({name:'MockGlobalGrid'}).props('columns') as {colId:string;cellRendererParams?:Record<string,any>}[]
+    const actions=columns.find(c=>c.colId==='actions')!.cellRendererParams!
+    const patch=vi.spyOn(axios,'patch').mockResolvedValueOnce({data:{order_id:99,shipment_status:'pending',tracking_number:'MANUAL-AMZ-99',carrier:'DHL',service:'DHL PAKET International',note:null,auto_shipped:false,website_sync:null,tracking_moved:false,message:'已暂存'}})
+    actions.saveTracking(99,'MANUAL-AMZ-99')
+    await flushPromises()
+    expect(patch).toHaveBeenCalledWith('/logistics/oversea/orders/99/draft',{tracking_number:'MANUAL-AMZ-99',confirm_shipped:false},expect.any(Object))
+    routerPost.mockClear()
+    actions.confirmShip(99,'MANUAL-AMZ-99')
+    expect(routerPost).toHaveBeenCalledWith('/logistics/oversea/orders/99/manual-ship',{tracking_number:'MANUAL-AMZ-99'},expect.any(Object))
+    patch.mockRestore()
+    wrapper.unmount()
+  })
+})
+
 describe('oversea Global Grid with narrow persistent warehouse rail', () => {
   it('keeps full warehouse export and displays selected-only export for pending rows', async () => {
     const wrapper = mountPage({globalGridEnabled:true,rows:usSmPendingRows,canArchive:false,canOperate:false})

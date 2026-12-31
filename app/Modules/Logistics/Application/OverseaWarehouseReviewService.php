@@ -27,6 +27,7 @@ final class OverseaWarehouseReviewService
         'us-3sm' => 'US-SM',
         'de-tianyun' => 'DE',
         'ca' => 'CA',
+        'us-amz' => 'US-AMZ',
     ];
 
     public const CARRIER_BY_CODE = [
@@ -140,7 +141,7 @@ final class OverseaWarehouseReviewService
             $carrier = self::CARRIER_BY_CODE[$warehouseCode] ?? null;
             $manualCarrier = $locked->shipment->carrier_selection_source === 'manual'
                 && filled($locked->shipment->carrier);
-            if (! $manualCarrier && $locked->shipment->carrier !== $carrier) {
+            if ($carrier !== null && ! $manualCarrier && $locked->shipment->carrier !== $carrier) {
                 $this->shipments->saveDraft($locked, [
                     'carrier' => $carrier,
                     'service' => null,
@@ -186,6 +187,9 @@ final class OverseaWarehouseReviewService
     public function stockShortages(Order $order, bool $confirmedOnly = false): array
     {
         $order->loadMissing('shipment.warehouse');
+        if (self::canonicalWarehouseCode($order->shipment?->warehouse?->code) === 'US-AMZ') {
+            return []; // Manual Amazon dispatch has no ERP stock decision.
+        }
         $warehouseId = (int) $order->shipment?->warehouse_id;
         $groups = $order->items()->get()->groupBy('product_id');
         $rows = $this->availability->forProductIds($groups->keys()->all(), $this->reservations->activeForOrder((int) $order->id));
