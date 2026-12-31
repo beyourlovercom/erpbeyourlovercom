@@ -42,7 +42,10 @@ jobs:
           npm run typecheck
           npm run typecheck:e2e
           npm run build
-          ./node_modules/.bin/playwright install --with-deps chromium
+          browser_path="${RUNNER_TEMP}/shipping-email-playwright/1.62.1"
+          mkdir -p "$browser_path"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browser_path" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$browser_path" ./node_modules/.bin/playwright install --with-deps chromium
       - name: Isolated real tracking entrypoints and mail invariants
         run: vendor/bin/phpunit tests/Feature/Logistics/ShippingEmailCenterTest.php tests/Feature/Logistics/ShippingMailPrivateTransportTest.php tests/Feature/Logistics/DomesticInlineTrackingTest.php tests/Feature/Logistics/DeTianyunOutboundBatchTest.php tests/Feature/Kol/GlobalEmailCenterTest.php
       - name: Actual compiled ERP browser
