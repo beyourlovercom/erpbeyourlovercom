@@ -42,3 +42,34 @@ jobs:
           DB_DATABASE: ':memory:'
           DB_URL: ''
         run: vendor/bin/phpunit tests/Feature/Finance/BillingManagerCoreTest.php tests/Feature/Finance/BillingManagerFinanceTest.php tests/Unit/Finance/LogisticsCostWebsiteReaderTest.php tests/Feature/Finance/BillingManagerCoreGuideTest.php tests/Feature/Finance/BillingManagerFinanceGuideTest.php tests/Feature/Finance/LogisticsCostControlAccessTest.php tests/Feature/Finance/WarehouseBillingCenterTest.php tests/Feature/InventoryWarehouseBillImportP4Test.php tests/Feature/InventoryWarehouseBillReconciliationV1Test.php tests/Feature/Inventory/WarehouseStorageCostImportTest.php tests/Feature/Identity/PermissionMatrixTest.php tests/Unit/Backup/StorageArchiveAdapterTest.php
+  mysql8-approved-freight:
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: erp_billing_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring,bcmath,pdo_mysql,zip,gd,openssl
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: vendor/bin/phpunit tests/Feature/InventoryWarehouseBillImportP4Test.php --filter 'test_current_approved_invoice|test_exact_committed_archive'
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: erp_billing_test
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'
