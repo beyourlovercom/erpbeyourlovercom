@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Experience\Controllers;
 use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
 use App\Modules\Logistics\Application\Email\ShippingNoticeTemplate;
 use App\Modules\Logistics\Application\Email\ShippingNoticeTracking;
+use App\Modules\Logistics\Application\Email\ShippingSenderDirectory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -14,7 +15,7 @@ final class ShippingEmailSettingsController
 {
     public function update(Request $request, ShippingEmailCenter $center): JsonResponse
     {
-        $data = $request->validate(['enabled' => 'required|boolean', 'subject' => 'required|string|max:250', 'html' => 'required|string|max:30000', 'plain' => 'required|string|max:10000']);
+        $data = $request->validate(['sender' => 'sometimes|string|max:254', 'enabled' => 'required|boolean', 'subject' => 'required|string|max:250', 'html' => 'required|string|max:30000', 'plain' => 'required|string|max:10000']);
         $data['enabled'] = $request->boolean('enabled');
         try {
             $center->save($data, (int) $request->user()->getAuthIdentifier());
@@ -22,12 +23,16 @@ final class ShippingEmailSettingsController
             throw ValidationException::withMessages(['template' => $e->getMessage()]);
         }
 
-        return response()->json(['settings' => $center->settings(), 'records' => $center->records()]);
+        return response()->json(['settings' => $center->settings($request->user()), 'records' => $center->records()]);
     }
 
     public function preview(Request $request): JsonResponse
     {
-        $data = $request->validate(['subject' => 'required|string|max:250', 'html' => 'required|string|max:30000', 'plain' => 'required|string|max:10000', 'mode' => 'required|in:domestic,usps,dhl,ups']);
+        $data = $request->validate(['sender' => 'sometimes|string|max:254', 'subject' => 'required|string|max:250', 'html' => 'required|string|max:30000', 'plain' => 'required|string|max:10000', 'mode' => 'required|in:domestic,usps,dhl,ups']);
+        $sender = $data['sender'] ?? app(ShippingEmailCenter::class)->settings()['sender'];
+        if (! app(ShippingSenderDirectory::class)->selectable($sender, $request->user())) {
+            throw ValidationException::withMessages(['template' => '请选择已有授权邮箱。']);
+        }
         $number = $data['mode'] === 'domestic' ? 'WY300601790594' : 'DEMO-TRACKING-NUMBER';
         // Real resolver rejects placeholder data. Preview deliberately uses
         // a synthetic valid-shaped number, never a live tracking lookup.
@@ -46,6 +51,6 @@ final class ShippingEmailSettingsController
         }
         unset($render['to']);
 
-        return response()->json(['from' => ShippingNoticeTemplate::FROM, 'reply_to' => ShippingNoticeTemplate::REPLY_TO, ...$render, 'simulated' => true]);
+        return response()->json(['from' => $sender, 'reply_to' => ShippingNoticeTemplate::REPLY_TO, ...$render, 'simulated' => true]);
     }
 }

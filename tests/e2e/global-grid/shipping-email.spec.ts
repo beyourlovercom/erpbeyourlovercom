@@ -43,9 +43,17 @@ test('admin exercises real ERP route, safe tracking previews, off-only save and 
  await expect(p.getByRole('checkbox',{name:'启用自动通知'})).not.toBeChecked()
  await expect(p.getByText('BeYourLover <shipping@beyourlover.com>',{exact:true})).toBeVisible()
  await expect(p.getByText('support@beyourlover.com',{exact:true})).toBeVisible()
+ const sender=p.getByLabel('发件邮箱')
+ await expect(sender).toHaveValue('shipping@beyourlover.com')
+ await expect(sender.locator('option[value="shipping@beyourlover.com"]')).toHaveText(/推荐.*未验证/)
+ await expect(sender.locator('option[value="andy@beyourlover.com"]')).toHaveText(/自动通知已验证/)
+ await sender.selectOption('andy@beyourlover.com')
+ await expect(p.getByText('BeYourLover <andy@beyourlover.com>',{exact:true})).toBeVisible()
+ await expect(p.getByRole('checkbox',{name:'启用自动通知'})).toBeDisabled()
+ await expect(sender.locator('option[value="arbitrary@beyourlover.com"]')).toHaveCount(0)
  const subject=p.getByLabel('邮件主题'),html=p.getByLabel('HTML 正文'),plain=p.getByLabel('纯文本正文')
  const original=await subject.inputValue()
- const value={enabled:false,subject:original+' (UAT)',html:await html.inputValue(),plain:await plain.inputValue()}
+ const value={sender:'andy@beyourlover.com',enabled:false,subject:original+' (UAT)',html:await html.inputValue(),plain:await plain.inputValue()}
  await subject.fill(value.subject)
  for(const [mode,domain] of [['domestic','https://t.17track.net/en#nums='],['usps','https://tools.usps.com/go/TrackConfirmAction?tLabels=']]){
   await p.getByLabel('模拟配送方式').selectOption(mode)
@@ -55,7 +63,7 @@ test('admin exercises real ERP route, safe tracking previews, off-only save and 
   expect(response.status()).toBe(200)
   const data=await response.json()
   expect(data.simulated).toBe(true)
-  expect(data.from).toBe('shipping@beyourlover.com')
+  expect(data.from).toBe('andy@beyourlover.com')
   expect(data.reply_to).toBe('support@beyourlover.com')
   expect(data.to).toBeUndefined()
   const iframe=p.locator('iframe')
@@ -74,21 +82,27 @@ test('admin exercises real ERP route, safe tracking previews, off-only save and 
   console.log('SHIPPING_PREVIEW_REAL_PASS',JSON.stringify({mode,domain,sandbox:true,items:2,mobileWidth:375,simulated:true}))
  }
  expect(await requestThroughBrowser(page,'PATCH',settings,{...value,enabled:true})).toBe(422)
+ expect(await requestThroughBrowser(page,'PATCH',settings,{...value,sender:'arbitrary@beyourlover.com'})).toBe(422)
+ expect(await requestThroughBrowser(page,'POST',preview,{...value,sender:'arbitrary@beyourlover.com',mode:'domestic'})).toBe(422)
  const saved=page.waitForResponse(r=>r.request().method()==='PATCH'&&new URL(r.url()).pathname===settings)
  await p.getByRole('button',{name:'保存 ERP 模板'}).click()
  const response=await saved
  expect(response.status()).toBe(200)
- expect((await response.json()).settings.enabled).toBe(false)
+ const result=(await response.json()).settings
+ expect(result.enabled).toBe(false)
+ expect(result.sender).toBe('andy@beyourlover.com')
  await expect(p.getByText('ERP 模板已保存；未发送邮件。')).toBeVisible()
  await page.reload()
  await page.getByRole('button',{name:'ERP 自动邮件',exact:true}).click()
  await page.getByRole('button',{name:'管理',exact:true}).click()
  await expect(panel(page).getByLabel('邮件主题')).toHaveValue(value.subject)
+ await expect(panel(page).getByLabel('发件邮箱')).toHaveValue('andy@beyourlover.com')
+ await expect(panel(page).getByText('BeYourLover <andy@beyourlover.com>',{exact:true})).toBeVisible()
  await expect(panel(page).getByRole('checkbox',{name:'启用自动通知'})).toBeDisabled()
  await panel(page).getByRole('button',{name:'发送记录',exact:true}).click()
  await expect(panel(page).getByText('暂无自动通知任务。')).toBeVisible()
  expect(attempted).toEqual([])
- console.log('SHIPPING_ADMIN_REAL_PASS off-save + reload + enable 422 + zero tasks UI')
+ console.log('SHIPPING_ADMIN_REAL_PASS sender selection + off-save + reload + arbitrary sender 422 + enable 422 + zero tasks UI')
 })
 
 test('nonadmin marketing viewer cannot see settings or use mutation/preview routes',async({page,context})=>{

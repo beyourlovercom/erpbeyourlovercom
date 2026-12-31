@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Identity\Application\MailSignatureService;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Kol\Infrastructure\Models\Kol;
 use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
@@ -29,7 +30,7 @@ final class ShippingEmailCenterTest extends TestCase
 
     private function activate(): ShippingEmailCenter
     {
-        config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
+        config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.verified_senders' => ['shipping@beyourlover.com'], 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
         $center = app(ShippingEmailCenter::class);
         $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => true], User::factory()->create()->id);
 
@@ -76,6 +77,95 @@ final class ShippingEmailCenterTest extends TestCase
         $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'enabled' => false])->assertOk()->assertJsonPath('settings.enabled', false);
         $this->assertDatabaseCount('shipping_email_tasks', 0);
         $this->postJson('/marketing/emails/erp/shipping/preview', [...$d, 'mode' => 'usps', 'html' => $d['html'].'<img src="https://example.test/pixel">'])->assertUnprocessable();
+    }
+
+    public function test_existing_authorized_sender_selection_is_saved_off_and_not_automatic_permission(): void
+    {
+        $d = ShippingNoticeTemplate::defaults();
+        $actor = $this->actor(['system.permissions.manage']);
+        $manual = \Mockery::mock(app(MailSignatureService::class));
+        $manual->shouldReceive('targets')->andReturn([['sender' => 'andy@beyourlover.com', 'canSend' => true], ['sender' => 'onlyread@beyourlover.com', 'canSend' => false], ['sender' => 'outside@example.test', 'canSend' => true]]);
+        $this->app->instance(MailSignatureService::class, $manual);
+        $this->actingAs($actor);
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'sender' => 'andy@beyourlover.com', 'enabled' => false])->assertOk()->assertJsonPath('settings.sender', 'andy@beyourlover.com')->assertJsonPath('settings.runtime_ready', false);
+        $this->assertDatabaseHas('shipping_email_settings', ['sender' => 'andy@beyourlover.com', 'enabled' => false]);
+        $this->postJson('/marketing/emails/erp/shipping/preview', [...$d, 'sender' => 'andy@beyourlover.com', 'mode' => 'usps'])->assertOk()->assertJsonPath('from', 'andy@beyourlover.com')->assertJsonPath('reply_to', 'support@beyourlover.com');
+        foreach (['onlyread@beyourlover.com', 'unlisted@beyourlover.com', 'outside@example.test', "andy@beyourlover.com\r\nBcc:"] as $invalid) {
+            $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'sender' => $invalid, 'enabled' => false])->assertUnprocessable();
+        }
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'sender' => 'andy@beyourlover.com', 'enabled' => true])->assertUnprocessable();
+        $this->assertDatabaseCount('shipping_email_tasks', 0);
+    }
+
+    public function test_sender_epoch_change_preserves_prior_receipts_and_only_verified_new_sender_can_enable(): void
+    {
+        $center = $this->activate();
+        $actor = $this->actor(['system.permissions.manage']);
+        $d = ShippingNoticeTemplate::defaults();
+        config(['shipping_email.verified_senders' => ['shipping@beyourlover.com', 'andy@beyourlover.com']]);
+        $o = $this->fixture();
+        $this->record($o, $center);
+        $center->materialize();
+        $this->actingAs($actor)->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'sender' => 'andy@beyourlover.com', 'enabled' => true])->assertUnprocessable();
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'sender' => 'andy@beyourlover.com', 'enabled' => false])->assertOk();
+        $this->assertDatabaseHas('shipping_email_tasks', ['sender' => 'shipping@beyourlover.com', 'status' => 'cancelled', 'transport_version' => 2]);
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'sender' => 'andy@beyourlover.com', 'enabled' => true])->assertOk()->assertJsonPath('settings.runtime_ready', true);
+        $new = $this->fixture(number: '1234567890123456789012');
+        $this->record($new, $center);
+        $center->materialize();
+        $this->assertDatabaseHas('shipping_email_tasks', ['sender' => 'andy@beyourlover.com', 'status' => 'pending', 'transport_version' => 2]);
+        $this->assertDatabaseCount('shipping_email_tasks', 2);
+        $migration = require database_path('migrations/2026_12_31_120000_add_sender_identity_to_shipping_email_center.php');
+        try {
+            $migration->down();
+            self::fail('selected sender/receipt cannot be discarded');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('Retain selected sender', $e->getMessage());
+        }
+        self::assertSame(2, DB::table('shipping_email_tasks')->count());
+
+    }
+
+    public function test_selected_sender_is_bound_at_event_and_late_old_receipt_never_changes_identity(): void
+    {
+        $center = $this->activate();
+        $actor = $this->actor(['system.permissions.manage']);
+        $d = ShippingNoticeTemplate::defaults();
+        config(['shipping_email.verified_senders' => ['shipping@beyourlover.com', 'andy@beyourlover.com']]);
+        $o = $this->fixture();
+        $this->record($o, $center);
+        $transport = new class implements ShippingMailTransport
+        {
+            public array $submits = [];
+
+            public array $receipts = [];
+
+            public function submit(array $payload, string $key): array
+            {
+                $this->submits[] = $payload['sender'];
+                $receipt = ['state' => 'queued', 'idempotency_key' => $key, 'sender' => $payload['sender'], 'reply_to' => ShippingNoticeTemplate::REPLY_TO, 'request_hash' => ShippingMailPrivateTransport::requestHash($payload, $key)];
+                $this->receipts[$key] = $receipt;
+
+                return $payload['sender'] === 'andy@beyourlover.com' ? array_replace($receipt, ['sender' => 'shipping@beyourlover.com']) : $receipt;
+            }
+
+            public function status(string $key): array
+            {
+                return array_replace($this->receipts[$key], ['state' => 'accepted', 'accepted_at' => time()]);
+            }
+        };
+        self::assertSame(1, $center->drain($transport)['attempts']);
+        $this->assertDatabaseHas('shipping_email_tasks', ['sender' => 'shipping@beyourlover.com', 'status' => 'submitted']);
+        $this->actingAs($actor)->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'sender' => 'andy@beyourlover.com', 'enabled' => false])->assertOk();
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'sender' => 'andy@beyourlover.com', 'enabled' => true])->assertOk();
+        $next = $this->fixture(number: '94000000000000000000');
+        $this->record($next, $center);
+        self::assertSame(1, $center->drain($transport)['attempts']);
+        $this->assertDatabaseHas('shipping_email_tasks', ['sender' => 'shipping@beyourlover.com', 'status' => 'accepted']);
+        $this->assertDatabaseHas('shipping_email_tasks', ['sender' => 'andy@beyourlover.com', 'status' => 'uncertain', 'result_code' => 'RECEIPT_IDENTITY_MISMATCH']);
+        $center->drain($transport);
+        $this->assertDatabaseHas('shipping_email_tasks', ['sender' => 'andy@beyourlover.com', 'status' => 'accepted']);
+        self::assertSame(['shipping@beyourlover.com', 'andy@beyourlover.com'], $transport->submits);
     }
 
     public function test_tracking_defaults_and_html_escapes_snapshot(): void

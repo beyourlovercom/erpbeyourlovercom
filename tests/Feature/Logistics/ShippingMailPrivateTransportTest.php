@@ -32,7 +32,7 @@ final class ShippingMailPrivateTransportTest extends TestCase
         }
         $this->oldEnv = app()->environment();
         $this->app->instance('env', 'production');
-        config(['shipping_mail_transport.enabled' => true, 'shipping_mail_transport.endpoint' => self::ENDPOINT,
+        config(['shipping_email.verified_senders' => ['shipping@beyourlover.com', 'andy@beyourlover.com'], 'shipping_mail_transport.enabled' => true, 'shipping_mail_transport.endpoint' => self::ENDPOINT,
             'shipping_mail_transport.private_peer' => '100.64.0.22', 'shipping_mail_transport.private_ca' => $this->dir.'/ca.pem',
             'shipping_mail_transport.signing_key_file' => $this->dir.'/api-key',
             'byl_mail_center.endpoint' => 'https://100.64.0.22:18740',
@@ -57,7 +57,7 @@ final class ShippingMailPrivateTransportTest extends TestCase
 
     private function payload(): array
     {
-        return ['to' => 'fixture@example.invalid', 'subject' => 'Shipping fixture', 'text' => 'Track your parcel', 'html' => '<p>Track</p>'];
+        return ['sender' => 'shipping@beyourlover.com', 'to' => 'fixture@example.invalid', 'subject' => 'Shipping fixture', 'text' => 'Track your parcel', 'html' => '<p>Track</p>'];
     }
 
     private function receipt(string $state, ?string $hash = null, array $overrides = []): array
@@ -77,7 +77,7 @@ final class ShippingMailPrivateTransportTest extends TestCase
         $expected = \bylMailCenterHeaders(str_repeat('s', 32), $request->method(), $path, Transport::ACTOR,
             $request->header('X-BYL-Timestamp')[0], $nonce, $request->body());
         self::assertSame([$expected['X-BYL-Signature']], $request->header('X-BYL-Signature'));
-        $material = json_encode(['BYL-SHIPPING-RECEIPT-V1', $request->method(), $path, $nonce, (string) $status, hash('sha256', $body)],
+        $material = json_encode(['BYL-SHIPPING-RECEIPT-V2', $request->method(), $path, $nonce, (string) $status, hash('sha256', $body)],
             JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 
         return Http::response($body, $status, ['X-BYL-Shipping-Receipt' => $valid ? hash_hmac('sha256', $material, str_repeat('s', 32)) : str_repeat('0', 64)]);
@@ -89,7 +89,7 @@ final class ShippingMailPrivateTransportTest extends TestCase
         $service = new Transport;
         config(['shipping_mail_transport.enabled' => false]);
         self::assertSame('unavailable', $service->submit($this->payload(), self::ID)['state']);
-        config(['shipping_mail_transport.enabled' => true, 'shipping_mail_transport.endpoint' => config('byl_mail_center.support_sender.endpoint')]);
+        config(['shipping_email.verified_senders' => ['shipping@beyourlover.com', 'andy@beyourlover.com'], 'shipping_mail_transport.enabled' => true, 'shipping_mail_transport.endpoint' => config('byl_mail_center.support_sender.endpoint')]);
         self::assertSame('unavailable', $service->status(self::ID)['state']);
         config(['shipping_mail_transport.endpoint' => 'https://public.example:443']);
         self::assertSame('unavailable', $service->status(self::ID)['state']);
@@ -143,12 +143,36 @@ final class ShippingMailPrivateTransportTest extends TestCase
         self::assertSame(4, $i);
     }
 
+    public function test_selected_sender_is_signed_immutable_and_receipt_rejects_wrong_selected_identity(): void
+    {
+        $payload = [...$this->payload(), 'sender' => 'andy@beyourlover.com'];
+        $hash = Transport::requestHash($payload, self::ID);
+        self::assertNotSame($hash, Transport::requestHash($this->payload(), self::ID));
+        $calls = 0;
+        Http::fake(function (Request $r) use (&$calls, $hash) {
+            $calls++;
+            if ($r->method() === 'GET') {
+                return $this->signed($r, $this->receipt('accepted', $hash, ['sender' => 'andy@beyourlover.com']));
+            }
+            self::assertSame('andy@beyourlover.com', json_decode($r->body(), true)['sender']);
+
+            return $this->signed($r, $this->receipt('queued', $hash, ['sender' => $calls === 1 ? 'shipping@beyourlover.com' : 'andy@beyourlover.com']), 202);
+        });
+        $service = new Transport;
+        self::assertSame('uncertain', $service->submit($payload, self::ID)['state']);
+        self::assertSame('queued', $service->submit($payload, self::ID)['state']);
+        config(['shipping_email.verified_senders' => ['shipping@beyourlover.com']]);
+        self::assertSame('unavailable', $service->submit($payload, self::ID)['state']);
+        self::assertSame('andy@beyourlover.com', $service->status(self::ID)['sender']);
+        Http::assertSentCount(3);
+    }
+
     public function test_status_not_found_and_definite_uncertain_receipt(): void
     {
         $hash = Transport::requestHash($this->payload(), self::ID);
         $counter = 0;
         Http::fake(function (Request $r) use (&$counter, $hash) {
-            return ++$counter === 1 ? $this->signed($r, $this->receipt('not_found'), 404)
+            return ++$counter === 1 ? $this->signed($r, $this->receipt('not_found', null, ['sender' => null]), 404)
                 : $this->signed($r, $this->receipt('uncertain', $hash, ['failure_code' => 'smtp_unknown']));
         });
         $service = new Transport;

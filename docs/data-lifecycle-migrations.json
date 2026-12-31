@@ -394,5 +394,11 @@
     "growth_bound": "One immutable revision per explicit template save with unique SHA, one singleton configuration, and one durable receipt per committed authoritative event; one dispatch per physical package/shipment and no per-poll rows. No raw recipient/body/credentials stored in the ERP task ledger.",
     "retention": "Retain exact operation, activation and receipt evidence, including failed/uncertain; no historical backfill or automatic deletion/replay. Independent encrypted provider spool purges terminal message payload.",
     "recovery": "Disable activation and new claims; preserve populated evidence through compatible code rollback, verify original exact provider receipt, never blindly resend. Down refuses populated tables."
+  },
+  "2026_12_31_120000_add_sender_identity_to_shipping_email_center.php": {
+    "classification": "L5",
+    "growth_bound": "One exact sender on singleton settings and one immutable sender plus protocol version per existing/new task; no extra rows or credentials.",
+    "retention": "Keep historical fixed-sender V1 receipts; new V2 receipts preserve selected sender identity. Unresolved V1 must be reconciled before migration, never replayed.",
+    "recovery": "Disable notifications; keep populated sender and V2 evidence; down refuses removal of selected non-default sender or V2 receipts."
   }
 }

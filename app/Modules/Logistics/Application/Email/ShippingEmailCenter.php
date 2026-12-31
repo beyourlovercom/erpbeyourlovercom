@@ -2,6 +2,7 @@
 
 namespace App\Modules\Logistics\Application\Email;
 
+use App\Modules\Identity\Infrastructure\Models\User;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use DomainException;
 use Illuminate\Support\Carbon;
@@ -26,18 +27,22 @@ final class ShippingEmailCenter
         'speeda.manual_readback.applied', 'speeda.auto_readback.applied',
     ];
 
-    public static function runtimeReady(): bool
+    public static function runtimeReady(?string $sender = null): bool
     {
         return config('shipping_email.enabled') === true && config('shipping_email.sender_identity_verified') === true
-            && config('shipping_email.duplicate_channels_reviewed') === true && config('shipping_mail_transport.enabled') === true;
+            && config('shipping_email.duplicate_channels_reviewed') === true && config('shipping_mail_transport.enabled') === true
+            && ($sender === null ? ShippingSenderDirectory::verifiedAddresses() !== [] : ShippingSenderDirectory::verified($sender));
     }
 
-    public function settings(): array
+    public function settings(?User $actor = null): array
     {
         $row = Schema::hasTable('shipping_email_settings') ? DB::table('shipping_email_settings')->where('id', 1)->first() : null;
         $template = $row?->template_id ? DB::table('shipping_email_templates')->where('id', $row->template_id)->first() : null;
 
-        return ['enabled' => (bool) ($row?->enabled ?? false), 'runtime_ready' => self::runtimeReady(),
+        $sender = (string) ($row?->sender ?? ShippingSenderDirectory::DEFAULT);
+
+        return ['enabled' => (bool) ($row?->enabled ?? false), 'runtime_ready' => self::runtimeReady($sender),
+            'sender' => $sender, 'sender_choices' => app(ShippingSenderDirectory::class)->choices($actor, $sender),
             'activation_id' => $row?->activation_id, 'template_id' => $row?->template_id, 'activated_at' => $row?->activated_at,
             'subject' => $template?->subject ?? ShippingNoticeTemplate::defaults()['subject'],
             'html' => $template?->html ?? ShippingNoticeTemplate::defaults()['html'],
@@ -48,17 +53,32 @@ final class ShippingEmailCenter
     {
         $template = ShippingNoticeTemplate::validate($data);
         $enabled = ($data['enabled'] ?? false) === true;
-        if ($enabled && ! self::runtimeReady()) {
+        $previous = (string) (DB::table('shipping_email_settings')->where('id', 1)->value('sender') ?? ShippingSenderDirectory::DEFAULT);
+        $sender = $data['sender'] ?? $previous;
+        $user = User::find($actor);
+        // A provider outage/revoked manual mailbox cannot prevent stopping an
+        // already selected lane; it still cannot authorize an arbitrary new sender.
+        $retainingDisabled = $enabled === false && $sender === $previous && ShippingSenderDirectory::valid($sender);
+        if (! is_string($sender) || (! $retainingDisabled && ! app(ShippingSenderDirectory::class)->selectable($sender, $user))) {
+            throw new InvalidArgumentException('请选择已有授权邮箱；建议邮箱未验证时仅可保存关闭状态。');
+        }
+        if ($enabled && ! self::runtimeReady($sender)) {
             throw new InvalidArgumentException('正式自动通知尚未授权/验证，不能启用。模板可以先保存。');
         }
-        DB::transaction(function () use ($template, $enabled, $actor): void {
+        DB::transaction(function () use ($template, $enabled, $actor, $sender, $previous): void {
             DB::table('shipping_email_settings')->insertOrIgnore(['id' => 1, 'enabled' => false, 'created_at' => now(), 'updated_at' => now()]);
             $row = DB::table('shipping_email_settings')->where('id', 1)->lockForUpdate()->first();
+            if ($row->sender !== $previous) {
+                throw new InvalidArgumentException('发件设置已变化，请刷新。');
+            }
+            if ($enabled && $row->sender !== $sender) {
+                throw new InvalidArgumentException('先关闭并保存新的发件邮箱，再启用。');
+            }
             $revision = ShippingNoticeTemplate::revision($template);
             DB::table('shipping_email_templates')->insertOrIgnore([...$template, 'revision' => $revision, 'created_by' => $actor, 'created_at' => now()]);
             $templateId = DB::table('shipping_email_templates')->where('revision', $revision)->value('id');
             $newEpoch = $enabled && ! $row->enabled;
-            DB::table('shipping_email_settings')->where('id', 1)->update(['enabled' => $enabled, 'template_id' => $templateId, 'updated_by' => $actor, 'updated_at' => now(),
+            DB::table('shipping_email_settings')->where('id', 1)->update(['enabled' => $enabled, 'sender' => $sender, 'template_id' => $templateId, 'updated_by' => $actor, 'updated_at' => now(),
                 'activation_id' => $newEpoch ? (string) Str::uuid() : ($enabled ? $row->activation_id : null),
                 'activated_at' => $newEpoch ? now() : ($enabled ? $row->activated_at : null)]);
             if (! $enabled) {
@@ -76,7 +96,7 @@ final class ShippingEmailCenter
         }
         try {
             $row = DB::table('shipping_email_settings')->where('id', 1)->first();
-            if (! $row?->enabled || ! $row->activation_id || ! $row->template_id) {
+            if (! $row?->enabled || ! $row->activation_id || ! $row->template_id || ! self::runtimeReady((string) $row->sender)) {
                 return [];
             }
             $tracking = trim((string) $shipment->tracking_number);
@@ -92,7 +112,7 @@ final class ShippingEmailCenter
             if ($key === '') {
                 return [];
             }
-            $marker = ['activation_id' => $row->activation_id, 'template_id' => (int) $row->template_id, 'source' => $source,
+            $marker = ['activation_id' => $row->activation_id, 'template_id' => (int) $row->template_id, 'sender' => $row->sender, 'transport_version' => 2, 'source' => $source,
                 'shipment_id' => (int) $shipment->id, 'fulfillment_order_id' => (int) $shipment->order_id];
             try {
                 if (! ShippingNoticeTracking::valid($tracking)) {
@@ -142,7 +162,7 @@ final class ShippingEmailCenter
 
         return DB::transaction(function (): int {
             $settings = DB::table('shipping_email_settings')->where('id', 1)->lockForUpdate()->first();
-            if (! $settings?->enabled || ! $settings->activation_id) {
+            if (! $settings?->enabled || ! $settings->activation_id || ! self::runtimeReady((string) $settings->sender)) {
                 return 0;
             }
             $events = DB::table('audit_records as a')->leftJoin('shipping_email_tasks as t', 't.audit_id', '=', 'a.id')
@@ -153,7 +173,7 @@ final class ShippingEmailCenter
             foreach ($events as $event) {
                 $after = json_decode($event->after, true, 64, JSON_THROW_ON_ERROR);
                 $m = $after[self::EVENT_KEY] ?? null;
-                if (! is_array($m) || ($m['activation_id'] ?? null) !== $settings->activation_id || ! isset($m['template_id'],$m['root_order_id'],$m['fulfillment_order_id'],$m['shipment_id'],$m['package_key'],$m['package_instance'],$m['fingerprint'])) {
+                if (! is_array($m) || ($m['activation_id'] ?? null) !== $settings->activation_id || ($m['sender'] ?? null) !== $settings->sender || ($m['transport_version'] ?? null) !== 2 || ! isset($m['template_id'],$m['root_order_id'],$m['fulfillment_order_id'],$m['shipment_id'],$m['package_key'],$m['package_instance'],$m['fingerprint'])) {
                     continue;
                 }
                 $code = $m['skip_reason'] ?? null;
@@ -164,7 +184,7 @@ final class ShippingEmailCenter
                     $code = 'PACKAGE_ALREADY_REGISTERED';
                 }
                 $dispatch = $code ? null : $m['package_key'];
-                DB::table('shipping_email_tasks')->insert(['audit_id' => $event->id, 'activation_id' => $m['activation_id'], 'template_id' => $m['template_id'],
+                DB::table('shipping_email_tasks')->insert(['audit_id' => $event->id, 'activation_id' => $m['activation_id'], 'template_id' => $m['template_id'], 'sender' => $m['sender'], 'transport_version' => 2,
                     'root_order_id' => $m['root_order_id'], 'fulfillment_order_id' => $m['fulfillment_order_id'], 'shipment_id' => $m['shipment_id'],
                     'package_key' => $m['package_key'], 'package_instance' => $m['package_instance'], 'dispatch_key' => $dispatch, 'fingerprint' => $m['fingerprint'],
                     'status' => $code ? 'skipped' : 'pending', 'result_code' => $code, 'created_at' => now(), 'updated_at' => now()]);
@@ -191,7 +211,7 @@ final class ShippingEmailCenter
 
             return;
         }
-        if (($receipt['idempotency_key'] ?? null) !== $task->dispatch_key || ($receipt['sender'] ?? null) !== ShippingNoticeTemplate::FROM || ($receipt['reply_to'] ?? null) !== ShippingNoticeTemplate::REPLY_TO || ! is_string($receipt['request_hash'] ?? null)
+        if (($receipt['idempotency_key'] ?? null) !== $task->dispatch_key || ($receipt['sender'] ?? null) !== $task->sender || ($receipt['reply_to'] ?? null) !== ShippingNoticeTemplate::REPLY_TO || ! is_string($receipt['request_hash'] ?? null)
             || ! is_string($task->request_hash) || ! hash_equals($task->request_hash, $receipt['request_hash'])) {
             $this->update($task->id, ['status' => 'uncertain', 'result_code' => 'RECEIPT_IDENTITY_MISMATCH']);
 
@@ -215,9 +235,9 @@ final class ShippingEmailCenter
             return $stats;
         }
         // A process interrupted after claim cannot be automatically reclaimed.
-        DB::table('shipping_email_tasks')->where('status', 'sending')->where('claimed_at', '<', now()->subMinutes(5))
+        DB::table('shipping_email_tasks')->where('transport_version', 2)->where('status', 'sending')->where('claimed_at', '<', now()->subMinutes(5))
             ->update(['status' => 'uncertain', 'result_code' => 'INTERRUPTED_NO_RETRY', 'updated_at' => now()]);
-        foreach (DB::table('shipping_email_tasks')->whereIn('status', ['submitted', 'uncertain'])->whereNotNull('request_hash')->where('claimed_at', '>=', now()->subDays(7))->orderBy('updated_at')->orderBy('id')->limit(10)->get() as $task) {
+        foreach (DB::table('shipping_email_tasks')->where('transport_version', 2)->whereIn('status', ['submitted', 'uncertain'])->whereNotNull('request_hash')->where('claimed_at', '>=', now()->subDays(7))->orderBy('updated_at')->orderBy('id')->limit(10)->get() as $task) {
             try {
                 $this->observe($task, $transport->status($task->dispatch_key));
                 $stats['readbacks']++;
@@ -231,17 +251,17 @@ final class ShippingEmailCenter
         }
         $stats['materialized'] = $this->materialize();
         $settings = DB::table('shipping_email_settings')->where('id', 1)->first();
-        if (! $settings?->enabled || ! $settings->activation_id) {
+        if (! $settings?->enabled || ! $settings->activation_id || ! self::runtimeReady((string) $settings->sender)) {
             return $stats;
         }
-        foreach (DB::table('shipping_email_tasks')->where('status', 'pending')->where('activation_id', $settings->activation_id)->orderBy('id')->limit(30)->get() as $task) {
+        foreach (DB::table('shipping_email_tasks')->where('transport_version', 2)->where('status', 'pending')->where('activation_id', $settings->activation_id)->orderBy('id')->limit(30)->get() as $task) {
             // Atomic claim before any provider call. No retry after this claim.
             // The provider's independent spool has a 60-second send deadline.
             // Serialize the in-flight window across ERP worker processes; a blast
             // of labels must wait in ERP instead of overflowing that spool.
             $claimed = DB::transaction(function () use ($task): bool {
                 $active = DB::table('shipping_email_settings')->where('id', 1)->lockForUpdate()->first();
-                if (! $active?->enabled || $active->activation_id !== $task->activation_id) {
+                if (! $active?->enabled || $active->activation_id !== $task->activation_id || $active->sender !== $task->sender || ! self::runtimeReady((string) $task->sender)) {
                     return false;
                 }
                 if (DB::table('shipping_email_tasks')->whereIn('status', ['sending', 'submitted', 'uncertain'])->where('claimed_at', '>=', now()->subSeconds(75))->exists()) {
@@ -256,7 +276,7 @@ final class ShippingEmailCenter
             $task->status = 'sending';
             try {
                 $current = DB::table('shipping_email_settings')->where('id', 1)->first();
-                if (! $current?->enabled || $current->activation_id !== $task->activation_id || ! self::runtimeReady()) {
+                if (! $current?->enabled || $current->activation_id !== $task->activation_id || $current->sender !== $task->sender || ! self::runtimeReady((string) $task->sender)) {
                     throw new DomainException('AUTO_DISABLED');
                 }
                 if (Carbon::parse($task->created_at)->lt(now()->subDay())) {
@@ -274,7 +294,7 @@ final class ShippingEmailCenter
                 if (! $template) {
                     throw new DomainException('TEMPLATE_UNAVAILABLE');
                 }
-                $payload = ShippingNoticeTemplate::render((array) $template, $snapshot);
+                $payload = [...ShippingNoticeTemplate::render((array) $template, $snapshot), 'sender' => $task->sender];
                 $task->request_hash = ShippingMailPrivateTransport::requestHash($payload, $task->dispatch_key);
                 if (! $task->request_hash) {
                     throw new DomainException('MESSAGE_INVALID');
@@ -302,7 +322,7 @@ final class ShippingEmailCenter
 
         return DB::table('shipping_email_tasks as t')->leftJoin('orders as o', 'o.id', '=', 't.root_order_id')
             ->orderByDesc('t.id')->limit(min(100, max(1, $size)))
-            ->get(['t.id', 't.root_order_id', 't.fulfillment_order_id', 't.shipment_id', 'o.external_order_number', 'o.erp_order_id', 't.status', 't.result_code', 't.created_at', 't.accepted_at'])
+            ->get(['t.id', 't.root_order_id', 't.fulfillment_order_id', 't.shipment_id', 'o.external_order_number', 'o.erp_order_id', 't.status', 't.sender', 't.result_code', 't.created_at', 't.accepted_at'])
             ->map(fn ($r) => (array) $r)->all();
     }
 }
