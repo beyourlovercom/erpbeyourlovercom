@@ -126,12 +126,17 @@ final class MailCenterSettingsGateway
         try {
             require_once base_path('apps/byl-mail-center/erp_contract.php');
             $body = $method === 'POST' ? json_encode((object) $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) : '';
-            $headers = \bylMailCenterHeaders($key, $method, $path, 'erp-'.(string) $actor->getAuthIdentifier(), (string) time(), bin2hex(random_bytes(16)), $body);
-            $client = Http::acceptJson()->withHeaders($headers)->connectTimeout(2)->timeout((str_ends_with($path, '/search') || (str_ends_with($path, '/tags') && ($data['op'] ?? null) === 'view')) ? 20 : 5)->withoutRedirecting()->withOptions($transport);
-            if ($method === 'POST') {
-                $client = $client->withBody($body, 'application/json');
-            }
-            $response = $client->send($method, $endpoint.$path);
+            $response = MailCenterReadConnectRetry::run($productionSupport || $productionPilot, $method, $path, $data,
+                function (\Closure $onStats) use ($actor, $key, $method, $path, $body, $data, $transport, $endpoint) {
+                    // Fresh timestamp and nonce for every independently signed attempt.
+                    $headers = \bylMailCenterHeaders($key, $method, $path, 'erp-'.(string) $actor->getAuthIdentifier(), (string) time(), bin2hex(random_bytes(16)), $body);
+                    $client = Http::acceptJson()->withHeaders($headers)->connectTimeout(2)->timeout((str_ends_with($path, '/search') || (str_ends_with($path, '/tags') && ($data['op'] ?? null) === 'view')) ? 20 : 5)->withoutRedirecting()->withOptions($transport + ['on_stats' => $onStats]);
+                    if ($method === 'POST') {
+                        $client = $client->withBody($body, 'application/json');
+                    }
+
+                    return $client->send($method, $endpoint.$path);
+                });
             $payload = $response->json();
             $result=['status' => $response->status(), 'data' => is_array($payload) ? $payload : []];
             // Numeric duration only; do not propagate arbitrary upstream HTTP headers.
