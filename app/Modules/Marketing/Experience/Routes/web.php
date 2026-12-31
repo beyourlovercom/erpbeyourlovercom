@@ -2,6 +2,7 @@
 
 use App\Modules\Kol\Experience\Controllers\KolEmailCenterController;
 use App\Modules\Kol\Experience\Controllers\WooEmailManagementController;
+use App\Modules\Logistics\Experience\Controllers\ShippingEmailSettingsController;
 use App\Modules\Marketing\Experience\Controllers\BlogPublicationController;
 use App\Modules\Marketing\Experience\Controllers\MarketingController;
 use App\Modules\Marketing\Experience\Controllers\SeoDirectControlController;
@@ -55,6 +56,8 @@ Route::middleware(['web', 'auth', 'any.permission:marketing.emails.view,system.p
 // Global email administration retains its original permission boundary.
 Route::middleware(['web', 'auth', 'can:system.permissions.manage'])->group(function (): void {
 
+    Route::patch('/marketing/emails/erp/shipping/settings', [ShippingEmailSettingsController::class, 'update'])->name('marketing.emails.erp.shipping.settings');
+    Route::post('/marketing/emails/erp/shipping/preview', [ShippingEmailSettingsController::class, 'preview'])->middleware('throttle:20,1')->name('marketing.emails.erp.shipping.preview');
     Route::post('/marketing/emails/woo', WooEmailManagementController::class)
         ->middleware('throttle:20,1')->name('marketing.emails.woo');
     Route::middleware(['can:kol.view', 'can:kol.affiliates.manage'])->group(function (): void {

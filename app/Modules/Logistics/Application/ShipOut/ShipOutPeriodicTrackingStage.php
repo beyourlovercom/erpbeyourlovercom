@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Application\ShipOut;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Logistics\Infrastructure\ShipOut\ShipOutProductionReadOnlyGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -43,7 +44,7 @@ final class ShipOutPeriodicTrackingStage
             DB::table('shipments')->where('id', $s->id)->update(['tracking_number' => $proof['tracking_number'], 'updated_at' => now()]);
             $this->audit->record(AuditActor::system(AuditSource::InternalSystem), 'shipment.moreplus_oms_tracking_staged',
                 Shipment::class, (int) $s->id, ['tracking_number' => null], [
-                    'tracking_number' => $proof['tracking_number'], 'shipment_status' => 'pending', 'oms_order_no' => $a->provider_order_id,
+                    'tracking_number' => $proof['tracking_number'], 'shipment_status' => 'pending', 'oms_order_no' => $a->provider_order_id, ...(ShippingEmailCenter::runtimeReady() ? app(ShippingEmailCenter::class)->auditMarker($s->fresh(), 'moreplus_signed_exact_outbound_readback') : []),
                 ], 'moreplus_signed_exact_outbound_readback');
 
             return true;

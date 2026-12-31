@@ -1,0 +1,300 @@
+<?php
+
+namespace App\Modules\Logistics\Application\Email;
+
+use App\Modules\Logistics\Infrastructure\Models\Shipment;
+use DomainException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+use Throwable;
+
+/** Independent tracking-ready automation. Existing immutable shipment audit is
+ * the transactional source; the separate worker materializes only tagged,
+ * committed events of the active epoch and calls a dedicated transport once. */
+final class ShippingEmailCenter
+{
+    public const EVENT_KEY = 'shipping_notice_v1';
+
+    public const ACTIONS = [
+        'shipment.marked_shipped', 'shipment.tracking_updated', 'shipment.fulfillment_draft_saved',
+        'shipment.ca_oms_tracking_staged', 'shipment.us_ny_oms_tracking_staged',
+        'shipment.de_oms_tracking_staged', 'shipment.moreplus_oms_tracking_staged',
+        'speeda.manual_readback.applied', 'speeda.auto_readback.applied',
+    ];
+
+    public static function runtimeReady(): bool
+    {
+        return config('shipping_email.enabled') === true && config('shipping_email.sender_identity_verified') === true
+            && config('shipping_email.duplicate_channels_reviewed') === true && config('shipping_mail_transport.enabled') === true;
+    }
+
+    public function settings(): array
+    {
+        $row = Schema::hasTable('shipping_email_settings') ? DB::table('shipping_email_settings')->where('id', 1)->first() : null;
+        $template = $row?->template_id ? DB::table('shipping_email_templates')->where('id', $row->template_id)->first() : null;
+
+        return ['enabled' => (bool) ($row?->enabled ?? false), 'runtime_ready' => self::runtimeReady(),
+            'activation_id' => $row?->activation_id, 'template_id' => $row?->template_id, 'activated_at' => $row?->activated_at,
+            'subject' => $template?->subject ?? ShippingNoticeTemplate::defaults()['subject'],
+            'html' => $template?->html ?? ShippingNoticeTemplate::defaults()['html'],
+            'plain' => $template?->plain ?? ShippingNoticeTemplate::defaults()['plain']];
+    }
+
+    public function save(array $data, int $actor): void
+    {
+        $template = ShippingNoticeTemplate::validate($data);
+        $enabled = ($data['enabled'] ?? false) === true;
+        if ($enabled && ! self::runtimeReady()) {
+            throw new InvalidArgumentException('正式自动通知尚未授权/验证，不能启用。模板可以先保存。');
+        }
+        DB::transaction(function () use ($template, $enabled, $actor): void {
+            DB::table('shipping_email_settings')->insertOrIgnore(['id' => 1, 'enabled' => false, 'created_at' => now(), 'updated_at' => now()]);
+            $row = DB::table('shipping_email_settings')->where('id', 1)->lockForUpdate()->first();
+            $revision = ShippingNoticeTemplate::revision($template);
+            DB::table('shipping_email_templates')->insertOrIgnore([...$template, 'revision' => $revision, 'created_by' => $actor, 'created_at' => now()]);
+            $templateId = DB::table('shipping_email_templates')->where('revision', $revision)->value('id');
+            $newEpoch = $enabled && ! $row->enabled;
+            DB::table('shipping_email_settings')->where('id', 1)->update(['enabled' => $enabled, 'template_id' => $templateId, 'updated_by' => $actor, 'updated_at' => now(),
+                'activation_id' => $newEpoch ? (string) Str::uuid() : ($enabled ? $row->activation_id : null),
+                'activated_at' => $newEpoch ? now() : ($enabled ? $row->activated_at : null)]);
+            if (! $enabled) {
+                DB::table('shipping_email_tasks')->where('status', 'pending')->update(['status' => 'cancelled', 'result_code' => 'AUTO_DISABLED', 'updated_at' => now()]);
+            }
+        });
+    }
+
+    /** Merge into existing audit after metadata. No new write, no SMTP, no
+     * provider calls or additional business dependency in the shipment path. */
+    public function auditMarker(Shipment $shipment, string $source, ?string $previousTracking = null): array
+    {
+        if (! self::runtimeReady()) {
+            return [];
+        }
+        try {
+            $row = DB::table('shipping_email_settings')->where('id', 1)->first();
+            if (! $row?->enabled || ! $row->activation_id || ! $row->template_id) {
+                return [];
+            }
+            $tracking = trim((string) $shipment->tracking_number);
+            if ($tracking === '') {
+                return [];
+            } // nothing acquired
+            // Prior authoritative staged labels, even before activation, were
+            // already acquired. A later confirmation must not backfill them.
+            if ($source === 'manual_confirm_ship' && $this->previousAuthoritative((int) $shipment->id)) {
+                return [];
+            }
+            $key = (string) config('app.key');
+            if ($key === '') {
+                return [];
+            }
+            $marker = ['activation_id' => $row->activation_id, 'template_id' => (int) $row->template_id, 'source' => $source,
+                'shipment_id' => (int) $shipment->id, 'fulfillment_order_id' => (int) $shipment->order_id];
+            try {
+                if (! ShippingNoticeTracking::valid($tracking)) {
+                    throw new DomainException('TRACKING_INVALID');
+                }
+                $snapshot = ShippingNoticeSnapshot::forShipment($shipment);
+                $marker += ['root_order_id' => $snapshot['root_order_id'], 'package_key' => $snapshot['package_key'], 'fingerprint' => $snapshot['fingerprint']];
+            } catch (DomainException $e) {
+                // Skips have a durable record but never hold up the actual order.
+                $marker += ['root_order_id' => (int) $shipment->order_id,
+                    'package_key' => hash_hmac('sha256', 'skipped:'.$shipment->id.'|'.strtoupper($tracking), $key),
+                    'fingerprint' => str_repeat('0', 64), 'skip_reason' => $e->getMessage()];
+            }
+
+            return [self::EVENT_KEY => $marker];
+        } catch (Throwable $e) {
+            Log::warning('shipping_notice.capture_unavailable', ['exception_type' => $e::class]);
+
+            return [];
+        }
+    }
+
+    private function previousAuthoritative(int $shipmentId): bool
+    {
+        $actions = array_values(array_diff(self::ACTIONS, ['shipment.fulfillment_draft_saved']));
+
+        return DB::table('audit_records')->where('entity_id', (string) $shipmentId)->whereIn('action', $actions)
+            ->whereNotNull('after->tracking_number')->where('after->tracking_number', '!=', '')->exists()
+            || DB::table('audit_records')->where('entity_id', (string) $shipmentId)->where('action', 'shipment.fulfillment_draft_saved')
+                ->where('after->tracking_entry_authoritative', true)->exists();
+    }
+
+    /** Only active-epoch tagged committed events; never sweep old order rows. */
+    public function materialize(): int
+    {
+        if (! self::runtimeReady()) {
+            return 0;
+        }
+
+        return DB::transaction(function (): int {
+            $settings = DB::table('shipping_email_settings')->where('id', 1)->lockForUpdate()->first();
+            if (! $settings?->enabled || ! $settings->activation_id) {
+                return 0;
+            }
+            $events = DB::table('audit_records as a')->leftJoin('shipping_email_tasks as t', 't.audit_id', '=', 'a.id')
+                ->whereNull('t.id')->where('a.created_at', '>=', $settings->activated_at)->whereIn('a.action', self::ACTIONS)
+                ->where('a.after->'.self::EVENT_KEY.'->activation_id', $settings->activation_id)
+                ->orderBy('a.id')->limit(50)->get(['a.id', 'a.after', 'a.created_at']);
+            $count = 0;
+            foreach ($events as $event) {
+                $after = json_decode($event->after, true, 64, JSON_THROW_ON_ERROR);
+                $m = $after[self::EVENT_KEY] ?? null;
+                if (! is_array($m) || ($m['activation_id'] ?? null) !== $settings->activation_id || ! isset($m['template_id'],$m['root_order_id'],$m['fulfillment_order_id'],$m['shipment_id'],$m['package_key'],$m['fingerprint'])) {
+                    continue;
+                }
+                $code = $m['skip_reason'] ?? null;
+                if (! $code && Carbon::parse($event->created_at)->lt(now()->subDay())) {
+                    $code = 'EVENT_EXPIRED';
+                }
+                if (! $code && DB::table('shipping_email_tasks')->whereNotNull('dispatch_key')->where(fn ($q) => $q->where('dispatch_key', $m['package_key'])->orWhere('shipment_id', $m['shipment_id']))->exists()) {
+                    $code = 'PACKAGE_ALREADY_REGISTERED';
+                }
+                $dispatch = $code ? null : $m['package_key'];
+                DB::table('shipping_email_tasks')->insert(['audit_id' => $event->id, 'activation_id' => $m['activation_id'], 'template_id' => $m['template_id'],
+                    'root_order_id' => $m['root_order_id'], 'fulfillment_order_id' => $m['fulfillment_order_id'], 'shipment_id' => $m['shipment_id'],
+                    'package_key' => $m['package_key'], 'dispatch_key' => $dispatch, 'fingerprint' => $m['fingerprint'],
+                    'status' => $code ? 'skipped' : 'pending', 'result_code' => $code, 'created_at' => now(), 'updated_at' => now()]);
+                $count++;
+            }
+
+            return $count;
+        });
+    }
+
+    private function update(int $id, array $values): void
+    {
+        DB::table('shipping_email_tasks')->where('id', $id)->whereIn('status', ['sending', 'submitted', 'uncertain'])->update([...$values, 'updated_at' => now()]);
+    }
+
+    private function observe(object $task, array $receipt): void
+    {
+        $state = $receipt['state'] ?? 'unavailable';
+        if (in_array($state, ['unavailable', 'not_found'], true)) {
+            // Unknown submission is never retried. Readback can later resolve it.
+            if ($task->status === 'sending') {
+                $this->update($task->id, ['status' => 'uncertain', 'result_code' => 'SEND_UNCERTAIN']);
+            }
+
+            return;
+        }
+        if (($receipt['idempotency_key'] ?? null) !== $task->dispatch_key || ($receipt['sender'] ?? null) !== ShippingNoticeTemplate::FROM || ($receipt['reply_to'] ?? null) !== ShippingNoticeTemplate::REPLY_TO || ! is_string($receipt['request_hash'] ?? null)
+            || ! is_string($task->request_hash) || ! hash_equals($task->request_hash, $receipt['request_hash'])) {
+            $this->update($task->id, ['status' => 'uncertain', 'result_code' => 'RECEIPT_IDENTITY_MISMATCH']);
+
+            return;
+        }
+        if ($state === 'accepted' && is_int($receipt['accepted_at'] ?? null) && $receipt['accepted_at'] > 0 && $receipt['accepted_at'] <= time() + 60) {
+            $this->update($task->id, ['status' => 'accepted', 'result_code' => 'SMTP_ACCEPTED', 'accepted_at' => Carbon::createFromTimestampUTC($receipt['accepted_at'])]);
+        } elseif (in_array($state, ['queued', 'sending'], true)) {
+            $this->update($task->id, ['status' => 'submitted', 'result_code' => 'PROVIDER_PENDING']);
+        } elseif ($state === 'failed') {
+            $this->update($task->id, ['status' => 'failed', 'result_code' => 'PROVIDER_FAILED_NO_RETRY']);
+        } else {
+            $this->update($task->id, ['status' => 'uncertain', 'result_code' => 'SEND_UNCERTAIN']);
+        }
+    }
+
+    public function drain(ShippingMailTransport $transport): array
+    {
+        $stats = ['materialized' => 0, 'attempts' => 0, 'readbacks' => 0];
+        if (! Schema::hasTable('shipping_email_tasks')) {
+            return $stats;
+        }
+        // A process interrupted after claim cannot be automatically reclaimed.
+        DB::table('shipping_email_tasks')->where('status', 'sending')->where('claimed_at', '<', now()->subMinutes(5))
+            ->update(['status' => 'uncertain', 'result_code' => 'INTERRUPTED_NO_RETRY', 'updated_at' => now()]);
+        foreach (DB::table('shipping_email_tasks')->whereIn('status', ['submitted', 'uncertain'])->whereNotNull('request_hash')->where('claimed_at', '>=', now()->subDays(7))->orderBy('updated_at')->orderBy('id')->limit(10)->get() as $task) {
+            try {
+                $this->observe($task, $transport->status($task->dispatch_key));
+                $stats['readbacks']++;
+            } catch (Throwable) {/* no duplicate submission */
+            } finally {
+                DB::table('shipping_email_tasks')->where('id', $task->id)->whereIn('status', ['submitted', 'uncertain'])->update(['updated_at' => now()]);
+            }
+        }
+        if (! self::runtimeReady()) {
+            return $stats;
+        }
+        $stats['materialized'] = $this->materialize();
+        $settings = DB::table('shipping_email_settings')->where('id', 1)->first();
+        if (! $settings?->enabled || ! $settings->activation_id) {
+            return $stats;
+        }
+        foreach (DB::table('shipping_email_tasks')->where('status', 'pending')->where('activation_id', $settings->activation_id)->orderBy('id')->limit(30)->get() as $task) {
+            // Atomic claim before any provider call. No retry after this claim.
+            // The provider's independent spool has a 60-second send deadline.
+            // Serialize the in-flight window across ERP worker processes; a blast
+            // of labels must wait in ERP instead of overflowing that spool.
+            $claimed = DB::transaction(function () use ($task): bool {
+                $active = DB::table('shipping_email_settings')->where('id', 1)->lockForUpdate()->first();
+                if (! $active?->enabled || $active->activation_id !== $task->activation_id) {
+                    return false;
+                }
+                if (DB::table('shipping_email_tasks')->whereIn('status', ['sending', 'submitted', 'uncertain'])->where('claimed_at', '>=', now()->subSeconds(75))->exists()) {
+                    return false;
+                }
+
+                return DB::table('shipping_email_tasks')->where('id', $task->id)->where('status', 'pending')->update(['status' => 'sending', 'claimed_at' => now(), 'updated_at' => now()]) === 1;
+            });
+            if (! $claimed) {
+                break;
+            }
+            $task->status = 'sending';
+            try {
+                $current = DB::table('shipping_email_settings')->where('id', 1)->first();
+                if (! $current?->enabled || $current->activation_id !== $task->activation_id || ! self::runtimeReady()) {
+                    throw new DomainException('AUTO_DISABLED');
+                }
+                if (Carbon::parse($task->created_at)->lt(now()->subDay())) {
+                    throw new DomainException('EVENT_EXPIRED');
+                }
+                $shipment = Shipment::query()->find($task->shipment_id);
+                if (! $shipment) {
+                    throw new DomainException('PACKAGE_IDENTITY_UNVERIFIED');
+                }
+                $snapshot = ShippingNoticeSnapshot::forShipment($shipment);
+                if (! hash_equals($task->fingerprint, $snapshot['fingerprint']) || ! hash_equals($task->package_key, $snapshot['package_key'])) {
+                    throw new DomainException('PACKAGE_OR_RECIPIENT_CHANGED');
+                }
+                $template = DB::table('shipping_email_templates')->where('id', $task->template_id)->first();
+                if (! $template) {
+                    throw new DomainException('TEMPLATE_UNAVAILABLE');
+                }
+                $payload = ShippingNoticeTemplate::render((array) $template, $snapshot);
+                $task->request_hash = ShippingMailPrivateTransport::requestHash($payload, $task->dispatch_key);
+                if (! $task->request_hash) {
+                    throw new DomainException('MESSAGE_INVALID');
+                }
+                $this->update($task->id, ['request_hash' => $task->request_hash]); // durable before possible POST
+                $stats['attempts']++;
+                $this->observe($task, $transport->submit($payload, $task->dispatch_key));
+            } catch (DomainException $e) {
+                $this->update($task->id, ['status' => 'skipped', 'result_code' => $e->getMessage()]);
+            } catch (Throwable $e) {
+                // Unknown after the durable claim is an investigation state, not a retry.
+                $this->update($task->id, ['status' => 'uncertain', 'result_code' => 'SEND_UNCERTAIN']);
+                Log::warning('shipping_notice.send_unavailable', ['exception_type' => $e::class]);
+            }
+        }
+
+        return $stats;
+    }
+
+    public function records(int $size = 50): array
+    {
+        if (! Schema::hasTable('shipping_email_tasks')) {
+            return [];
+        }
+
+        return DB::table('shipping_email_tasks as t')->leftJoin('orders as o', 'o.id', '=', 't.root_order_id')
+            ->orderByDesc('t.id')->limit(min(100, max(1, $size)))
+            ->get(['t.id', 't.root_order_id', 't.fulfillment_order_id', 't.shipment_id', 'o.external_order_number', 'o.erp_order_id', 't.status', 't.result_code', 't.created_at', 't.accepted_at'])
+            ->map(fn ($r) => (array) $r)->all();
+    }
+}

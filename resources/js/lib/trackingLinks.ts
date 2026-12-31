@@ -1,16 +1,9 @@
+import standardTrackingRules from './trackingLinkDefaults.json'
 // Only actual carrier identity chooses the destination. No number-prefix guessing.
 export type TrackingRule={name:string; aliases:string[]; template:string|null}
 const universalTracking='https://t.17track.net/en#nums='
 const normal=(s:unknown)=>typeof s==='string'?s.trim().toLowerCase().replace(/[-_\s]+/g,' '):''
-export const defaults:TrackingRule[]=[
- {name:'USPS',aliases:['United States Postal Service'],template:'https://tools.usps.com/go/TrackConfirmAction?tLabels={tracking_number}'},
- {name:'DHL',aliases:['DHL Express','DHL API','DHL Paket'],template:'https://www.dhl.de/en/privatkunden/dhl-sendungsverfolgung.html?piececode={tracking_number}'},
- {name:'4PX',aliases:['4PX Express','递四方','速达','4PX / 速达','速达 / 4PX'],template:universalTracking+'{tracking_number}'},
- {name:'UPS',aliases:[],template:'https://www.ups.com/track?tracknum={tracking_number}'},
- {name:'FedEx',aliases:[],template:'https://www.fedex.com/fedextrack/?trknbr={tracking_number}'},
- {name:'Royal Mail',aliases:[],template:'https://www.royalmail.com/track-your-item#/tracking-results/{tracking_number}'},
- {name:'Canada Post',aliases:['CAPOST'],template:'https://www.canadapost-postescanada.ca/track-reperage/en#/details/{tracking_number}'},
-]
+export const defaults:TrackingRule[]=standardTrackingRules
 export const validTracking=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,127}$/.test(s)
 export function safeTrackingUrl(template:string,number:string):string|null{
  if(!validTracking(number)||!template.startsWith('https://')||template.split('{tracking_number}').length!==2||/[\s\\]/.test(template))return null

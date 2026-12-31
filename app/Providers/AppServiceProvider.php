@@ -3,6 +3,8 @@
 namespace App\Providers;
 
 use App\Http\RequestPerformance;
+use App\Modules\Logistics\Application\Email\ShippingMailPrivateTransport;
+use App\Modules\Logistics\Application\Email\ShippingMailTransport;
 use App\Modules\Shell\Application\ApiConfigVault;
 use App\Modules\Shell\Application\WooApiCircuit;
 use Illuminate\Support\Facades\Crypt;
@@ -18,6 +20,7 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(RequestPerformance::class);
+        $this->app->bind(ShippingMailTransport::class, ShippingMailPrivateTransport::class);
     }
 
     public function boot(): void

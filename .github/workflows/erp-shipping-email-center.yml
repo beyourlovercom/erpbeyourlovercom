@@ -1,0 +1,93 @@
+name: ERP Tracking Ready automatic mail
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/Logistics/**'
+      - 'app/Modules/Kol/Experience/Controllers/KolEmailCenterController.php'
+      - 'app/Modules/Marketing/Experience/Routes/web.php'
+      - 'app/Providers/AppServiceProvider.php'
+      - 'routes/console.php'
+      - 'config/shipping_*'
+      - 'database/migrations/*shipping_email*'
+      - 'resources/mail/shipping/**'
+      - 'resources/js/Pages/Marketing/EmailCenter/**'
+      - 'resources/js/lib/trackingLink*'
+      - 'apps/byl-mail-center/shipping_notification*'
+      - 'apps/byl-mail-center/tests/test_shipping_notification_provider.py'
+      - 'tests/Feature/Logistics/**'
+      - 'tests/e2e/global-grid/shipping-email.spec.ts'
+      - 'tests/e2e/support/**'
+      - '.github/workflows/erp-shipping-email-center.yml'
+permissions:
+  contents: read
+jobs:
+  sqlite-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring,pdo_sqlite,sqlite3,zip,bcmath,gd,dom
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: npm ci --no-audit --no-fund
+      - run: |
+          npm run typecheck
+          npm run typecheck:e2e
+          npm run build
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Isolated real tracking entrypoints and mail invariants
+        run: vendor/bin/phpunit tests/Feature/Logistics/ShippingEmailCenterTest.php tests/Feature/Logistics/ShippingMailPrivateTransportTest.php tests/Feature/Logistics/DomesticInlineTrackingTest.php tests/Feature/Logistics/DeTianyunOutboundBatchTest.php tests/Feature/Kol/GlobalEmailCenterTest.php
+      - name: Actual compiled ERP browser
+        run: node tests/e2e/support/run-shipping-email.mjs
+      - name: Verify disposable fixture cleanup
+        if: always()
+        run: test ! -e .env
+  mysql8:
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: erp_tracking_ready_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring,pdo_mysql,zip,bcmath,gd,dom
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: vendor/bin/phpunit tests/Feature/Logistics/ShippingEmailCenterTest.php tests/Feature/Logistics/ShippingMailPrivateTransportTest.php tests/Feature/Logistics/DomesticInlineTrackingTest.php tests/Feature/Logistics/DeTianyunOutboundBatchTest.php
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: erp_tracking_ready_test
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'
+  private-provider-simulation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography
+      - working-directory: apps/byl-mail-center
+        run: python -m unittest discover -s tests -p test_shipping_notification_provider.py
