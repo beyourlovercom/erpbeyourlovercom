@@ -12,7 +12,7 @@ vi.mock('@inertiajs/vue3', () => ({
   usePage: () => ({ props:{ auth:{user:{id:1}} } }),
 }))
 vi.mock('../../../Layouts/AuthenticatedLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
-vi.mock('../../../Components/DataGrid/GlobalGrid.vue', () => ({ __esModule:true, default: {name:'MockGlobalGrid',props:['columns','rows','enableSelection','selectedOrderIds','filterColumns','requiredColumnIds','defaultPinnedRight'],template:'<div class="test-global-grid"><slot name="actions" /><slot name="footer-left" /></div>'} }))
+vi.mock('../../../Components/DataGrid/GlobalGrid.vue', () => ({ __esModule:true, default: {name:'MockGlobalGrid',props:['namespace','columns','rows','enableSelection','selectedOrderIds','filterColumns','requiredColumnIds','defaultPinnedRight'],template:'<div class="test-global-grid"><slot name="actions" /><slot name="footer-left" /></div>'} }))
 
 const warehouseOptions = [
   { key: 'us-moreplus', id: 1, code: 'US-LA', label: '美西 MorePlus 仓', carrier: 'USPS', url: '/logistics/oversea/us-moreplus' },
@@ -46,6 +46,16 @@ describe('Amazon manual overseas workflow', () => {
   const amazon={key:'us-amz',id:3,code:'US-AMZ',label:'亚马逊仓库发货',carrier:null,url:'/logistics/oversea/us-amz'}
   const amazonRows={...usSmPendingRows,data:[{...usSmPendingRows.data[0],warehouse_id:3,warehouse_code:'US-AMZ',warehouse_name:amazon.label,carrier:'DHL',service:'DHL PAKET International',tracking_number:'MANUAL-AMZ-99'}]}
   const carrierOptions=[{value:'DHL',label:'DHL',services:[{value:'DHL PAKET International',label:'DHL PAKET International'}]}]
+  it('uses independent Amazon column settings and preserves all existing warehouse namespaces',async()=>{
+    const wrapper=mountPage({globalGridEnabled:true,warehouseKey:'us-amz',warehouse:amazon,warehouseOptions:[...warehouseOptions,amazon],view:'review',gridPreferenceNamespace:'grid.logistics.oversea.us-amz.review.global.v1'})
+    await flushPromises()
+    expect(wrapper.findComponent({name:'MockGlobalGrid'}).props('namespace')).toBe('grid.logistics.oversea.us-amz.review.global.v1')
+    await wrapper.setProps({view:'pending',gridPreferenceNamespace:'grid.logistics.oversea.us-amz.pending.global.v1'})
+    expect(wrapper.findComponent({name:'MockGlobalGrid'}).props('namespace')).toBe('grid.logistics.oversea.us-amz.pending.global.v1')
+    await wrapper.setProps({warehouseKey:'us-moreplus',warehouse:warehouseOptions[0],gridPreferenceNamespace:'grid.logistics.oversea.pending.global.v1'})
+    expect(wrapper.findComponent({name:'MockGlobalGrid'}).props('namespace')).toBe('grid.logistics.oversea.pending.global.v1')
+    wrapper.unmount()
+  })
   it('shows Amazon rail and manual-only explanation, no file, OMS or batch shipment tools',async()=>{
     const wrapper=mountPage({globalGridEnabled:true,warehouseKey:'us-amz',warehouse:amazon,warehouseOptions:[...warehouseOptions,amazon],rows:amazonRows,carrierOptions})
     await flushPromises()

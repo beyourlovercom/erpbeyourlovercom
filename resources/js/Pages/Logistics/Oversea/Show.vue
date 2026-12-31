@@ -99,7 +99,7 @@ const props = defineProps<{
   billingManagerEntry?:boolean; billingManagerEnabled?:boolean;
   orderFields?:OrderFieldRegistryProjection|null
   warehouseKey:string; warehouse:WarehouseOption|null; warehouseOptions:WarehouseOption[]; view:string
-  globalGridEnabled?:boolean; gridSearch?:string; gridSort?:{colId:string;direction:'asc'|'desc'}|null; gridFilters?:Record<string,string>
+  gridPreferenceNamespace?:string; globalGridEnabled?:boolean; gridSearch?:string; gridSort?:{colId:string;direction:'asc'|'desc'}|null; gridFilters?:Record<string,string>
   shipoutProductionBatchUi?:boolean; shipoutProductionBatchDryRun?:boolean; shipoutProductionBatchPaused?:boolean;
   caBatchUi?:boolean; caBatchPaused?:boolean; caLatestBatch?:{id:string;status:string;dry_run:boolean;total:number}|null;
   nyBatchUi?:boolean; nyBatchPaused?:boolean; nyLatestBatch?:{id:string;status:string;dry_run:boolean;total:number}|null;
@@ -120,6 +120,7 @@ const grid = reactive(useAccountGridPreferences<ColumnKey>({
 }))
 const canEditRow = computed(() => props.canOperate || (props.canReview && props.view === 'review'))
 const gridEnabled = computed(() => props.globalGridEnabled === true)
+const overseaGridNamespace = computed(() => props.gridPreferenceNamespace ?? ('grid.logistics.oversea.'+(props.warehouseKey==='us-amz'?'us-amz.':'')+props.view+'.global.v1'))
 const activeOperationId = ref<number|null>(null)
 const gridSearchText = ref(props.gridSearch??'')
 // Domestic-style single-toolbar filters: avoid AG Grid's mostly-empty floating-filter row.
@@ -2095,7 +2096,7 @@ const compactPages = computed<(number|string)[]>(() => {
         </div>
       <div v-if="gridEnabled" class="oversea-grid-main" data-testid="oversea-global-grid-workbench">
         <GlobalGrid :action-definitions="overseaRowActions.definitions.value" @action-choices-change="overseaRowActions.setChoices" :order-fields="orderFields" :key="'oversea-grid-'+warehouseKey+'-'+view"
-          :namespace="'grid.logistics.oversea.'+view+'.global.v1'"
+          :namespace="overseaGridNamespace"
           :column-settings-version="2" :field-groups="{'订单信息':['order','contact','line','order_date','status','route','review','reviewer','reviewed_at'],'仓库与发货':['warehouse','shipment','dispatch','oms_order','carrier','service','tracking','shipped_at','sync'],'商品信息':['sku','material_full_name','quantity'],'收件信息':['recipient','country'],'备注与操作':['note','actions']}"
           :title="pageTitle" :columns="overseaGridColumns" :rows="overseaGridRows"
           :required-column-ids="['order','status','route']" :page="rows" row-identity-key="id"
