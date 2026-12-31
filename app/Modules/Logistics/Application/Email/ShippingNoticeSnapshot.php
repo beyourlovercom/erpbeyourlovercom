@@ -87,7 +87,8 @@ final class ShippingNoticeSnapshot
             // A canonical website product title is an exact source backup, not
             // a generated translation or warehouse/customs material name.
             if (! self::english($name)) {
-                $p = $row->sourceProduct ?: $row->product;
+                $sourceProductId = $row->fulfillmentSourceProductId();
+                $p = $sourceProductId === (int) $row->sourceProduct?->id ? $row->sourceProduct : ($sourceProductId === (int) $row->product?->id ? $row->product : null);
                 $title = trim((string) $p?->name);
                 $name = $p?->woocommerce_product_id && self::english($title) ? $title : $sku;
             }

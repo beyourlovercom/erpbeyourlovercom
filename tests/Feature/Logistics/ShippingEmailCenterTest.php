@@ -18,6 +18,7 @@ use App\Modules\Logistics\Application\Email\ShippingNoticeTemplate;
 use App\Modules\Logistics\Application\Email\ShippingNoticeTracking;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Orders\Infrastructure\Models\Order;
+use App\Modules\Products\Infrastructure\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -241,6 +242,26 @@ final class ShippingEmailCenterTest extends TestCase
             self::assertStringContainsString('evidence is populated', $e->getMessage());
         }
         self::assertSame(3, DB::table('shipping_email_tasks')->count());
+    }
+
+    public function test_exact_woocommerce_identity_and_unbound_outbound_title_does_not_leak(): void
+    {
+        $order = $this->fixture();
+        $order->update(['source_type' => 'woocommerce', 'external_order_number' => 'C43210']);
+        $order->externalReferences()->create(['provider' => 'woocommerce', 'connection_key' => config('services.woocommerce.connection_key'), 'reference' => '43210', 'provider_modified_at' => now()]);
+        $outbound = Product::create(['sku' => 'OUTBOUND', 'name' => 'Wrong Outbound Title', 'woocommerce_product_id' => 88001, 'product_type' => 'simple', 'is_active' => true]);
+        $order->items()->update(['source_sku' => 'ACTUAL-SOURCE', 'source_product_summary' => '原始中文名字', 'resolved_fulfillment_sku' => 'OUTBOUND', 'product_id' => $outbound->id]);
+        $s = ShippingNoticeSnapshot::forShipment($order->shipment()->first());
+        self::assertSame('#C43210', $s['order_number']);
+        self::assertSame('ACTUAL-SOURCE', $s['items'][0]['name']);
+        self::assertSame('ACTUAL-SOURCE', $s['items'][0]['sku']);
+        $order->externalReferences()->delete();
+        try {
+            ShippingNoticeSnapshot::forShipment($order->shipment()->first());
+            self::fail('unverified website order');
+        } catch (\DomainException $e) {
+            self::assertSame('ORDER_IDENTITY_UNVERIFIED', $e->getMessage());
+        }
     }
 
     public function test_changed_recipient_and_placeholder_no_attempt(): void
