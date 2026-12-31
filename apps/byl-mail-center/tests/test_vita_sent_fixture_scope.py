@@ -1,7 +1,7 @@
 import tempfile,unittest,json
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from vita_sent_fixture_scope import FixtureScope, TRACE, SUBJECT, RECIPIENT, TRACE_M07, SUBJECT_M07
+from vita_sent_fixture_scope import FixtureScope, TRACE, SUBJECT, RECIPIENT, TRACE_M07, SUBJECT_M07, TRACE_M09, SUBJECT_M09
 SOURCE="a"*32
 class FixtureScopeTest(unittest.TestCase):
     def setUp(self):
@@ -49,4 +49,18 @@ class FixtureScopeTest(unittest.TestCase):
         self.assertEqual(self.s.selected(),"d"*32)
         self.assertEqual(self.s.bound.read_bytes(),old)
         self.assertFalse(self.binds(j="e"*32,idem="e"*64,parent=SOURCE,msg=msg))
+        self.now=1020;self.assertIsNone(self.s.selected())
+
+    def test_m09_fresh_source_one_binding_not_m07_or_m05(self):
+        self.assertTrue(self.binds());old=self.s.bound.read_bytes()
+        self.s.path.write_text(json.dumps({"v":3,"issued":999,"expires":1020,"source":"e"*32}))
+        msg={"to":[RECIPIENT],"subject":SUBJECT_M09,"body":TRACE_M09+"\n\noriginal","_quote_source":"e"*32}
+        self.assertFalse(self.binds(parent=SOURCE,msg=msg))
+        self.assertFalse(self.binds(parent="e"*32,msg=dict(msg,body=TRACE_M07)))
+        self.assertFalse(self.binds(parent="e"*32,msg=dict(msg,subject=SUBJECT_M07)))
+        self.assertTrue(self.binds(j="d"*32,idem="d"*64,parent="e"*32,msg=msg))
+        self.assertEqual(self.s.selected(),"d"*32)
+        self.assertEqual(self.s.bound.read_bytes(),old)
+        self.assertFalse(self.s.bound_m07.exists())
+        self.assertFalse(self.binds(j="f"*32,idem="f"*64,parent="e"*32,msg=msg))
         self.now=1020;self.assertIsNone(self.s.selected())
