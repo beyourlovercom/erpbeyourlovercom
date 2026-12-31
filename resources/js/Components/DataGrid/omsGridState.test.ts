@@ -60,30 +60,36 @@ describe('OMS Grid preference normalization', () => {
       {colId:'order',pinned:null}, {colId:'actions',pinned:null},
     ])
   })
-  it('migrates a legacy 360px pinned actions width but leaves other saved columns alone',()=>{
+  it('preserves valid historical widths and clamps only below the shared 10px minimum',()=>{
     const state=[{colId:'order',width:200,hide:false},
       {colId:'actions',width:360,hide:false},
-      {colId:'amount',width:320,hide:false}]
+      {colId:'amount',width:320,hide:false},{colId:'large',width:15000},{colId:'small',width:1}]
     const original=JSON.stringify(state)
-    const migrated=restoreColumnWidths(state,{actions:{minWidth:100,maxWidth:130}})
-    expect(migrated.map(col=>col.width)).toEqual([200,130,320])
+    const migrated=restoreColumnWidths(state)
+    expect(migrated.map(col=>col.width)).toEqual([200,360,320,15000,10])
     expect(JSON.stringify(state)).toBe(original)
-    expect(restoreColumnWidths(migrated,{actions:{minWidth:100,maxWidth:130}}))
+    expect(restoreColumnWidths(migrated))
       .toEqual(migrated)
   })
-  it('rejects unknown columns and extreme or invalid persisted values', () => {
+  it('rejects unknown and nonrepresentable widths but retains valid wide and narrow preferences', () => {
     const value = sanitizeOmsGridPreference({
       columns: [
         { colId: 'orderNumber', width: 99999, sort: 'bad', hide: false },
         { colId: 'admin', hide: false },
         { colId: 'orderNumber', hide: true },
         { colId: 'actions', width: 12, sort: 'asc' },
+        { colId: 'invalid', width: Infinity },
+        { colId: 'overflow', width: Number.MAX_SAFE_INTEGER+1 },
+        { colId: 'tiny', width: 0 },
       ],
       pinnedLeft: 1, pinnedRight: 1, density: 'standard', pageSize: 250,
-    }, ['orderNumber', 'actions'])
-    expect(value?.columns).toHaveLength(2)
-    expect(value?.columns[0]).toMatchObject({ colId: 'orderNumber', width: 800, sort: null })
-    expect(value?.columns[1]).toMatchObject({ colId: 'actions', width: 65, sort: 'asc' })
+    }, ['orderNumber', 'actions', 'invalid', 'overflow', 'tiny'])
+    expect(value?.columns).toHaveLength(5)
+    expect(value?.columns[0]).toMatchObject({ colId: 'orderNumber', width: 99999, sort: null })
+    expect(value?.columns[1]).toMatchObject({ colId: 'actions', width: 12, sort: 'asc' })
+    expect(value?.columns[2].width).toBeUndefined()
+    expect(value?.columns[3].width).toBeUndefined()
+    expect(value?.columns[4].width).toBe(10)
     expect(value?.pageSize).toBe(50)
     expect(value?.density).toBe('standard')
     expect(sanitizeOmsGridPreference({ columns: [] }, ['orderNumber'])).toBeNull()
@@ -105,7 +111,7 @@ it('imports only permitted native preference keys in stored order',()=>{
 })
 
 it('preserves 743 large registry columns under preference size cap',()=>{
- const columns=Array.from({length:743},(_,i)=>({colId:'of__warehouse_dispatch_history__field_'+i,hide:i%3!==0,width:180,sort:null}))
+ const columns=Array.from({length:743},(_,i)=>({colId:'of__warehouse_dispatch_history__field_'+i,hide:i%3!==0,width:i===0?10:i===1?15000:180,sort:null}))
  const state={version:1 as const,columns,pinnedLeft:0,pinnedRight:1,density:'compact' as const,pageSize:50}
  const payload=serializeOmsGridPreference(state)
  expect(JSON.stringify(payload).length).toBeLessThan(65535)

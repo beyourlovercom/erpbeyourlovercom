@@ -134,23 +134,18 @@ export function restoreSavedGridColumns(saved: ColumnState[], current: ColumnSta
     ...fixed.right.flatMap(id => byId.has(id) ? [byId.get(id)!] : [])]
 }
 
-/**
- * Clamp only out-of-contract saved widths to the current column definition.
- * A previous pinned operation column could store a 350px width. Removing its
- * lock alone would keep that width forever in the account preference.
- * Do not change other columns or the user's chosen pin counts/order.
- */
-export function restoreColumnWidths(
-  columns: ColumnState[],
-  limits: Record<string, { minWidth?: number; maxWidth?: number }>,
-): ColumnState[] {
+/** Shared Grid widths are presentation data, not a business constraint.
+ * Retain valid integer widths, normalize to the 10px minimum and reject
+ * non-finite/unrepresentable values. AG Grid and the browser own physical
+ * limits (e.g. pinned columns must leave room for the scrolling center). */
+export function normalizeGridColumnWidth(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  const rounded = Math.round(value)
+  return Number.isSafeInteger(rounded) ? Math.max(10, rounded) : undefined
+}
+export function restoreColumnWidths(columns: ColumnState[]): ColumnState[] {
   return columns.map(column => {
-    if (typeof column.width !== 'number' || !Number.isFinite(column.width)) return column
-    const limit = limits[column.colId]
-    if (!limit) return column
-    const low = limit.minWidth ?? 65
-    const high = Math.max(low, limit.maxWidth ?? 800)
-    const width = Math.min(high, Math.max(low, column.width))
+    const width = normalizeGridColumnWidth(column.width)
     return width === column.width ? column : { ...column, width }
   })
 }
@@ -183,7 +178,7 @@ export function sanitizeOmsGridPreference(
     columns.push({
       colId: id,
       hide: input.hide === true,
-      width: typeof input.width === 'number' && Number.isFinite(input.width) ? Math.max(65, Math.min(800, input.width)) : undefined,
+      width: normalizeGridColumnWidth(input.width),
       sort: input.sort === 'asc' || input.sort === 'desc' ? input.sort : null,
     })
   }

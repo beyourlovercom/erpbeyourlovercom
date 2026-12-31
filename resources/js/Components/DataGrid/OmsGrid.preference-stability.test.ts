@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OmsGrid from './OmsGrid.vue'
 
-type Column = { colId: string; hide?: boolean; initialHide?: boolean; pinned?: string | null; width?: number }
+type Column = { colId: string; hide?: boolean; initialHide?: boolean; pinned?: string | null; width?: number; initialWidth?:number; minWidth?:number; maxWidth?:number }
 const mock = vi.hoisted(() => ({
   actorId: 71,
   state: [] as Column[],
@@ -21,7 +21,7 @@ vi.mock('ag-grid-vue3', async () => {
     AgGridVue: vue.defineComponent({
       name: 'AgGridVue',
       props: ['columnDefs', 'maintainColumnOrder', 'rowData'],
-      emits: ['grid-ready', 'column-moved', 'row-selected'],
+      emits: ['grid-ready', 'column-moved', 'column-resized', 'row-selected'],
       setup(props, { emit }) {
         const api = {
           getColumnState: () => mock.state.map(column => ({ ...column })),
@@ -48,7 +48,7 @@ vi.mock('ag-grid-vue3', async () => {
           paginationGetPageSize: () => 50,
         }
         vue.onMounted(() => {
-          mock.state = (props.columnDefs as Column[]).map(column => ({ colId: column.colId, hide:column.hide??column.initialHide??false }))
+          mock.state = (props.columnDefs as Column[]).map(column => ({ colId: column.colId, hide:column.hide??column.initialHide??false, width:column.width??column.initialWidth }))
           emit('grid-ready', { api })
         })
         // Simulate the AG Grid default: new definitions can reset column order
@@ -63,7 +63,7 @@ vi.mock('ag-grid-vue3', async () => {
           const updates=new Map((definitions as Column[]).map(c=>[c.colId,c]))
           mock.state=mock.state.map(c=>{
             const d=updates.get(c.colId)
-            return d?.hide===undefined?c:{...c,hide:d.hide}
+            return {...c,...(d?.hide===undefined?{}:{hide:d.hide}),...(d?.width===undefined?{}:{width:d.width})}
           })
         })
         return () => vue.h('div', { class: 'fake-ag-grid' }, [
@@ -83,7 +83,7 @@ const namespace = 'grid.logistics.oversea.review.global.v1'
 const definitions = [
   { colId: 'order', field: 'order_number', headerName: '订单号', pinned: 'left' as const, lockPinned: true },
   { colId: 'status', field: 'status', headerName: '状态' },
-  { colId: 'sku', field: 'sku', headerName: 'SKU' },
+  { colId: 'sku', field: 'sku', headerName: 'SKU', width: 145, minWidth: 90, maxWidth: 300 },
   { colId: 'quantity', field: 'quantity', headerName: '数量' },
   { colId: 'actions', field: 'id', headerName: '操作', pinned: 'right' as const, lockPinned: true },
 ]
@@ -126,6 +126,34 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('account-level Grid column stability', () => {
+  it('uses initial width and saves once after drag, never reapplying a stateful default', async () => {
+    vi.useFakeTimers()
+    const wrapper=await mountReview()
+    const grid=wrapper.findComponent({name:'AgGridVue'})
+    const initialDefs=grid.props('columnDefs') as Column[]
+    expect(initialDefs.find(c=>c.colId==='sku')).toMatchObject({initialWidth:145,minWidth:10})
+    expect(initialDefs.find(c=>c.colId==='sku')).not.toHaveProperty('width')
+    expect(initialDefs.find(c=>c.colId==='sku')).not.toHaveProperty('maxWidth')
+    const sku=()=>mock.state.find(c=>c.colId==='sku')!
+    sku().width=5200
+    grid.vm.$emit('column-resized',{source:'uiColumnResized',finished:false})
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mock.put).not.toHaveBeenCalled()
+    expect(sku().width).toBe(5200)
+    expect(grid.props('columnDefs')).toBe(initialDefs)
+    grid.vm.$emit('column-resized',{source:'uiColumnResized',finished:true})
+    await vi.advanceTimersByTimeAsync(500)
+    expect(mock.put).toHaveBeenCalledTimes(1)
+    expect(mock.put.mock.lastCall?.[1].value.columns.find((c:Column)=>c.colId==='sku').width).toBe(5200)
+    expect(sku().width).toBe(5200)
+    await wrapper.setProps({columns:definitions.map(c=>({...c})),rows:[{id:2}]})
+    await flushPromises()
+    expect(sku().width).toBe(5200)
+    expect(mock.put).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('sort-change')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('emits a real selected row even when selectionChanged uses an unrecognized source', async () => {
     const wrapper = mount(OmsGrid, { props: {
       namespace, columns: definitions, rows: [{ id: 41, sku: 'UAT-41' }],
