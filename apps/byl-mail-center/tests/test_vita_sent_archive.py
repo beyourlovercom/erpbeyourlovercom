@@ -1,5 +1,7 @@
 import os, sqlite3, tempfile, unittest
 from unittest.mock import patch
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from contextlib import contextmanager, closing
 from email.message import EmailMessage
@@ -59,6 +61,8 @@ class Provider:
         if self.mode=="timeout_after_commit":
             self.rows["8"]=raw;raise TimeoutError()
         if self.mode=="timeout_without_commit":raise TimeoutError()
+        if self.mode=="refused":return "NO",[b"private provider text"]
+        if self.mode=="ok_missing":return "OK",[]
         self.rows["8"]=raw;return "OK",[]
 class SentArchive(unittest.TestCase):
     def setUp(self):
@@ -95,6 +99,24 @@ class SentArchive(unittest.TestCase):
         self.box.now+=61;self.assertEqual(self.runstep(),"archive_unknown")
         self.box.now+=61;Provider.epoch=11;self.assertEqual(self.runstep(),"conflict")
         self.assertEqual(Provider.appends,[self.raw])
+    def test_append_refusal_classified_without_provider_text_or_replay(self):
+        Provider.mode="refused"
+        log=StringIO()
+        diagnostic=[]
+        with redirect_stdout(log):self.assertEqual(step(self.box,actor="erp-18",mailbox=BOX,factory=Provider,diagnostic=diagnostic.append),"archive_unknown")
+        self.assertEqual(diagnostic,["append_tagged_refusal"])
+        self.assertIn("VITA_SENT_ARCHIVE_APPEND_TAGGED_REFUSAL",log.getvalue())
+        self.assertNotIn("private provider text",log.getvalue())
+        self.box.now+=61;self.assertEqual(self.runstep(),"archive_unknown")
+        self.assertEqual(len(Provider.appends),1)
+    def test_tagged_ok_missing_classified_without_replay(self):
+        Provider.mode="ok_missing"
+        log=StringIO()
+        with redirect_stdout(log):self.assertEqual(self.runstep(),"archive_unknown")
+        self.assertIn("VITA_SENT_ARCHIVE_APPEND_TAGGED_OK",log.getvalue())
+        self.assertIn("VITA_SENT_ARCHIVE_POST_APPEND_EXACT_MISSING",log.getvalue())
+        self.box.now+=61;self.assertEqual(self.runstep(),"archive_unknown")
+        self.assertEqual(len(Provider.appends),1)
     def test_duplicate_exact_conflict(self):
         Provider.rows={"7":self.raw,"8":self.raw}
         self.assertEqual(self.runstep(),"conflict");self.assertEqual(Provider.appends,[])
@@ -166,6 +188,6 @@ class SentArchive(unittest.TestCase):
         calls=[0]
         def guard():
             calls[0]+=1
-            if calls[0]>=7:raise PermissionError("expired")
+            if calls[0]>=8:raise PermissionError("expired")
         self.assertEqual(step(self.box,actor="erp-18",mailbox=BOX,factory=Provider,only_job=JOB,scope_guard=guard),"archive_unknown")
         self.assertEqual(Provider.appends,[])

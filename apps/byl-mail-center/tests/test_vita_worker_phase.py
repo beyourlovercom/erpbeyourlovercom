@@ -25,3 +25,12 @@ class PhaseTest(unittest.TestCase):
             self.assertTrue(s.record(p,lambda *a:None,"failed",SecretFixture("hide")))
             data=json.loads((p/"phase-status.json").read_text())[-1]
             self.assertEqual(data["phase"],"identity");self.assertEqual(data["error"],"other")
+
+    def test_archive_phase_independent_bounded_no_private_value(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t);g=lambda *a:None;s=Phase()
+            s.set("done");self.assertTrue(s.record(p,g,"ok"))
+            for _ in range(10):self.assertTrue(s.record(p,g,"failed",archive_phase="append_tagged_refusal"))
+            self.assertFalse(s.record(p,g,"failed",archive_phase="private text"))
+            self.assertEqual(len(json.loads((p/"archive-phase-status.json").read_text())),8)
+            self.assertEqual(json.loads((p/"phase-status.json").read_text())[-1]["phase"],"done")
