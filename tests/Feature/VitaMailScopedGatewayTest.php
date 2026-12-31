@@ -36,6 +36,18 @@ final class VitaMailScopedGatewayTest extends TestCase
         $req = fn ($path, $method = 'GET', $data = [], $cookies = [], $origin = 'https://mail.beyourlover.com') => Request::create('https://mail.beyourlover.com/internal/mail-native/vita-gateway', $method, $data, $cookies, [], ['ANDY_MAIL_ORIGINAL_URI' => $path, 'HTTP_ORIGIN' => $origin]);
         $this->assertSame(404, $g->gateway($req('/vita/api/auth/me'))->getStatusCode());
         config(['mail-native.vita_scoped_enabled' => true]);
+        // The genuine cross-origin browser form requires a non-opaque Origin.
+        // strict-origin sends only the ERP origin, never its URL or form code.
+        $launch = Request::create('https://erp.beyourlover.com/mail/vita');
+        $session = app('session')->driver();
+        $session->setId($sid);
+        $launch->setLaravelSession($session);
+        $launch->setUserResolver(fn () => $vita);
+        $response = $g->launch($launch);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame('strict-origin', $response->headers->get('Referrer-Policy'));
+        $this->assertStringContainsString('action="https://mail.beyourlover.com/vita/_andy_mail_exchange"', $response->getContent());
+        $this->assertStringContainsString('form-action https://mail.beyourlover.com', $response->headers->get('Content-Security-Policy'));
         $ordinary = $s->exchange($s->issue($vita, $sid));
         $this->assertNotNull($ordinary);
         $wrong = $g->gateway($req('/vita/_andy_mail_exchange', 'POST', ['code' => $s->issue($owner, $oid)], [], MailNativeSession::ERP_ORIGIN));
@@ -43,6 +55,7 @@ final class VitaMailScopedGatewayTest extends TestCase
         $this->assertCount(0, $wrong->headers->getCookies());
         $ticket = $s->issue($vita, $sid);
         $this->assertSame(403, $g->gateway($req('/vita/_andy_mail_exchange', 'POST', ['code' => $ticket]))->getStatusCode());
+        $this->assertSame(403, $g->gateway($req('/vita/_andy_mail_exchange', 'POST', ['code' => $ticket], [], 'null'))->getStatusCode());
         $ex = $g->gateway($req('/vita/_andy_mail_exchange', 'POST', ['code' => $ticket], [MailNativeSession::COOKIE => $ordinary], MailNativeSession::ERP_ORIGIN));
         $this->assertSame(303, $ex->getStatusCode());
         $this->assertSame('/vita/', $ex->headers->get('Location'));

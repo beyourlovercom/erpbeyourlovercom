@@ -81,7 +81,7 @@ final class VitaMailGatewayController
         $nonce = base64_encode(random_bytes(18));
         $origin = MailNativeSession::origin();
 
-        return response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Vita Mail</title><p>正在进入 Vita 邮件…</p><form id="vita-mail-launch" method="post" action="'.$origin.self::PREFIX.'/_andy_mail_exchange" hidden><input type="hidden" name="code" value="'.$code.'"></form><script nonce="'.$nonce.'">document.getElementById("vita-mail-launch").submit()</script></html>', 200, $this->headers() + ['Content-Type' => 'text/html; charset=utf-8', 'Content-Security-Policy' => "default-src 'none'; form-action ".$origin."; script-src 'nonce-".$nonce."'; frame-ancestors 'none'; base-uri 'none'"]);
+        return response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Vita Mail</title><p>正在进入 Vita 邮件…</p><form id="vita-mail-launch" method="post" action="'.$origin.self::PREFIX.'/_andy_mail_exchange" hidden><input type="hidden" name="code" value="'.$code.'"></form><script nonce="'.$nonce.'">document.getElementById("vita-mail-launch").submit()</script></html>', 200, array_replace($this->headers(), ['Referrer-Policy' => 'strict-origin', 'Content-Type' => 'text/html; charset=utf-8', 'Content-Security-Policy' => "default-src 'none'; form-action ".$origin."; script-src 'nonce-".$nonce."'; frame-ancestors 'none'; base-uri 'none'"]));
     }
 
     public function gateway(Request $request): Response

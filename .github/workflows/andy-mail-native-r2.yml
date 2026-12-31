@@ -51,6 +51,8 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: apps/andy-mail-koi/package-lock.json
+      - name: Actual Chromium cross-origin SSO form origin regression
+        run: python3 tests/Fixtures/mail-native-r3/vita-sso-origin-browser.py
       - name: Native Koi UI only, never install or activate native backend jobs
         working-directory: apps/andy-mail-koi
         run: |
