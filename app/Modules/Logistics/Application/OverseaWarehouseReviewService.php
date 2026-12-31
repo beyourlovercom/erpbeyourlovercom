@@ -109,7 +109,7 @@ final class OverseaWarehouseReviewService
                     $tracking = trim((string) ($data['tracking_number'] ?? ''));
                     $shipmentDraft['tracking_number'] = $tracking === '' ? null : $tracking;
                 }
-                $locked = $this->shipments->saveDraft($locked, $shipmentDraft, $actor, true, false, $manualRisk);
+                $locked = $this->shipments->saveDraft($locked, $shipmentDraft, $actor, true, false, $manualRisk, $review->status === 'approved' && array_keys($data) === ['tracking_number'] && in_array($manualRisk['intent'] ?? null, ['save_tracking', 'confirm_shipped'], true));
             }
 
             if (array_key_exists('progress', $data) || array_key_exists('note', $data)) {
@@ -315,7 +315,7 @@ final class OverseaWarehouseReviewService
                 $before = $review->only(['status', 'submitted_warehouse_id', 'reviewed_warehouse_id', 'reviewed_by', 'reviewed_at']);
                 $approved = $review->status === 'approved' && (int) $review->reviewed_warehouse_id === $currentWarehouse;
                 if ($approved) {
-                            $shortages = $this->stockShortages($locked);
+                    $shortages = $this->stockShortages($locked);
                 } else {
                     $shortages = [];
                     $review->forceFill(['status' => 'pending', 'progress' => 'pending_review',

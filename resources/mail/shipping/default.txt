@@ -1,0 +1,16 @@
+Your package tracking is ready
+
+Your tracking information is ready. You can use the details below to follow your package.
+Order number: {{order_number}}
+Carrier / tracking: {{carrier_name}}
+Tracking number: {{tracking_number}}
+
+Items in this package:
+{{items_plain_text}}
+
+Track your package: {{tracking_url}}
+
+Tracking updates may take some time to appear.
+Need help? support@beyourlover.com
+
+BeYourLover

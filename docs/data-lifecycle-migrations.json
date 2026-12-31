@@ -388,5 +388,11 @@
     "growth_bound": "One immutable receipt per exact source shipping row; only explicit current approved original apply, no scheduler growth.",
     "retention": "Preserve source hash, linked order, historical archive proof, previous estimate and exact posted evidence. No automatic deletion or replay.",
     "recovery": "Retain ledger through code rollback; no down with receipts, exact conditional reversal requires separate finance authorization and pre-cutover backup."
+  },
+  "2026_12_31_090000_create_shipping_email_center.php": {
+    "classification": "L5",
+    "growth_bound": "One immutable revision per explicit template save with unique SHA, one singleton configuration, and one durable receipt per committed authoritative event; one dispatch per physical package/shipment and no per-poll rows. No raw recipient/body/credentials stored in the ERP task ledger.",
+    "retention": "Retain exact operation, activation and receipt evidence, including failed/uncertain; no historical backfill or automatic deletion/replay. Independent encrypted provider spool purges terminal message payload.",
+    "recovery": "Disable activation and new claims; preserve populated evidence through compatible code rollback, verify original exact provider receipt, never blindly resend. Down refuses populated tables."
   }
 }

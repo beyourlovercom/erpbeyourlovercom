@@ -5,8 +5,11 @@ namespace Tests\Feature\Logistics;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Modules\Audit\Infrastructure\Models\AuditRecord;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
 use App\Modules\Logistics\Application\Domestic\DomesticDispatchEligibility;
+use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
+use App\Modules\Logistics\Application\Email\ShippingNoticeTemplate;
 use App\Modules\Logistics\Application\ShipmentService;
 use App\Modules\Orders\Application\OrderKind;
 use App\Modules\Orders\Application\OrderService;
@@ -14,6 +17,7 @@ use App\Modules\Orders\Application\OrderWorkflowStatusPolicy;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Mockery;
 use Tests\TestCase;
 
@@ -60,6 +64,39 @@ final class DomesticInlineTrackingTest extends TestCase
         $this->actingAs($actor)->get('/logistics/china?view=today')->assertInertia(
             fn ($page) => $page->where('rows.total', 1)
         );
+    }
+
+    public function test_explicit_tracking_save_is_first_notice_before_physical_confirmation_and_no_second_event(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate']);
+        $order = $this->factoryOrder(true);
+        $order->address()->update(['email' => 'synthetic@example.test']);
+        config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
+        $center = app(ShippingEmailCenter::class);
+        $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => true], $actor->id);
+        $this->actingAs($actor)->post('/logistics/china/orders/'.$order->id.'/tracking-draft', ['tracking_number' => '4PX0123456789'])->assertRedirect();
+        self::assertSame('pending', $order->fresh()->shipment->shipment_status);
+        self::assertSame(1, $center->materialize());
+        self::assertSame('pending', DB::table('shipping_email_tasks')->value('status'), (string) DB::table('shipping_email_tasks')->value('result_code'));
+        $this->post('/logistics/china/orders/'.$order->id.'/quick-ship', ['tracking_number' => '4PX0123456789'])->assertRedirect();
+        self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
+        self::assertSame(0, $center->materialize());
+        $this->assertDatabaseCount('shipping_email_tasks', 1);
+    }
+
+    public function test_prior_manual_tracking_save_while_off_is_not_historically_backfilled(): void
+    {
+        $actor = $this->userWith(['logistics.view', 'logistics.operate']);
+        $order = $this->factoryOrder(true);
+        $order->address()->update(['email' => 'synthetic@example.test']);
+        $this->actingAs($actor)->post('/logistics/china/orders/'.$order->id.'/tracking-draft', ['tracking_number' => '4PX0123456789'])->assertRedirect();
+        config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
+        $center = app(ShippingEmailCenter::class);
+        $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => true], $actor->id);
+        $this->post('/logistics/china/orders/'.$order->id.'/quick-ship', ['tracking_number' => '4PX0123456789'])->assertRedirect();
+        self::assertSame('shipped', $order->fresh()->shipment->shipment_status);
+        self::assertSame(0, $center->materialize());
+        $this->assertDatabaseCount('shipping_email_tasks', 0);
     }
 
     public function test_stale_allocation_freeze_does_not_block_tracking_draft_or_confirmed_shipment(): void
@@ -310,7 +347,7 @@ final class DomesticInlineTrackingTest extends TestCase
         $actor = $this->userWith(['logistics.view', 'logistics.operate']);
         $this->actingAs($actor)->post($ship, ['tracking_number' => ''])->assertSessionHasErrors('tracking_number');
         $this->actingAs($actor)->post($url, ['tracking_number' => '中文备注 含空格'])->assertSessionHasErrors('tracking_number');
-        $records = \App\Modules\Audit\Infrastructure\Models\AuditRecord::query()
+        $records = AuditRecord::query()
             ->where('action', 'order.operation_not_completed')
             ->where('entity_type', Order::class)->where('entity_id', (string) $order->id)->get();
         self::assertCount(2, $records);
