@@ -85,7 +85,7 @@ final class ShippingEmailCenter
             } // nothing acquired
             // Prior authoritative staged labels, even before activation, were
             // already acquired. A later confirmation must not backfill them.
-            if ($source === 'manual_confirm_ship' && $this->previousAuthoritative((int) $shipment->id)) {
+            if ($source === 'manual_confirm_ship' && $this->previousAuthoritative($shipment)) {
                 return [];
             }
             $key = (string) config('app.key');
@@ -99,12 +99,12 @@ final class ShippingEmailCenter
                     throw new DomainException('TRACKING_INVALID');
                 }
                 $snapshot = ShippingNoticeSnapshot::forShipment($shipment);
-                $marker += ['root_order_id' => $snapshot['root_order_id'], 'package_key' => $snapshot['package_key'], 'fingerprint' => $snapshot['fingerprint']];
+                $marker += ['root_order_id' => $snapshot['root_order_id'], 'package_key' => $snapshot['package_key'], 'package_instance' => $snapshot['package_instance'], 'fingerprint' => $snapshot['fingerprint']];
             } catch (DomainException $e) {
                 // Skips have a durable record but never hold up the actual order.
                 $marker += ['root_order_id' => (int) $shipment->order_id,
                     'package_key' => hash_hmac('sha256', 'skipped:'.$shipment->id.'|'.strtoupper($tracking), $key),
-                    'fingerprint' => str_repeat('0', 64), 'skip_reason' => $e->getMessage()];
+                    'package_instance' => hash_hmac('sha256', 'skipped-instance:'.$shipment->id, $key), 'fingerprint' => str_repeat('0', 64), 'skip_reason' => $e->getMessage()];
             }
 
             return [self::EVENT_KEY => $marker];
@@ -115,14 +115,22 @@ final class ShippingEmailCenter
         }
     }
 
-    private function previousAuthoritative(int $shipmentId): bool
+    private function previousAuthoritative(Shipment $shipment): bool
     {
-        $actions = array_values(array_diff(self::ACTIONS, ['shipment.fulfillment_draft_saved']));
+        $generation = ShippingNoticeSnapshot::generation($shipment);
+        $events = DB::table('audit_records')->where('entity_id', (string) $shipment->id)->where('id', '>', $generation)
+            ->whereIn('action', self::ACTIONS)->orderByDesc('id')->get(['action', 'after']);
+        foreach ($events as $event) {
+            $after = json_decode($event->after ?? '{}', true);
+            if ($event->action === 'shipment.fulfillment_draft_saved' && ($after['tracking_entry_authoritative'] ?? false) !== true && ($after['tracking_entry_authoritative'] ?? null) !== 1) {
+                continue;
+            }
+            if (ShippingNoticeTracking::valid((string) ($after['tracking_number'] ?? ''))) {
+                return true;
+            }
+        }
 
-        return DB::table('audit_records')->where('entity_id', (string) $shipmentId)->whereIn('action', $actions)
-            ->whereNotNull('after->tracking_number')->where('after->tracking_number', '!=', '')->exists()
-            || DB::table('audit_records')->where('entity_id', (string) $shipmentId)->where('action', 'shipment.fulfillment_draft_saved')
-                ->where('after->tracking_entry_authoritative', true)->exists();
+        return false;
     }
 
     /** Only active-epoch tagged committed events; never sweep old order rows. */
@@ -145,20 +153,20 @@ final class ShippingEmailCenter
             foreach ($events as $event) {
                 $after = json_decode($event->after, true, 64, JSON_THROW_ON_ERROR);
                 $m = $after[self::EVENT_KEY] ?? null;
-                if (! is_array($m) || ($m['activation_id'] ?? null) !== $settings->activation_id || ! isset($m['template_id'],$m['root_order_id'],$m['fulfillment_order_id'],$m['shipment_id'],$m['package_key'],$m['fingerprint'])) {
+                if (! is_array($m) || ($m['activation_id'] ?? null) !== $settings->activation_id || ! isset($m['template_id'],$m['root_order_id'],$m['fulfillment_order_id'],$m['shipment_id'],$m['package_key'],$m['package_instance'],$m['fingerprint'])) {
                     continue;
                 }
                 $code = $m['skip_reason'] ?? null;
                 if (! $code && Carbon::parse($event->created_at)->lt(now()->subDay())) {
                     $code = 'EVENT_EXPIRED';
                 }
-                if (! $code && DB::table('shipping_email_tasks')->whereNotNull('dispatch_key')->where(fn ($q) => $q->where('dispatch_key', $m['package_key'])->orWhere('shipment_id', $m['shipment_id']))->exists()) {
+                if (! $code && DB::table('shipping_email_tasks')->whereNotNull('dispatch_key')->where(fn ($q) => $q->where('dispatch_key', $m['package_key'])->orWhere('package_instance', $m['package_instance']))->exists()) {
                     $code = 'PACKAGE_ALREADY_REGISTERED';
                 }
                 $dispatch = $code ? null : $m['package_key'];
                 DB::table('shipping_email_tasks')->insert(['audit_id' => $event->id, 'activation_id' => $m['activation_id'], 'template_id' => $m['template_id'],
                     'root_order_id' => $m['root_order_id'], 'fulfillment_order_id' => $m['fulfillment_order_id'], 'shipment_id' => $m['shipment_id'],
-                    'package_key' => $m['package_key'], 'dispatch_key' => $dispatch, 'fingerprint' => $m['fingerprint'],
+                    'package_key' => $m['package_key'], 'package_instance' => $m['package_instance'], 'dispatch_key' => $dispatch, 'fingerprint' => $m['fingerprint'],
                     'status' => $code ? 'skipped' : 'pending', 'result_code' => $code, 'created_at' => now(), 'updated_at' => now()]);
                 $count++;
             }

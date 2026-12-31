@@ -8,6 +8,7 @@ use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Orders\Application\OrderKind;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use DomainException;
+use Illuminate\Support\Facades\DB;
 
 final class ShippingNoticeSnapshot
 {
@@ -100,15 +101,34 @@ final class ShippingNoticeSnapshot
             throw new DomainException('IDENTITY_KEY_UNAVAILABLE');
         }
         $rootId = (int) $root->id;
-        $data = ['root_order_id' => $rootId, 'fulfillment_order_id' => (int) $order->id, 'shipment_id' => (int) $shipment->id,
+        $generation = self::generation($shipment);
+        $data = ['root_order_id' => $rootId, 'fulfillment_order_id' => (int) $order->id, 'shipment_id' => (int) $shipment->id, 'generation' => $generation,
             'warehouse_id' => (int) $warehouse->id, 'recipient' => $recipient, 'order_number' => '#'.$number,
             'carrier_name' => $link['carrier_name'], 'actual_carrier' => $carrier, 'tracking_number' => $tracking, 'tracking_url' => $link['tracking_url'], 'items' => $items];
         $data['fingerprint'] = hash_hmac('sha256', json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $key);
         // Same tracking number under one root is one physical carrier package;
         // correction/replay never causes a second notice for that number.
+        $data['package_instance'] = hash_hmac('sha256', $shipment->id.'|'.$generation, $key);
         $data['package_key'] = hash_hmac('sha256', $rootId.'|'.strtoupper($tracking), $key);
 
         return $data;
+    }
+
+    /** A genuinely explicit prior physical reshipment is a new package;
+     * ordinary tracking corrections/reopened drafts never create generations. */
+    public static function generation(Shipment $shipment): int
+    {
+        $resets = DB::table('audit_records')->where('entity_id', (string) $shipment->id)
+            ->whereIn('action', ['shipment.reshipped', 'logistics.review_decided'])->orderByDesc('id')->get(['id', 'before', 'after']);
+        foreach ($resets as $r) {
+            $before = json_decode($r->before ?? '{}', true);
+            $after = json_decode($r->after ?? '{}', true);
+            if (filled($before['shipped_at'] ?? null) && ($after['shipment_status'] ?? null) === 'pending' && blank($after['tracking_number'] ?? null)) {
+                return (int) $r->id;
+            }
+        }
+
+        return 0;
     }
 
     private static function blocked(Order $o): bool
@@ -125,6 +145,6 @@ final class ShippingNoticeSnapshot
 
     private static function english(string $s): bool
     {
-        return self::clean($s, 300) && preg_match('/[A-Za-z]/',$s) && ! preg_match('/[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]/u',$s);
+        return self::clean($s, 300) && preg_match('/[A-Za-z]/', $s) && ! preg_match('/[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]/u', $s);
     }
 }

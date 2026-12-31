@@ -212,6 +212,37 @@ final class ShippingEmailCenterTest extends TestCase
         self::assertSame(46, DB::table('shipping_email_tasks')->where('status', 'accepted')->count());
     }
 
+    public function test_distinct_explicit_physical_reshipment_and_invalid_prior_number(): void
+    {
+        $center = $this->activate();
+        $order = $this->fixture();
+        $this->record($order, $center);
+        $center->materialize();
+        $shipment = $order->shipment()->first();
+        $old = ShippingNoticeSnapshot::forShipment($shipment);
+        app(AuditRecorder::class)->record(AuditActor::system(AuditSource::InternalSystem), 'shipment.reshipped', Shipment::class, $shipment->id,
+            ['tracking_number' => $shipment->tracking_number, 'shipped_at' => now()->toIso8601String(), 'shipment_status' => 'exception'], ['tracking_number' => null, 'shipment_status' => 'pending'], 'fixture physical reship');
+        $shipment->update(['tracking_number' => '9400111899567777777777']);
+        $new = ShippingNoticeSnapshot::forShipment($shipment->fresh());
+        self::assertNotSame($old['package_instance'], $new['package_instance']);
+        $this->record($order, $center);
+        self::assertSame(1, $center->materialize());
+        self::assertSame(2, DB::table('shipping_email_tasks')->whereNotNull('dispatch_key')->count());
+        $invalid = $this->fixture(number: 'TEST123456');
+        $this->record($invalid, $center);
+        $center->materialize();
+        $invalid->shipment()->update(['tracking_number' => '9400111899568888888888']);
+        self::assertNotEmpty($center->auditMarker($invalid->shipment()->first(), 'manual_confirm_ship'));
+        $migration = require database_path('migrations/2026_12_31_090000_create_shipping_email_center.php');
+        try {
+            $migration->down();
+            self::fail('must retain populated receipts');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('evidence is populated', $e->getMessage());
+        }
+        self::assertSame(3, DB::table('shipping_email_tasks')->count());
+    }
+
     public function test_changed_recipient_and_placeholder_no_attempt(): void
     {
         $center = $this->activate();

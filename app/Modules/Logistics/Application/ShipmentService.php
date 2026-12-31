@@ -140,7 +140,7 @@ final class ShipmentService
                     $warnings,
                     $manualRisk['confirmation']);
                 $shipment->forceFill(['tracking_number' => $tracking, 'handled_by' => $actor->getAuthIdentifier()])->save();
-                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, [...$this->snapshot($shipment), ...($confirmedTrackingEntry && blank($before['tracking_number']) && filled($tracking) ? ['tracking_entry_authoritative' => true, ...app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_tracking_entry')] : [])], 'manual_confirmed_tracking_risk');
+                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, [...$this->snapshot($shipment), ...($confirmedTrackingEntry && ! Email\ShippingNoticeTracking::valid((string) $before['tracking_number']) && filled($tracking) ? ['tracking_entry_authoritative' => true, ...app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_tracking_entry')] : [])], 'manual_confirmed_tracking_risk');
 
                 return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync']);
             }
@@ -207,7 +207,7 @@ final class ShipmentService
             $this->syncPackagingSnapshots($lockedOrder, $shipment);
 
             if ($changed) {
-                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, [...$this->snapshot($shipment), ...($confirmedTrackingEntry && $actor !== null && array_keys($attributes) === ['tracking_number'] && blank($before['tracking_number']) && filled($trackingNumber) ? ['tracking_entry_authoritative' => true, ...app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_tracking_entry')] : [])], 'manual_fulfillment_draft');
+                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, [...$this->snapshot($shipment), ...($confirmedTrackingEntry && $actor !== null && array_keys($attributes) === ['tracking_number'] && ! Email\ShippingNoticeTracking::valid((string) $before['tracking_number']) && filled($trackingNumber) ? ['tracking_entry_authoritative' => true, ...app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_tracking_entry')] : [])], 'manual_fulfillment_draft');
             }
 
             return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync']);
@@ -482,7 +482,7 @@ final class ShipmentService
             // after the Shipment number changes; reopen only on an actual edit.
             if ($changed) {
                 $this->manualSync->reopen($lockedOrder, $actor, 'Tracking number changed; website verification required');
-                $this->record($actor, 'shipment.tracking_updated', $shipment, $before, [...$this->snapshot($shipment), ...(blank($before['tracking_number']) && $before['shipped_at'] !== null ? app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_tracking_entry') : [])], 'tracking_update');
+                $this->record($actor, 'shipment.tracking_updated', $shipment, $before, [...$this->snapshot($shipment), ...(! Email\ShippingNoticeTracking::valid((string) $before['tracking_number']) && $before['shipped_at'] !== null ? app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_tracking_entry') : [])], 'tracking_update');
             } else {
                 $this->manualSync->ensurePending($lockedOrder, $actor);
             }

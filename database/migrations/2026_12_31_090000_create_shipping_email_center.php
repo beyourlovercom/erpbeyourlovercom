@@ -36,6 +36,7 @@ return new class extends Migration
             $t->unsignedBigInteger('fulfillment_order_id');
             $t->unsignedBigInteger('shipment_id');
             $t->string('package_key', 64)->index();
+            $t->string('package_instance', 64)->index();
             $t->string('dispatch_key', 64)->nullable()->unique();
             $t->string('fingerprint', 64);
             $t->string('status', 32)->index();
