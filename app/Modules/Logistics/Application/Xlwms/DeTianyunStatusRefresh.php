@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Application\Xlwms;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Logistics\Infrastructure\Xlwms\XlwmsDispatchAttempt;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -81,7 +82,7 @@ final class DeTianyunStatusRefresh
             $this->audit->record(AuditActor::system(AuditSource::InternalSystem),
                 'shipment.de_oms_tracking_staged', Shipment::class, (int) $shipment->id,
                 ['tracking_number' => null, 'shipment_status' => 'pending'],
-                ['tracking_number' => $tracking, 'shipment_status' => 'pending', 'oms_order_no' => $attempt->oms_order_no],
+                ['tracking_number' => $tracking, 'shipment_status' => 'pending', 'oms_order_no' => $attempt->oms_order_no, ...(ShippingEmailCenter::runtimeReady() ? app(ShippingEmailCenter::class)->auditMarker($shipment->fresh(), 'de_oms_signed_tracking_readback') : [])],
                 'de_oms_signed_tracking_readback');
 
             return true;

@@ -19,6 +19,8 @@ use App\Modules\Logistics\Application\AllocationReviewBatch;
 use App\Modules\Logistics\Application\Domestic\SpeedaPendingDispatch;
 use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPoll;
 use App\Modules\Logistics\Application\Domestic\SpeedaReadbackPreview;
+use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
+use App\Modules\Logistics\Application\Email\ShippingMailTransport;
 use App\Modules\Logistics\Application\ShipOut\ShipOutAttemptLedger;
 use App\Modules\Logistics\Application\ShipOut\ShipOutCompletedShipmentRepair;
 use App\Modules\Logistics\Application\ShipOut\ShipOutMorePlusVerifiedTrackingCompletion;
@@ -679,6 +681,20 @@ Artisan::command('kol:drain-welcome-email', function (): int {
 });
 if (app()->environment('production') && config('kol.email_center.enabled', false)) {
     Schedule::command('kol:drain-welcome-email')->everyMinute()->name('kol.email-center.welcome')->withoutOverlapping(15)->onOneServer();
+}
+
+// Tracking-ready email: separate committed-event worker; no automatic sends
+// from local/UAT and no schedule until the deployment activation gate is on.
+Artisan::command('shipping-email:drain', function (): int {
+    if (! app()->environment('production') || config('shipping_email.enabled') !== true) {
+        return Command::SUCCESS;
+    }
+    $this->line(json_encode(app(ShippingEmailCenter::class)->drain(app(ShippingMailTransport::class))));
+
+    return Command::SUCCESS;
+});
+if (app()->environment('production') && config('shipping_email.enabled') === true) {
+    Schedule::command('shipping-email:drain')->everyTenSeconds()->runInBackground()->name('shipping.email-center')->withoutOverlapping(15)->onOneServer();
 }
 
 // Daily bounded lifecycle preview; destructive retention is separately gated.

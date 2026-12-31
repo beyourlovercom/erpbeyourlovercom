@@ -569,6 +569,10 @@ final class DeTianyunOutboundBatchTest extends TestCase
     {
         $operator = $this->operator();
         $order = $this->order($operator, 'TRACKING');
+        $order->address()->update(['email'=>'synthetic@example.test']);
+        config(['shipping_email.enabled'=>true,'shipping_email.sender_identity_verified'=>true,'shipping_email.duplicate_channels_reviewed'=>true,'shipping_mail_transport.enabled'=>true]);
+        $notice=app(\App\Modules\Logistics\Application\Email\ShippingEmailCenter::class);
+        $notice->save([...\App\Modules\Logistics\Application\Email\ShippingNoticeTemplate::defaults(),'enabled'=>true],$operator->id);
         \App\Modules\Logistics\Infrastructure\Xlwms\XlwmsDispatchAttempt::query()->create([
             'order_id'=>$order->id, 'warehouse_id'=>$order->shipment->warehouse_id,
             'third_order_no'=>'BYL-ERP-'.$order->id, 'request_fingerprint'=>str_repeat('a',64),
@@ -592,9 +596,12 @@ final class DeTianyunOutboundBatchTest extends TestCase
                 ->where('rows.data.0.warehouse_dispatch.status','oms_processing'));
         self::assertSame('pending',$order->fresh()->shipment->shipment_status);
         self::assertSame('CF123456789DE',$order->fresh()->shipment->tracking_number);
+        self::assertSame(1,$notice->materialize());
+        self::assertSame('pending',DB::table('shipping_email_tasks')->value('status'),(string)DB::table('shipping_email_tasks')->value('result_code'));
         $repeat = app(\App\Modules\Logistics\Application\Xlwms\DeTianyunStatusRefresh::class)->run();
         self::assertSame(0,$repeat['tracking_staged']);
         self::assertSame(0,$repeat['checked']);
+        self::assertSame(0,$notice->materialize());
         Http::assertSentCount(1);
     }
 

@@ -40,7 +40,7 @@ final class UsNyTrackingStage
                 'tracking_present'=>$tracking !== '', 'already_matches'=>$ready && $s->tracking_number === $tracking];
             DB::table('shipments')->where('id',$s->id)->update(['tracking_number'=>$tracking,'updated_at'=>now()]);
             $this->audit->record(AuditActor::system(AuditSource::InternalSystem), 'shipment.us_ny_oms_tracking_staged',
-                Shipment::class,$s->id,['tracking_number'=>null],['tracking_number'=>$tracking,'shipment_status'=>'pending'],
+                Shipment::class,$s->id,['tracking_number'=>null],['tracking_number'=>$tracking,'shipment_status'=>'pending',...(\App\Modules\Logistics\Application\Email\ShippingEmailCenter::runtimeReady() ? app(\App\Modules\Logistics\Application\Email\ShippingEmailCenter::class)->auditMarker($s->fresh(), 'us_ny_signed_exact_order_readback') : [])],
                 'us_ny_signed_exact_order_readback');
             return ['fresh'=>true,'staged'=>true,'tracking_present'=>true,'tracking_number'=>$tracking];
         });

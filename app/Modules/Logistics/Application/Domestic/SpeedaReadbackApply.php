@@ -5,6 +5,7 @@ namespace App\Modules\Logistics\Application\Domestic;
 use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
 use App\Modules\Logistics\Application\LogisticsExecutionAccess;
 use App\Modules\Logistics\Application\OverseaFiles\WarehouseOrderReference;
 use App\Modules\Logistics\Application\ShipmentService;
@@ -207,7 +208,7 @@ final class SpeedaReadbackApply
                     after: ['tracking_number' => $verifiedTracking, 'provider_order_id' => $row['provider_order_id'], 'reference' => $ref,
                         'transfer_number' => $row['transfer_number'] ?? null,
                         'account_verified' => $actor !== null || ! $this->referenceMatchPolicy(),
-                        'match_basis' => $actor ? 'operator_account_review' : ($this->referenceMatchPolicy() ? 'owner_exact_reference_policy' : 'independent_canary')],
+                        'match_basis' => $actor ? 'operator_account_review' : ($this->referenceMatchPolicy() ? 'owner_exact_reference_policy' : 'independent_canary'), ...(blank($shipment->tracking_number) ? app(ShippingEmailCenter::class)->auditMarker($saved->shipment, 'speeda_exact_tracking_readback') : [])],
                     reason: $actor ? 'operator_verified_speeda_account_order' : ($this->referenceMatchPolicy() ? 'owner_exact_reference_match' : 'independently_verified_speeda_canary_identity')
                 );
 

@@ -45,7 +45,7 @@ final class DomesticInlineTrackingController
         return back()->with('success', '物流商及服务已人工确认，尚未发货。');
     }
 
-    /** Persist a Tracking draft only; never mark shipped or contact a provider/Woo. */
+    /** Explicit real tracking-number save. No shipment confirmation/provider/Woo call; separately enabled notification is after commit. */
     public function save(Request $request, Order $order): RedirectResponse|JsonResponse
     {
         $data = $request->validate([
@@ -55,12 +55,12 @@ final class DomesticInlineTrackingController
         $this->assertDomesticPendingOrder($order, $request->expectsJson());
         $tracking = trim((string) ($data['tracking_number'] ?? ''));
         $this->assertNotDuplicate($order, $tracking);
-        $this->shipments->saveDraft($order, ['tracking_number' => $tracking ?: null], $request->user(), false, false, $request->expectsJson() ? ['intent' => 'save_tracking', 'confirmation' => $data['risk_confirmation'] ?? null] : null);
+        $this->shipments->saveDraft($order, ['tracking_number' => $tracking ?: null], $request->user(), false, false, $request->expectsJson() ? ['intent' => 'save_tracking', 'confirmation' => $data['risk_confirmation'] ?? null] : null, true);
         if ($request->expectsJson()) {
             return response()->json(['status' => 'saved', 'tracking_number' => $tracking ?: null]);
         }
 
-        return back()->with('success', '发货单号草稿已保存，尚未确认发货。');
+        return back()->with('success', '真实物流单号已保存，尚未确认发货。自动通知按 ERP 设置执行。');
     }
 
     /** Explicit action after actual physical dispatch; reuses the canonical shipping gate. */

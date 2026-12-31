@@ -5,6 +5,7 @@ namespace App\Modules\Kol\Experience\Controllers;
 use App\Modules\Kol\Application\Email\WelcomeMailCenter;
 use App\Modules\Kol\Application\Email\WelcomeTemplate;
 use App\Modules\Kol\Application\Email\WooEmailInventory;
+use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -13,13 +14,14 @@ use Inertia\Inertia;
 
 final class KolEmailCenterController
 {
-    public function index(Request $request, WelcomeMailCenter $center, WooEmailInventory $inventory)
+    public function index(Request $request, WelcomeMailCenter $center, WooEmailInventory $inventory, ShippingEmailCenter $shippingCenter)
     {
         $admin = $request->user()->can('system.permissions.manage');
         $affiliateAllowed = $admin && $request->user()->can('kol.view') && $request->user()->can('kol.affiliates.manage');
         $woo = $inventory->read();
+        $shipping = $admin ? ['settings' => $shippingCenter->settings(), 'records' => $shippingCenter->records()] : null;
         if (! $affiliateAllowed) {
-            return Inertia::render('Marketing/EmailCenter/Index', ['woo' => $woo, 'affiliate' => null, 'canManageWoo' => $admin, 'wooWriteEnabled' => $admin && (bool) config('kol.woo_email_management.enabled', false)]);
+            return Inertia::render('Marketing/EmailCenter/Index', ['woo' => $woo, 'shipping' => $shipping, 'affiliate' => null, 'canManageWoo' => $admin, 'wooWriteEnabled' => $admin && (bool) config('kol.woo_email_management.enabled', false)]);
         }
         $search = trim((string) $request->input('search', ''));
         $size = (int) $request->input('per_page', 50);
@@ -43,7 +45,7 @@ final class KolEmailCenterController
             return $task;
         });
 
-        return Inertia::render('Marketing/EmailCenter/Index', ['woo' => $woo, 'canManageWoo' => $admin, 'wooWriteEnabled' => $admin && (bool) config('kol.woo_email_management.enabled', false), 'affiliate' => [
+        return Inertia::render('Marketing/EmailCenter/Index', ['woo' => $woo, 'shipping' => $shipping, 'canManageWoo' => $admin, 'wooWriteEnabled' => $admin && (bool) config('kol.woo_email_management.enabled', false), 'affiliate' => [
             'settings' => $center->settings(), 'tasks' => $tasks, 'search' => $search, 'active' => WelcomeMailCenter::active(), 'variables' => [...WelcomeTemplate::REQUIRED, 'name'],
         ]]);
     }

@@ -46,9 +46,9 @@ final class ShipmentService
         private readonly WarehouseFinalSkuResolver $finalSkus,
     ) {}
 
-    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation = false, bool $canonicalAllocation = false, ?array $manualRisk = null): Model
+    public function saveDraft(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation = false, bool $canonicalAllocation = false, ?array $manualRisk = null, bool $confirmedTrackingEntry = false): Model
     {
-        return $this->saveDraftInternal($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation, $manualRisk);
+        return $this->saveDraftInternal($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation, $manualRisk, false, $confirmedTrackingEntry);
     }
 
     /** Caller must first verify the account/order/parcel identity independently. */
@@ -57,9 +57,9 @@ final class ShipmentService
         return $this->saveDraftInternal($order, ['tracking_number' => $tracking], null, false, false, null, true);
     }
 
-    private function saveDraftInternal(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation, bool $canonicalAllocation, ?array $manualRisk, bool $verifiedSpeedaTrackingOnly = false): Model
+    private function saveDraftInternal(Model $order, array $attributes, ?Authenticatable $actor, bool $allowUnreservedAllocation, bool $canonicalAllocation, ?array $manualRisk, bool $verifiedSpeedaTrackingOnly = false, bool $confirmedTrackingEntry = false): Model
     {
-        return $this->writeTransaction(function () use ($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation, $manualRisk, $verifiedSpeedaTrackingOnly): Model {
+        return $this->writeTransaction(function () use ($order, $attributes, $actor, $allowUnreservedAllocation, $canonicalAllocation, $manualRisk, $verifiedSpeedaTrackingOnly, $confirmedTrackingEntry): Model {
             $orderClass = get_class($order);
             $lockedOrder = $orderClass::query()->whereKey($order->getKey())->lockForUpdate()->firstOrFail();
             $this->assertOperationallyEligible($lockedOrder);
@@ -140,7 +140,7 @@ final class ShipmentService
                     $warnings,
                     $manualRisk['confirmation']);
                 $shipment->forceFill(['tracking_number' => $tracking, 'handled_by' => $actor->getAuthIdentifier()])->save();
-                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, $this->snapshot($shipment), 'manual_confirmed_tracking_risk');
+                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, [...$this->snapshot($shipment), ...($confirmedTrackingEntry && ! Email\ShippingNoticeTracking::valid((string) $before['tracking_number']) && filled($tracking) ? ['tracking_entry_authoritative' => true, ...app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_tracking_entry')] : [])], 'manual_confirmed_tracking_risk');
 
                 return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync']);
             }
@@ -207,7 +207,7 @@ final class ShipmentService
             $this->syncPackagingSnapshots($lockedOrder, $shipment);
 
             if ($changed) {
-                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, $this->snapshot($shipment), 'manual_fulfillment_draft');
+                $this->record($actor, 'shipment.fulfillment_draft_saved', $shipment, $before, [...$this->snapshot($shipment), ...($confirmedTrackingEntry && $actor !== null && array_keys($attributes) === ['tracking_number'] && ! Email\ShippingNoticeTracking::valid((string) $before['tracking_number']) && filled($trackingNumber) ? ['tracking_entry_authoritative' => true, ...app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_tracking_entry')] : [])], 'manual_fulfillment_draft');
             }
 
             return $lockedOrder->fresh(['items', 'owner', 'shipment.warehouse', 'manualSync']);
@@ -396,7 +396,7 @@ final class ShipmentService
                 $this->manualSync->ensurePending($lockedOrder, $actor);
             }
             if ($changed) {
-                $this->record($actor, 'shipment.marked_shipped', $shipment, $before, $this->snapshot($shipment), 'manual_fulfillment');
+                $this->record($actor, 'shipment.marked_shipped', $shipment, $before, [...$this->snapshot($shipment), ...(! $alreadyShipped && $before['shipment_status'] === 'pending' && $before['shipped_at'] === null && filled($trackingNumber) ? app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_confirm_ship', $before['tracking_number']) : [])], 'manual_fulfillment');
             }
             $this->aggregateStatus->reconcile($lockedOrder, $actor, promoteOversea: filled($trackingNumber));
             if ($lockedOrder instanceof Order && config('b2b_wallet.dispatch_enabled') && config('b2b_wallet.enabled')) {
@@ -482,7 +482,7 @@ final class ShipmentService
             // after the Shipment number changes; reopen only on an actual edit.
             if ($changed) {
                 $this->manualSync->reopen($lockedOrder, $actor, 'Tracking number changed; website verification required');
-                $this->record($actor, 'shipment.tracking_updated', $shipment, $before, $this->snapshot($shipment), 'tracking_update');
+                $this->record($actor, 'shipment.tracking_updated', $shipment, $before, [...$this->snapshot($shipment), ...(! Email\ShippingNoticeTracking::valid((string) $before['tracking_number']) && $before['shipped_at'] !== null ? app(Email\ShippingEmailCenter::class)->auditMarker($shipment, 'manual_tracking_entry') : [])], 'tracking_update');
             } else {
                 $this->manualSync->ensurePending($lockedOrder, $actor);
             }

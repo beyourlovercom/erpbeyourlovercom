@@ -6,6 +6,7 @@ use App\Modules\Audit\Application\AuditActor;
 use App\Modules\Audit\Application\AuditSource;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Inventory\Infrastructure\Models\Warehouse;
+use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
 use App\Modules\Logistics\Infrastructure\Wlwy\CanadaReadGateway;
 use App\Modules\Orders\Infrastructure\Models\Order;
@@ -132,7 +133,7 @@ final class CanadaTrackingRefresh
             if ($changed) {
                 $s->forceFill(['tracking_number' => $tracking])->save();
                 $this->audit->record(AuditActor::system(AuditSource::InternalSystem), 'shipment.ca_oms_tracking_staged', Shipment::class, $s->id,
-                    ['tracking_number' => null], ['tracking_number' => $tracking, 'shipment_status' => 'pending'], 'ca_signed_exact_receipt');
+                    ['tracking_number' => null], ['tracking_number' => $tracking, 'shipment_status' => 'pending', ...app(ShippingEmailCenter::class)->auditMarker($s, 'ca_signed_exact_receipt')], 'ca_signed_exact_receipt');
             }
             DB::table('wlwy_ca_batch_items')->where('id', $id)->update($base + ['status' => 'tracking_staged', 'result_code' => 'CA_TRACKING_STAGED']);
 
