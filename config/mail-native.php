@@ -2,6 +2,7 @@
 
 return [
     'vita_scoped_enabled' => env('ANDY_MAIL_NATIVE_VITA_SCOPED_ENABLED', false),
+    'vita_local_sent_enabled' => env('ANDY_MAIL_NATIVE_VITA_LOCAL_SENT_ENABLED', false),
     'vita_source_quote_images_enabled' => env('ANDY_MAIL_NATIVE_VITA_SOURCE_QUOTE_IMAGES_ENABLED', false),
     'send_enabled' => env('ANDY_MAIL_NATIVE_SEND_ENABLED', false),
     'greta_alias_send_enabled' => env('ANDY_MAIL_NATIVE_GRETA_ALIAS_SEND_ENABLED', false),
