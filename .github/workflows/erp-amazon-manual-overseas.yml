@@ -1,0 +1,48 @@
+name: ERP Amazon Manual Overseas V1
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/Modules/Logistics/**'
+      - 'app/Modules/Inventory/**'
+      - 'app/Modules/Orders/**'
+      - 'resources/js/Pages/Logistics/**'
+      - 'tests/Feature/ManualFulfillmentIntegrationTest.php'
+      - 'tests/Feature/Logistics/**'
+      - 'tests/Feature/Orders/**'
+      - '.github/workflows/erp-amazon-manual-overseas.yml'
+permissions:
+  contents: read
+jobs:
+  mysql8-amazon-manual:
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: erp_amazon_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring,bcmath,pdo_mysql,zip,gd,openssl
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Manual Amazon no-stock review, real tracking, route, and current permission contract
+        run: vendor/bin/phpunit tests/Feature/Logistics/OverseaWarehouseWorkbenchTest.php tests/Feature/Logistics/FulfillmentAllocationV1Test.php tests/Feature/ManualFulfillmentIntegrationTest.php tests/Feature/Orders/OrderWarehouseRoutingV1Test.php --filter 'amazon|manual_allocation_without_inventory_or_mapping|oms_filter_matches_manual'
+        env:
+          APP_ENV: testing
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: erp_amazon_test
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          DB_URL: ''
+          ERP_LOCAL_ADMIN_BYPASS: 'false'

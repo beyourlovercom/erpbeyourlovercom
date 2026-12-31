@@ -48,7 +48,7 @@ export const pilotCatalogue:Record<string,{component:string;title:string}>={
 for(const view of ['review','stockout','pending','frozen','outsource','today-4px','today-weship','exceptions','today','all']){
   pilotCatalogue['/logistics/china?view='+view]={component:'Logistics/Domestic/Index',title:'国内发货'}
 }
-for(const warehouse of ['us-ny','us-moreplus','us-3sm','de-tianyun','ca']){
+for(const warehouse of ['us-ny','us-moreplus','us-3sm','de-tianyun','ca','us-amz']){
   pilotCatalogue['/logistics/oversea/'+warehouse]={component:'Logistics/Oversea/Show',title:'海外仓发货'}
 }
 Object.assign(pilotCatalogue,{

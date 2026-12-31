@@ -56,6 +56,39 @@ final class ManualFulfillmentIntegrationTest extends TestCase
         ]);
     }
 
+    public function test_amazon_local_inventory_is_not_reserved_or_decremented_by_manual_workflow(): void
+    {
+        \Illuminate\Support\Facades\Http::fake();
+        config(['warehouse_final_sku.require_verified_mapping' => true]);
+        [$user, $order, $product] = $this->scenario();
+        $amazon = Warehouse::query()->where('code','US-AMZ')->firstOrFail();
+        $this->makeReservable($amazon,$product,0,0);
+        $repo = app(\App\Modules\Inventory\Application\Contracts\InventoryReservationRepository::class);
+        $receipt = $repo->reserve($order->id,$amazon->id,'amz-no-local-hold',null,$user->id);
+        $this->assertSame('manual_warehouse',$receipt['status']);
+        $this->assertNull($receipt['id']);
+        $this->assertNull($repo->activeForOrder($order->id));
+        $this->actingAs($user)->postJson('/logistics/orders/'.$order->id.'/fulfillment-allocation/manual',[
+            'assignments'=>[['order_item_id'=>$order->items()->firstOrFail()->id,'source_code'=>'US-AMZ','carrier'=>'USPS']]
+        ])->assertOk()->assertJsonPath('status','submitted');
+        $this->assertDatabaseHas('orders',['id'=>$order->id,'workflow_status'=>'pending_review']);
+        $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/approve')->assertRedirect();
+        $this->assertDatabaseHas('warehouse_inventory',['warehouse_id'=>$amazon->id,'product_id'=>$product->id,'quantity_on_hand'=>0,'quantity_reserved'=>0]);
+        $this->assertDatabaseMissing('inventory_reservations',['order_id'=>$order->id]);
+        $this->assertDatabaseHas('oversea_warehouse_reviews',['order_id'=>$order->id,'status'=>'approved']);
+        // A previously imported manual count is not an ERP shipping authority and cannot be decremented.
+        WarehouseInventory::query()->where('warehouse_id',$amazon->id)->where('product_id',$product->id)->update(['quantity_on_hand'=>1]);
+        $carrier = \App\Modules\Logistics\Infrastructure\Models\Carrier::query()->firstOrCreate(
+            ['name'=>'USPS'],['name_en'=>'USPS','name_zh'=>'美国邮政','is_active'=>true]);
+        $carrier->services()->firstOrCreate(['service_value'=>'USPS Priority Mail'],['service_key'=>'amz-stock-test','is_active'=>true,'sort_order'=>1]);
+        $this->actingAs($user)->patch('/logistics/oversea/orders/'.$order->id.'/draft',['carrier'=>'USPS','service'=>'USPS Priority Mail'])->assertRedirect();
+        $this->actingAs($user)->post('/logistics/oversea/orders/'.$order->id.'/manual-ship',['tracking_number'=>'AMZ-MIRROR-UAT'])->assertRedirect();
+        $this->assertDatabaseHas('shipments',['order_id'=>$order->id,'shipment_status'=>'shipped','tracking_number'=>'AMZ-MIRROR-UAT']);
+        $this->assertDatabaseHas('warehouse_inventory',['warehouse_id'=>$amazon->id,'product_id'=>$product->id,'quantity_on_hand'=>1,'quantity_reserved'=>0]);
+        $this->assertDatabaseMissing('inventory_reservations',['order_id'=>$order->id]);
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+    }
+
     public function test_logistics_shows_inventory_and_saves_manual_fulfillment(): void
     {
         [$user, $order, $product, $warehouse] = $this->scenario();

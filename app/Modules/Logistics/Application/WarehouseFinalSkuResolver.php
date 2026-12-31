@@ -80,7 +80,7 @@ final class WarehouseFinalSkuResolver
      * Product OS SKU, regardless of catalogue activation, when no explicit factory override exists. There is
      * no independent warehouse SKU catalog for a future procurement. Never
      * use the caller's old SKU, gift placeholder or another warehouse's alias.
-     * Every external warehouse still requires its own verified mapping.
+     * Manual-only Amazon can use the exact selected ERP Product SKU without claiming provider mapping. Every provider-dispatched external warehouse still requires its own verified mapping.
      */
     public function expected(int $productId, int $warehouseId): ?string
     {
@@ -90,7 +90,7 @@ final class WarehouseFinalSkuResolver
         }
 
         $warehouse = Warehouse::query()->whereKey($warehouseId)->where('is_active', true)->first();
-        if (strtoupper(trim((string) $warehouse?->code)) !== 'FACTORY') {
+        if (! in_array(strtoupper(trim((string) $warehouse?->code)), ['FACTORY', 'US-AMZ'], true)) {
             return null;
         }
 

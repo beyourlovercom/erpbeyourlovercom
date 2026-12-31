@@ -67,7 +67,7 @@ final class WorkspacePreference
             foreach (self::DOMESTIC as $view) $allowed['/logistics/china?view='.$view] = '国内发货 · '.(['review'=>'待审核','stockout'=>'缺货','pending'=>'待发货','frozen'=>'冻结发货','outsource'=>'外采单','today-4px'=>'今日速达','today-weship'=>'今日纬狮','exceptions'=>'异常订单','today'=>'今日订单','all'=>'全部国内订单'][$view]);
         }
         if (isset($allowed['/logistics/oversea'])) {
-            foreach (['us-ny','us-moreplus','us-3sm','de-tianyun','ca'] as $warehouse) {
+            foreach (['us-ny','us-moreplus','us-3sm','de-tianyun','ca','us-amz'] as $warehouse) {
                 $allowed['/logistics/oversea/'.$warehouse] = '海外仓 · '.$warehouse;
             }
         }

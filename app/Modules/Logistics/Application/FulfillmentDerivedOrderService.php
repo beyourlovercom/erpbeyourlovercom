@@ -257,7 +257,7 @@ final class FulfillmentDerivedOrderService
         // This approval gate belongs only to the domestic factory and the
         // five overseas shipping warehouses. Partner/Amazon flows are separate.
         $warehouseCode = strtoupper(trim((string) $order->fresh('shipment.warehouse')->shipment?->warehouse?->code));
-        if (! in_array($warehouseCode, ['FACTORY', 'US-NY', 'US-LA', 'US-SM', 'DE', 'CA'], true)) {
+        if (! in_array($warehouseCode, ['FACTORY', ...array_values(OverseaWarehouseReviewService::WAREHOUSE_CODE_BY_KEY)], true)) {
             return;
         }
 
