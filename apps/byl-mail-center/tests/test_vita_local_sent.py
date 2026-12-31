@@ -6,7 +6,7 @@ import vita_local_sent as local
 class VitaLocalSent(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-        self.box=Box(Path(self.tmp.name)/"fixture.sqlite")
+        self.box=Box(Path(self.tmp.name).resolve()/"fixture.sqlite")
         self.start=self.box.now-10
         self.args=dict(actor="erp-18",mailbox=BOX,expected_mailbox=BOX,gate=lambda:self.start)
         with self.box.tx() as c:
@@ -68,3 +68,19 @@ class VitaLocalSent(unittest.TestCase):
         self.assertEqual(local.signed_route(**args,method="GET",path=path+JOB,data={})[0],403)
         (root/"sent-archive-on").unlink();flag.unlink()
         self.assertEqual(local.signed_route(**args,method="GET",path=path+JOB,data={})[0],403)
+    def test_read_only_connection_and_no_defaultoff_write_lock(self):
+        import sqlite3
+        from unittest.mock import patch
+        with patch.object(self.box,"tx",side_effect=AssertionError("unexpected write transaction")):
+            local.purge(self.box)
+        self.assertTrue(local.capture_accepted(self.box,JOB,original(),**self.args))
+        # A writer holds RESERVED lock; an independent read-only reader can still read.
+        writer=sqlite3.connect(self.box.path)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            with patch.object(self.box,"tx",side_effect=AssertionError("unexpected write transaction")):
+                self.assertEqual(local.list_originals(self.box,**self.args)["total"],1)
+                local.purge(self.box)
+            with local.read_tx(self.box) as c:
+                with self.assertRaises(sqlite3.OperationalError):c.execute("DELETE FROM vita_local_sent")
+        finally:writer.rollback();writer.close()

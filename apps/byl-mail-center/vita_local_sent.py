@@ -4,6 +4,9 @@ This is not IMAP, an APPEND retry, a sender, or a second outbox.
 import hashlib
 import json
 import re
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
 from protocols import message_preview
 from mail_store import parse_message
 from mail_html import safe_message_html
@@ -30,13 +33,38 @@ def authorized(box,actor,mailbox,expected_mailbox,gate):
         raise PermissionError("local sent disabled")
     return since
 
+@contextmanager
+def read_tx(box):
+    # Existing queue ACL and canonical path remain mandatory; never use the
+    # write-intent Outbox.tx for local original reads.
+    box.guard()
+    path=Path(box.path)
+    if not path.is_absolute() or path.is_symlink() or path.resolve(strict=True)!=path:
+        raise PermissionError("noncanonical local source")
+    c=sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)
+    try:
+        c.execute("PRAGMA query_only=ON")
+        c.execute("PRAGMA temp_store=MEMORY")
+        c.execute("BEGIN")
+        yield c
+    finally:
+        c.close()
+
 def purge(box):
+    # Fast no-write exit for default-off empty table and ordinary non-due cycles.
+    with read_tx(box) as c:
+        count,size,oldest=c.execute("SELECT COUNT(*),COALESCE(SUM(length(sealed_mime)),0),MIN(accepted) FROM vita_local_sent").fetchone()
+    if not count or (count<=MAX_ROWS and size<=MAX_BYTES and oldest>int(box.clock())-RETENTION):
+        return
     with box.tx() as c:
-        c.execute("DELETE FROM vita_local_sent WHERE accepted<=?",(int(box.clock())-RETENTION,))
-        # Retain bounded newest originals; never modify send acceptance ledger.
-        c.execute("DELETE FROM vita_local_sent WHERE job IN (SELECT job FROM vita_local_sent ORDER BY accepted DESC,job DESC LIMIT -1 OFFSET ?)",(MAX_ROWS,))
-        while c.execute("SELECT COALESCE(SUM(length(sealed_mime)),0) FROM vita_local_sent").fetchone()[0]>MAX_BYTES:
-            c.execute("DELETE FROM vita_local_sent WHERE job=(SELECT job FROM vita_local_sent ORDER BY accepted,job LIMIT 1)")
+        purge_tx(c,int(box.clock()))
+
+def purge_tx(c,now):
+    c.execute("DELETE FROM vita_local_sent WHERE accepted<=?",(now-RETENTION,))
+    # Retain bounded newest originals; never modify send acceptance ledger.
+    c.execute("DELETE FROM vita_local_sent WHERE job IN (SELECT job FROM vita_local_sent ORDER BY accepted DESC,job DESC LIMIT -1 OFFSET ?)",(MAX_ROWS,))
+    while c.execute("SELECT COALESCE(SUM(length(sealed_mime)),0) FROM vita_local_sent").fetchone()[0]>MAX_BYTES:
+        c.execute("DELETE FROM vita_local_sent WHERE job=(SELECT job FROM vita_local_sent ORDER BY accepted,job LIMIT 1)")
 
 def capture_accepted(box,job,raw,*,actor,mailbox,expected_mailbox,gate):
     """Only caller's fresh successful SMTP path may invoke; no historical replay."""
@@ -56,7 +84,7 @@ def capture_accepted(box,job,raw,*,actor,mailbox,expected_mailbox,gate):
                 return True
             if authorized(box,actor,mailbox,expected_mailbox,gate)!=since:raise PermissionError("gate changed")
             c.execute("INSERT INTO vita_local_sent VALUES (?,?,?,?,?,?)",(job,mailbox,mid,box.lock_text(job,raw),digest,row[1]))
-        purge(box)
+            purge_tx(c,int(box.clock()))
         return True
     except Exception:
         # Acceptance remains independent even if local capture is unavailable.
@@ -65,7 +93,7 @@ def capture_accepted(box,job,raw,*,actor,mailbox,expected_mailbox,gate):
 
 def _rows(box,actor,mailbox,expected_mailbox,gate,job=None):
     since=authorized(box,actor,mailbox,expected_mailbox,gate)
-    with box.tx() as c:
+    with read_tx(box) as c:
         rows=c.execute("""SELECT l.job,l.message_id,l.sealed_mime,l.sha256,l.accepted
         FROM vita_local_sent l JOIN send s ON l.job=s.id
         WHERE l.mailbox=? AND s.state='accepted' AND s.accepted=l.accepted
@@ -145,7 +173,7 @@ def fixture_original(box,actor,mailbox,expected_mailbox,mode,marker,job=None):
         raise PermissionError("fixture scope invalid")
     box.guard()
     if job is not None and job!=marker["job"]:raise KeyError("not found")
-    with box.tx() as c:
+    with read_tx(box) as c:
         row=c.execute("""SELECT a.sealed_mime,a.sha256,s.accepted FROM sent_archive a JOIN send s ON s.id=a.job
             WHERE a.job=? AND s.state='accepted' AND a.state IN ('pending','attempted')""",(marker["job"],)).fetchone()
     if not row or row[1]!=marker["sha256"] or row[2]!=marker["accepted_at"] or not row[0]:

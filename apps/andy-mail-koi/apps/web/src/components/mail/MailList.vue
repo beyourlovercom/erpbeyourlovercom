@@ -1091,7 +1091,7 @@ function cleanSenderSnippet(snippet?: string | null) {
 
       <ScrollArea class="min-h-0 flex-1">
         <div class="flex flex-col">
-        <VitaLocalSent v-if="vitaScoped&&mailboxView==='sent'&&(!receiptSearchContext||receiptSearchContext===searchInput.trim())" class="order-3" :query="searchInput" :remote-ids="visibleEmails.map(e=>e.messageId||'')" />
+        <VitaLocalSent v-if="vitaScoped&&mailboxView==='sent'&&(!receiptSearchContext||receiptSearchContext===searchInput.trim())" class="order-0" :query="searchInput" :remote-ids="visibleEmails.map(e=>e.messageId||'')" />
         <BylSentReceipts v-if="mailboxView === 'sent'" :class="receiptSearchContext?'order-2':'order-0'" :accounts="accounts" :account-scope="advancedFilters.accountId" :search-context="receiptSearchContext" @open="emit('openReceiptOriginal',$event)" />
       <div
         class="order-1 flex flex-col gap-1 px-2.5 pt-1.5"
