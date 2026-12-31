@@ -27,6 +27,7 @@ final class BillingManagerApprovedFreightSync
         $bill=$this->import->preview($path,$w,$provider);$period=$bill['periods']['shipping']??null;
         abort_unless($bill['source_checksum']===$v->sha256&&$period&&substr($period['start'],0,7)===$month&&substr($period['end'],0,7)===$month,409,'settlement_scope_mismatch');
         $groups=collect($this->matcher->preview([$bill])['groups']);
+        $priorOrders=collect($this->matcher->applied()['groups'])->where('source_checksum','!=',$bill['source_checksum'])->pluck('order_id')->filter()->map(fn($id)=>(int)$id)->flip();
         $plan=[];
         foreach($groups as $g){
             $r=collect($g['source_rows'])->where('category','shipping')->values();
@@ -62,8 +63,8 @@ final class BillingManagerApprovedFreightSync
             // A single exact shipping fee may become the actual cost only when the order has no other package scope.
             $existing=$order->costEntries()->where('cost_type','last_mile_cost')->first();
             $base['cost_before']=$existing?->toArray();
-            $single=!$family&&$ss->count()<=1&&!DB::table('shipment_attempts')->where('order_id',$order->id)->exists()&&$groups->where('order_id',$order->id)->count()===1;
-            $replaceable=!$existing||((string)$existing->provenance==='estimated_reference'&&(string)$existing->currency==='USD'&&$existing->exchange_rate===null&&$existing->base_amount===null&&$existing->exchange_rate_date===null&&$existing->exchange_rate_source===null);
+            $single=!$family&&$ss->count()<=1&&!DB::table('shipment_attempts')->where('order_id',$order->id)->exists()&&$groups->where('order_id',$order->id)->count()===1&&!$priorOrders->has($order->id);
+            $replaceable=!$existing||((string)$existing->provenance==='estimated_reference'&&(string)$existing->status==='estimated'&&$existing->confirmed_by===null&&(string)$existing->currency==='USD'&&$existing->exchange_rate===null&&$existing->base_amount===null&&$existing->exchange_rate_date===null&&$existing->exchange_rate_source===null);
             $base['order_post']=$owner==='customer'&&($order->order_status?->value??(string)$order->order_status)!=='cancelled'&&$single&&$replaceable&&$order->currency==='USD'&&$order->financials()->where('currency','USD')->exists()&&!$order->externalReferences()->where('provider','historical_logistics')->exists();
             if($base['archive_id']&&!$base['order_post']){$base['decision']='review';$base['reason']='historical_order_cost_scope_not_complete';}
             $plan[]=$base;
