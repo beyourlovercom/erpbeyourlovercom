@@ -38,6 +38,9 @@ final class WarehouseDispatchStatus
         if ($shipmentStatus === 'shipped' || $shipmentStatus === 'completed') {
             $status = 'shipped';
             $label = '已发货';
+        } elseif ($warehouseCode === 'US-AMZ') {
+            $label = '人工待发货';
+            $detail = '亚马逊仓仅支持人工发货，不由 ERP 推送。';
         } elseif ($accepted && in_array((string) $attempt?->state, ['oms_draft_unverified', 'batch_draft_unverified'], true)) {
             $status = 'exception';
             $label = 'OMS 已建单 · 未进入草稿箱确认';

@@ -106,7 +106,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->middleware($review)->whereNumber('order')->name('logistics.oversea.stockout');
     Route::post('/logistics/oversea/orders/{order}/restock', [OverseaWarehouseController::class, 'restock'])
         ->middleware($review)->whereNumber('order')->name('logistics.oversea.restock');
-    Route::get('/logistics/oversea/{warehouse?}', [OverseaWarehouseController::class, 'index'])->middleware('can:logistics.view')->where('warehouse', 'us-ny|us-moreplus|us-3sm|us-sm|us-sj|usa-sj|de-tianyun|ca')->name('logistics.oversea');
+    Route::get('/logistics/oversea/{warehouse?}', [OverseaWarehouseController::class, 'index'])->middleware('can:logistics.view')->where('warehouse', 'us-ny|us-moreplus|us-3sm|us-sm|us-sj|usa-sj|de-tianyun|ca|us-amz')->name('logistics.oversea');
     Route::get('/logistics/oversea/us-3sm/orders/{order}/manual-export',
         [OverseaWarehouseController::class, 'exportManualUsSmOrder'])
         ->middleware(['can:logistics.operate', RequireLogisticsExecution::class, 'throttle:100,1,erp-logistics:logistics.xlwms.manual.export:'])

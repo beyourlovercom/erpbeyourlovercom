@@ -99,7 +99,7 @@ const props = defineProps<{
   billingManagerEntry?:boolean; billingManagerEnabled?:boolean;
   orderFields?:OrderFieldRegistryProjection|null
   warehouseKey:string; warehouse:WarehouseOption|null; warehouseOptions:WarehouseOption[]; view:string
-  globalGridEnabled?:boolean; gridSearch?:string; gridSort?:{colId:string;direction:'asc'|'desc'}|null; gridFilters?:Record<string,string>
+  gridPreferenceNamespace?:string; globalGridEnabled?:boolean; gridSearch?:string; gridSort?:{colId:string;direction:'asc'|'desc'}|null; gridFilters?:Record<string,string>
   shipoutProductionBatchUi?:boolean; shipoutProductionBatchDryRun?:boolean; shipoutProductionBatchPaused?:boolean;
   caBatchUi?:boolean; caBatchPaused?:boolean; caLatestBatch?:{id:string;status:string;dry_run:boolean;total:number}|null;
   nyBatchUi?:boolean; nyBatchPaused?:boolean; nyLatestBatch?:{id:string;status:string;dry_run:boolean;total:number}|null;
@@ -120,6 +120,7 @@ const grid = reactive(useAccountGridPreferences<ColumnKey>({
 }))
 const canEditRow = computed(() => props.canOperate || (props.canReview && props.view === 'review'))
 const gridEnabled = computed(() => props.globalGridEnabled === true)
+const overseaGridNamespace = computed(() => props.gridPreferenceNamespace ?? ('grid.logistics.oversea.'+(props.warehouseKey==='us-amz'?'us-amz.':'')+props.view+'.global.v1'))
 const activeOperationId = ref<number|null>(null)
 const gridSearchText = ref(props.gridSearch??'')
 // Domestic-style single-toolbar filters: avoid AG Grid's mostly-empty floating-filter row.
@@ -180,7 +181,9 @@ const bulkShipBusy = ref(false)
 const bulkShipMessage = ref('')
 const bulkShipAcknowledged = ref(false)
 const bulkShipPendingIds = ref<number[]>([])
-const bulkShipPreviewScope = computed(()=>props.canOperate && ['pending','issued'].includes(props.view))
+const isAmazon = computed(()=>props.warehouseKey==='us-amz')
+const isAmazonRow = (row:Row) => String(row.warehouse_code??'').toUpperCase()==='US-AMZ' || props.warehouseOptions.some(w=>w.code==='US-AMZ'&&w.id===row.warehouse_id)
+const bulkShipPreviewScope = computed(()=>!isAmazon.value && props.canOperate && ['pending','issued'].includes(props.view))
 const bulkShipSelectedCount = computed(() => props.canArchive
   ? archiveSelection.value.length : bulkShipSelection.value.length)
 
@@ -232,7 +235,7 @@ const trackingLabel=(status:string|null|undefined)=>status==='completed'?'已同
 const drafts = reactive<Record<number,{ note:string; carrier:string; service:string; tracking_number:string; outbound_ref:string }>>({})
 const trackingFileInput = ref<HTMLInputElement|null>(null)
 const trackingPreviewRows = computed(() => props.trackingImportPreview?.rows.slice(0, 20) ?? [])
-const canUploadTrackingFile = computed(() => props.warehouseKey !== 'us-3sm')
+const canUploadTrackingFile = computed(() => !['us-3sm','us-amz'].includes(props.warehouseKey))
 const trackingFileHint = computed(() => props.warehouseKey === 'us-3sm'
   ? '下载订单文件后，由物流人员在 OMS 人工导入；仓库补充真实 USPS 面单后再发货。'
   : '上传当前仓库真实回传 XLSX；兼容旧 CSV。上传只生成预览，确认后才会标记已发货。')
@@ -1196,7 +1199,7 @@ const saveService = (row:Row) => saveDraft(row, { carrier:draft(row).carrier, se
 const saveTracking = (row:Row) => {
   const tracking=draft(row).tracking_number.trim()
   if(tracking===String(row.tracking_number??'').trim())return
-  return saveDraft(row,{tracking_number:tracking||null,confirm_shipped:['pending','issued'].includes(props.view)})
+  return saveDraft(row,{tracking_number:tracking||null,confirm_shipped:!isAmazonRow(row)&&['pending','issued'].includes(props.view)})
 }
 const manualShipUsSm = (row:Row) => {
   // Manual ERP shipment and AfterShip writeback do not call or depend on OMS.
@@ -1680,7 +1683,7 @@ const pendingCarrierSave = (id:number,carrier:string,service:string) => {
 }
 const pendingTrackingSave = (id:number,tracking:string) => {
   const row=visibleRows.value.find(item=>item.order_id===id)
-  if(row&&pendingCanShip(row))void saveDraft(row,{tracking_number:tracking.trim()||null,confirm_shipped:true})
+  if(row&&pendingCanShip(row))void saveDraft(row,{tracking_number:tracking.trim()||null,confirm_shipped:!isAmazonRow(row)})
 }
 const pendingWarehouseCode = (id:number) => String(visibleRows.value.find(row=>row.order_id===id)?.warehouse_code??'').toUpperCase()
 const confirmGridPendingShip = (id:number,tracking:string,outboundReference?:string) => {
@@ -1694,7 +1697,7 @@ const confirmGridPendingShip = (id:number,tracking:string,outboundReference?:str
   rowErrors[id]=''
   if(warehouse==='US-SM'){
     manualShipUsSm(row)
-  }else if(['US-LA','US-NY','DE','CA'].includes(warehouse)){
+  }else if(['US-LA','US-NY','DE','CA','US-AMZ'].includes(warehouse)){
     router.post('/logistics/oversea/orders/'+id+'/manual-ship',{tracking_number:tracking.trim()}, {
       preserveScroll:true,preserveState:true,
       onError:(errors)=>{rowErrors[id]=Object.values(errors).join('；')||'发货确认失败，请核对真实出库状态'},
@@ -1712,7 +1715,7 @@ const saveGridTracking = async (event:NewValueParams<GridListRow>) => {
   if(!row || !props.canOperate || row.review_status!=='approved' || row.shipment_status!=='pending'
       || inlineSaveBusy[row.order_id]){revert();return}
   if(next===previous){revert();return}
-  const saved=await saveDraft(row,{tracking_number:next||null,confirm_shipped:['pending','issued'].includes(props.view)})
+  const saved=await saveDraft(row,{tracking_number:next||null,confirm_shipped:!isAmazonRow(row)&&['pending','issued'].includes(props.view)})
   if(!saved){
     revert()
     publishGlobalFeedback({state:'ERROR',title:'Tracking 保存失败',message:rowErrors[row.order_id]||'请核对订单后重试'})
@@ -1764,7 +1767,7 @@ const overseaRowActions = useGridActions(()=>{
   if(props.view==='exceptions')return [
     ...((props.canResolveException??props.canOperate)?[
       historical('confirm_takeover_ship','点击发货'),
-      ...(props.shipoutProductionOperatorAllowed?[historical('retry_shipout','API 重推')]:[]),
+      ...(!isAmazon.value&&props.shipoutProductionOperatorAllowed?[historical('retry_shipout','API 重推')]:[]),
       historical('transfer_unsubmitted','原单改仓'),historical('resolve_exception','解除异常'),
       historical('manual_takeover','人工接管'),
       ...(props.warehouseKey==='us-la'?[historical('transfer_cancelled','核验转美东')]:[]),
@@ -1804,7 +1807,7 @@ const overseaGridColumns = computed<ColDef<GridListRow>[]>(()=>[
       busy:(id:number)=>!!inlineSaveBusy[id],
       save:async(id:number,warehouseId:number)=>{const row=visibleRows.value.find(item=>item.order_id===id);if(row)return changeWarehouse(row,warehouseId)},
     }}:{maxWidth:82})}),
-  ...(props.view==='exceptions'||props.warehouseKey==='us-moreplus'||props.warehouseKey==='us-3sm'?[gridColumn({
+  ...(!isAmazon.value&&(props.view==='exceptions'||props.warehouseKey==='us-moreplus'||props.warehouseKey==='us-3sm')?[gridColumn({
     colId:'dispatch',field:'dispatch_status',headerName:'仓库处理状态',width:230,tooltipField:'dispatch_status',
   }),gridColumn({colId:'oms_order',field:'oms_order',headerName:'OMS 单号',width:178})]:[]),
   gridColumn({colId:'carrier',field:'carrier',headerName:'物流商',width:145,
@@ -1887,10 +1890,10 @@ const onGridSelection = (rows:GridListRow[]) => {
   const ids=new Set(rows.map(row=>Number(row.id)).filter(id=>Number.isSafeInteger(id)&&id>0))
   returnAllocationSelection.value=['review','stockout','pending'].includes(props.view)
     ?visibleRows.value.filter(row=>ids.has(row.order_id)).map(row=>row.order_id):[]
-  exportSelection.value=props.view==='pending'
+  exportSelection.value=!isAmazon.value&&props.view==='pending'
     ?visibleRows.value.filter(row=>ids.has(row.order_id)).map(row=>row.order_id):[]
   bulkShipSelection.value=bulkShipPreviewScope.value
-    ?visibleRows.value.filter(row=>ids.has(row.order_id)&&row.shipment_status==='pending').map(row=>row.order_id):[]
+    ?visibleRows.value.filter(row=>ids.has(row.order_id)&&row.shipment_status==='pending'&&!isAmazonRow(row)).map(row=>row.order_id):[]
   archiveSelection.value=props.canArchive
     ?visibleRows.value.filter(row=>ids.has(row.order_id)).map(row=>row.order_id):[]
   if(props.canReview && ['review','stockout'].includes(props.view)){
@@ -1940,7 +1943,7 @@ const compactPages = computed<(number|string)[]>(() => {
         </aside>
         <main class="oversea-main">
       <header class="oversea-heading">
-        <div><h1>{{ pageTitle }}</h1><p v-if="!gridEnabled && warehouseKey === 'us-3sm'">审核通过后，下载订单文件，在世迈 OMS 人工导入。重复导入前先检查当前草稿箱，避免重复下单。</p><p v-else-if="!gridEnabled">审核 Vita 分仓结果；通过后进入真实下单，驳回则退回运营重新分配。</p><p v-if="!gridEnabled && warehouseKey === 'us-moreplus'" class="xlwms-channel-hint">ShipOut 自动渠道和指定渠道需核对仓库最终物流商，不能假定 USPS Priority。</p></div>
+        <div><h1>{{ pageTitle }}</h1><p v-if="isAmazon" data-testid="amazon-manual-flow">人工在亚马逊后台下单并核实实际发货，选择物流商和服务渠道，暂存真实 Tracking 后逐单确认发货。ERP 不推送仓库订单、不管理亚马逊库存。</p><p v-else-if="!gridEnabled && warehouseKey === 'us-3sm'">审核通过后，下载订单文件，在世迈 OMS 人工导入。重复导入前先检查当前草稿箱，避免重复下单。</p><p v-else-if="!gridEnabled">审核 Vita 分仓结果；通过后进入真实下单，驳回则退回运营重新分配。</p><p v-if="!gridEnabled && warehouseKey === 'us-moreplus'" class="xlwms-channel-hint">ShipOut 自动渠道和指定渠道需核对仓库最终物流商，不能假定 USPS Priority。</p></div>
         <div class="oversea-file-actions"><a v-if="billingManagerEntry" class="file-button file-link" href="/accounting/billing-manager">海外仓月度账单</a>
           <button type="button" class="file-button" data-testid="oversea-global-grid-toggle" @click="toggleGrid">{{gridEnabled?'返回原表':'切换新版表'}}</button>
           <button v-if="(shipoutProductionBatchUi && warehouseKey==='us-moreplus') || (isNyBatch && ['pending','exceptions'].includes(view)) || (isCaBatch && view==='pending')" type="button"
@@ -1954,7 +1957,7 @@ const compactPages = computed<(number|string)[]>(() => {
             :href="warehousePortal.href" target="_blank" rel="noopener noreferrer">
             {{ warehousePortal.label }} <span aria-hidden="true">↗</span>
           </a>
-          <template v-if="warehouse && view === 'pending'">
+          <template v-if="warehouse && !isAmazon && view === 'pending'">
           <button v-if="warehouseKey === 'us-3sm' && canOperate" type="button" class="file-button" :disabled="refreshBusy" @click="refreshOmsStatuses">{{refreshBusy?'查询中…':'刷新仓库状态'}}</button>
           <a v-if="warehouseKey === 'us-3sm'" class="file-button file-link" href="https://oms.xlwms.com/warehouse/packet" target="_blank" rel="noopener noreferrer">查看仓库草稿箱</a>
           <a @click.prevent="exportOverseasWithStockAdvisory" v-if="gridEnabled && exportSelection.length" class="file-button file-link"
@@ -2031,13 +2034,13 @@ const compactPages = computed<(number|string)[]>(() => {
         <span v-if="batchResult" v-for="item in batchResult.results" :key="item.order_id">订单 {{ item.order_id }} · {{ batchCodeText[item.code] || item.code }}<small v-if="item.reason">（{{ item.reason }}）</small></span>
         <span v-if="batchError" class="xlwms-error">{{ batchError }}</span>
       </div>
-      <div v-if="!gridEnabled && warehouse && view === 'pending'" class="oversea-file-flow">
+      <div v-if="!gridEnabled && warehouse && !isAmazon && view === 'pending'" class="oversea-file-flow">
         <template v-if="warehouseKey==='us-3sm'"><span>① 审核订单</span><b>→</b><span>② 下载订单文件</span><b>→</b><span>③ OMS 人工导入草稿</span><b>→</b><span>④ 仓库上传真实面单并发货</span></template>
         <template v-else><span>① 审核通过</span><b>→</b><span>② 下载 USPS 草稿导入表</span><b>→</b><span>③ OMS 草稿－待提交</span><b>→</b><span>④ 人工上传真实面单并提交</span><b>→</b><span>⑤ 仓库 Tracking 回写 ERP</span></template>
         <small v-if="warehouseKey!=='us-3sm'">{{ trackingFileHint }}</small>
       </div>
 
-      <section v-if="warehouse && view === 'pending' && trackingImportPreview" class="tracking-preview">
+      <section v-if="warehouse && !isAmazon && view === 'pending' && trackingImportPreview" class="tracking-preview">
         <div class="tracking-preview-head">
           <div>
             <strong>单号表预览</strong>
@@ -2093,7 +2096,7 @@ const compactPages = computed<(number|string)[]>(() => {
         </div>
       <div v-if="gridEnabled" class="oversea-grid-main" data-testid="oversea-global-grid-workbench">
         <GlobalGrid :action-definitions="overseaRowActions.definitions.value" @action-choices-change="overseaRowActions.setChoices" :order-fields="orderFields" :key="'oversea-grid-'+warehouseKey+'-'+view"
-          :namespace="'grid.logistics.oversea.'+view+'.global.v1'"
+          :namespace="overseaGridNamespace"
           :column-settings-version="2" :field-groups="{'订单信息':['order','contact','line','order_date','status','route','review','reviewer','reviewed_at'],'仓库与发货':['warehouse','shipment','dispatch','oms_order','carrier','service','tracking','shipped_at','sync'],'商品信息':['sku','material_full_name','quantity'],'收件信息':['recipient','country'],'备注与操作':['note','actions']}"
           :title="pageTitle" :columns="overseaGridColumns" :rows="overseaGridRows"
           :required-column-ids="['order','status','route']" :page="rows" row-identity-key="id"
@@ -2384,7 +2387,7 @@ const compactPages = computed<(number|string)[]>(() => {
                 <template v-else-if="column.key === 'tracking'">
                 <div class="tracking-entry">
                   <TrackingNumber v-if="row.tracking_number && (!canOperate || row.shipment_status === 'shipped')" :value="row.tracking_number" :carrier="row.carrier"/><input v-else v-model="draft(row).tracking_number" :disabled="!canOperate || row.shipment_status === 'shipped' || inlineSaveBusy[row.order_id]" class="tracking-input" placeholder="填写真实 Tracking" @blur="saveTracking(row)" />
-                  <button v-if="canOperate && warehouseKey==='us-moreplus' && ['pending','issued'].includes(view) && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="manual-ship-button" :disabled="!String(row.tracking_number??'').trim() || inlineSaveBusy[row.order_id]" @mousedown.prevent @click="confirmGridPendingShip(row.order_id,String(row.tracking_number??''))">确认发货</button>
+                  <button v-if="canOperate && (warehouseKey==='us-moreplus' || isAmazonRow(row)) && ['pending','issued'].includes(view) && row.shipment_status==='pending' && row.review_status==='approved'" type="button" class="manual-ship-button" :disabled="!String(row.tracking_number??'').trim() || inlineSaveBusy[row.order_id]" @mousedown.prevent @click="confirmGridPendingShip(row.order_id,String(row.tracking_number??''))">确认发货</button>
                   <button v-if="canOperate && warehouseKey === 'us-3sm' && view === 'pending' && row.review_status === 'approved' && row.shipment_status === 'pending'" type="button" class="manual-ship-button" @mousedown.prevent @click="manualShipUsSm(row)">确认发货</button>
                 </div>
                 <small v-if="inlineSaveFeedback[row.order_id]" class="xlwms-note">{{inlineSaveFeedback[row.order_id]}}</small>

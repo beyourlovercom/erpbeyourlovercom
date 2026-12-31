@@ -25,6 +25,7 @@ use App\Modules\Orders\Application\OrderWorkflowStatusProjection;
 use App\Modules\Orders\Infrastructure\Models\Order;
 use App\Modules\Products\Infrastructure\Models\Product;
 use App\Modules\Products\Infrastructure\Models\ProductWarehouseSku;
+use App\Modules\Shell\Application\UserUiPreferenceService;
 use App\Modules\Sync\Application\Contracts\WooCommerceTrackingGateway;
 use App\Modules\Sync\Application\ManualSyncStatus;
 use App\Modules\Sync\Application\SyncOrchestrationService;
@@ -1343,6 +1344,98 @@ final class OverseaWarehouseWorkbenchTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page->where('canOperate', false));
         $this->actingAs($viewer)->get('/logistics/oversea?view=pending')->assertOk()
             ->assertInertia(fn (Assert $page) => $page->where('canOperate', false));
+    }
+
+    public function test_amazon_column_preferences_are_account_and_view_scoped_without_overwriting_legacy_warehouse_layout(): void
+    {
+        config(['order_field_registry.pilot' => true]);
+        $operator = $this->userWith(['logistics.view', 'logistics.operate', 'orders.view']);
+        $viewer = $this->userWith(['logistics.view', 'orders.view']);
+        $this->warehouses();
+        $amazon = Warehouse::query()->where('code', 'US-AMZ')->firstOrFail();
+        $this->orderAt($amazon, '007-AMZ-COLUMNS-UAT');
+        $preferences = app(UserUiPreferenceService::class);
+        $legacyKey = 'grid.logistics.oversea.review.global.v1';
+        $amazonKey = 'grid.logistics.oversea.us-amz.review.global.v1';
+        $legacy = ['version' => 1, 'columns' => [
+            ['colId' => 'dispatch', 'hide' => false], ['colId' => 'oms_order', 'hide' => false], ['colId' => 'of__orders__currency', 'hide' => false],
+        ], 'pinnedLeft' => 1, 'pinnedRight' => 1, 'density' => 'compact', 'pageSize' => 50];
+        $preferences->put($operator, $legacyKey, $legacy);
+        $storedLegacy = $preferences->get($operator, $legacyKey);
+        $this->actingAs($operator)->get('/logistics/oversea/us-amz?view=review')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('gridPreferenceNamespace', $amazonKey)->where('orderFields.selected', []));
+        $this->assertSame($storedLegacy, $preferences->get($operator, $legacyKey));
+        $this->assertNull($preferences->get($operator, $amazonKey));
+        $revision = $this->actingAs($operator)->getJson('/ui/preferences/'.$amazonKey)->assertOk()->json('revision');
+        $amazonLayout = ['version' => 1, 'columns' => [['colId' => 'of__orders__order_date', 'hide' => false]],
+            'pinnedLeft' => 0, 'pinnedRight' => 0, 'fixedLeftIds' => [], 'fixedRightIds' => [], 'density' => 'compact', 'pageSize' => 50];
+        $this->putJson('/ui/preferences/'.$amazonKey, ['value' => $amazonLayout, 'baseRevision' => $revision])->assertOk();
+        $storedAmazonLayout = $preferences->get($operator, $amazonKey);
+        $this->get('/logistics/oversea/us-amz?view=review')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('gridPreferenceNamespace', $amazonKey)
+                ->where('orderFields.selected', ['of__orders__order_date']));
+        $this->get('/logistics/oversea/us-amz?view=pending')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('gridPreferenceNamespace', 'grid.logistics.oversea.us-amz.pending.global.v1')->where('orderFields.selected', []));
+        foreach (['', '/us-ny', '/us-moreplus', '/us-3sm', '/de-tianyun', '/ca'] as $scope) {
+            $this->get('/logistics/oversea'.$scope.'?view=review')->assertOk()
+                ->assertInertia(fn (Assert $page) => $page->where('gridPreferenceNamespace', $legacyKey)
+                    ->where('orderFields.selected', ['of__orders__currency']));
+        }
+        $this->assertSame($storedLegacy, $preferences->get($operator, $legacyKey));
+        $this->actingAs($viewer)->get('/logistics/oversea/us-amz?view=review')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('gridPreferenceNamespace', $amazonKey)->where('orderFields.selected', []));
+        $this->assertNull($preferences->get($viewer, $amazonKey));
+        $this->assertSame($storedAmazonLayout, $preferences->get($operator, $amazonKey));
+    }
+
+    public function test_amazon_manual_warehouse_workbench_reviews_legacy_and_manually_ships_without_stock_or_provider_dispatch(): void
+    {
+        Http::fake();
+        config(['warehouse_final_sku.require_verified_mapping' => true]);
+        $operator = $this->userWith(['logistics.view', 'logistics.operate']);
+        $viewer = $this->userWith(['logistics.view']);
+        $this->warehouses();
+        $amazon = Warehouse::query()->where('code', 'US-AMZ')->firstOrFail();
+        $order = $this->orderAt($amazon, '007-AMZ-MANUAL-UAT');
+        $order->forceFill(['routing_warehouse_code' => 'US-AMZ'])->save();
+        $this->assertDatabaseMissing('oversea_warehouse_reviews', ['order_id' => $order->id]);
+        $this->assertDatabaseMissing('warehouse_inventory', ['warehouse_id' => $amazon->id]);
+        $this->assertDatabaseMissing('product_warehouse_skus', ['warehouse_id' => $amazon->id]);
+        $this->actingAs($viewer)->get('/logistics/oversea/us-amz?view=review')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('warehouseKey', 'us-amz')
+                ->where('warehouse.code', 'US-AMZ')->where('warehouse.label', '亚马逊仓库发货')
+                ->where('rows.data.0.order_id', $order->id)->where('rows.data.0.review_status', 'pending')
+                ->where('canOperate', false)->where('canReview', false));
+        $this->actingAs($operator)->get('/logistics/oversea?view=review')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('rows.data.0.warehouse_code', 'US-AMZ'));
+        $url = "/logistics/oversea/orders/{$order->id}/manual-ship";
+        $this->actingAs($viewer)->post($url, ['tracking_number' => 'AMZ-UAT-TRACKING'])->assertForbidden();
+        $this->actingAs($operator)->post($url, ['tracking_number' => 'AMZ-UAT-TRACKING'])->assertStatus(409);
+        $this->actingAs($operator)->post("/logistics/oversea/orders/{$order->id}/approve")->assertRedirect();
+        $this->assertDatabaseHas('oversea_warehouse_reviews', ['order_id' => $order->id, 'status' => 'approved', 'reviewed_warehouse_id' => $amazon->id]);
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'carrier' => null, 'shipment_status' => 'pending']);
+        $this->actingAs($operator)->get('/logistics/oversea/us-amz?view=pending')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('rows.data.0.order_id', $order->id)->where('canOperate', true));
+        $this->actingAs($operator)->post($url, ['tracking_number' => 'AMZ-UAT-TRACKING'])->assertStatus(422);
+        $this->actingAs($operator)->patchJson("/logistics/oversea/orders/{$order->id}/draft", [
+            'tracking_number' => 'AMZ-UAT-TRACKING', 'confirm_shipped' => true,
+        ])->assertStatus(409);
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'tracking_number' => null, 'shipment_status' => 'pending']);
+
+        $carrier = Carrier::query()->firstOrCreate(['name' => 'USPS'], ['name_en' => 'USPS', 'name_zh' => '美国邮政', 'is_active' => true]);
+        $carrier->services()->firstOrCreate(['service_value' => 'USPS Priority Mail'], ['service_key' => 'amz-uat-priority', 'is_active' => true, 'sort_order' => 1]);
+        $this->actingAs($operator)->patch("/logistics/oversea/orders/{$order->id}/draft", ['carrier' => 'USPS', 'service' => 'USPS Priority Mail'])->assertRedirect();
+        $this->actingAs($operator)->get('/logistics/oversea/us-amz/export')->assertNotFound();
+        $this->actingAs($operator)->post('/logistics/oversea/us-amz/tracking-import/preview')->assertNotFound();
+        $this->actingAs($operator)->post($url, ['tracking_number' => 'AMZ-UAT-TRACKING'])->assertRedirect();
+        $this->assertDatabaseHas('shipments', ['order_id' => $order->id, 'warehouse_id' => $amazon->id, 'shipment_status' => 'shipped', 'tracking_number' => 'AMZ-UAT-TRACKING']);
+        $this->assertDatabaseMissing('inventory_reservations', ['order_id' => $order->id]);
+        $this->assertDatabaseMissing('warehouse_inventory', ['warehouse_id' => $amazon->id]);
+        $this->assertDatabaseMissing('xlwms_dispatch_attempts', ['order_id' => $order->id]);
+        $this->assertDatabaseMissing('shipout_dispatch_attempts', ['order_id' => $order->id]);
+        $this->actingAs($operator)->post($url, ['tracking_number' => 'AMZ-UAT-TRACKING'])->assertStatus(409);
+        Http::assertNothingSent();
     }
 
     public function test_non_oms_overseas_pending_quick_ship_enforces_approval_and_uses_canonical_tracking_handoff(): void

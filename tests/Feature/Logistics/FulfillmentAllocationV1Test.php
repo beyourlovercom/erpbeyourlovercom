@@ -446,7 +446,7 @@ final class FulfillmentAllocationV1Test extends TestCase
         ]);
     }
 
-    public function test_non_review_warehouses_are_not_reclassified_by_allocation(): void
+    public function test_amazon_joins_overseas_review_while_tingon_remains_non_review(): void
     {
         foreach (['TINGON', 'US-AMZ'] as $warehouseCode) {
             [$user, $order] = $this->scenario(1);
@@ -455,8 +455,8 @@ final class FulfillmentAllocationV1Test extends TestCase
             ], null, $user, true);
 
             self::assertSame($warehouseCode, $order->fresh('shipment.warehouse')->shipment?->warehouse?->code);
-            self::assertNull($order->fresh()->workflow_status);
-            self::assertSame(0, (int) $order->fresh()->workflow_revision);
+            self::assertSame($warehouseCode === 'US-AMZ' ? 'pending_review' : null, $order->fresh()->workflow_status);
+            self::assertSame($warehouseCode === 'US-AMZ' ? 1 : 0, (int) $order->fresh()->workflow_revision);
         }
     }
 
@@ -1356,7 +1356,7 @@ final class FulfillmentAllocationV1Test extends TestCase
             self::assertSame($code, $order->fresh()->shipment->warehouse->code);
             self::assertSame($item->product_id, $item->fresh()->product_id);
             self::assertSame('pending', $order->fresh()->shipment->shipment_status);
-            if ($code !== 'FACTORY') {
+            if (! in_array($code, ['FACTORY', 'US-AMZ'], true)) {
                 self::assertNull($item->fresh()->final_sku);
                 self::assertNotEmpty(app(WarehouseFinalSkuResolver::class)->blockers($order->fresh()));
             }

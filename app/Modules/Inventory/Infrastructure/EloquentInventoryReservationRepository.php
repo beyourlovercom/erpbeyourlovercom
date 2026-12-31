@@ -25,7 +25,7 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
     {
         $reservation = InventoryReservation::query()
             ->where('order_id', $orderId)
-            ->where('status', 'reserved')->whereNotIn('warehouse_id', Warehouse::query()->whereIn('code', ExternalWarehouseInventoryPolicy::CODES)->select('id'))
+            ->where('status', 'reserved')->whereNotIn('warehouse_id', Warehouse::query()->whereIn('code', ExternalWarehouseInventoryPolicy::RESERVATION_FREE_CODES)->select('id'))
             ->lockForUpdate()
             ->first();
 
@@ -39,9 +39,9 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
             throw new DomainException('Only pending-shipment orders can reserve inventory.');
         }
 
-        if (ExternalWarehouseInventoryPolicy::warehouse($warehouseId)) {
+        if (ExternalWarehouseInventoryPolicy::reservationFreeWarehouse($warehouseId)) {
             // Explicit no-op; never invent a fake reservation or write stock.
-            return ['id'=>null,'order_id'=>$orderId,'warehouse_id'=>$warehouseId,'status'=>'provider_managed','items'=>[],'idempotent'=>true];
+            return ['id'=>null,'order_id'=>$orderId,'warehouse_id'=>$warehouseId,'status'=>ExternalWarehouseInventoryPolicy::warehouse($warehouseId) ? 'provider_managed' : 'manual_warehouse','items'=>[],'idempotent'=>true];
         }
 
         $items = $order->items()->orderBy('id')->get(['product_id', 'quantity']);
@@ -74,7 +74,7 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
             return $this->snapshot($sameKey->load('items'), true);
         }
 
-        $active = InventoryReservation::query()->where('order_id', $orderId)->where('status', 'reserved')->whereNotIn('warehouse_id', Warehouse::query()->whereIn('code', ExternalWarehouseInventoryPolicy::CODES)->select('id'))->lockForUpdate()->first();
+        $active = InventoryReservation::query()->where('order_id', $orderId)->where('status', 'reserved')->whereNotIn('warehouse_id', Warehouse::query()->whereIn('code', ExternalWarehouseInventoryPolicy::RESERVATION_FREE_CODES)->select('id'))->lockForUpdate()->first();
         if ($active) {
             if ((int) $active->warehouse_id === $warehouseId && hash_equals((string) $active->payload_hash, $payloadHash)) {
                 return $this->snapshot($active->load('items'), true);
@@ -147,7 +147,7 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
     public function release(int $reservationId, ?int $actorUserId, string $reason): array
     {
         $reservation = $this->locked($reservationId);
-        if (ExternalWarehouseInventoryPolicy::warehouse((int)$reservation->warehouse_id)) return $this->snapshot($reservation,true);
+        if (ExternalWarehouseInventoryPolicy::reservationFreeWarehouse((int)$reservation->warehouse_id)) return $this->snapshot($reservation,true);
         if ($reservation->status === 'released') {
             return $this->snapshot($reservation, true);
         }
@@ -164,7 +164,7 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
     public function commit(int $reservationId, ?int $actorUserId): array
     {
         $reservation = $this->locked($reservationId);
-        if (ExternalWarehouseInventoryPolicy::warehouse((int)$reservation->warehouse_id)) return $this->snapshot($reservation,true);
+        if (ExternalWarehouseInventoryPolicy::reservationFreeWarehouse((int)$reservation->warehouse_id)) return $this->snapshot($reservation,true);
         if ($reservation->status === 'committed') {
             return $this->snapshot($reservation, true);
         }
@@ -199,7 +199,7 @@ final class EloquentInventoryReservationRepository implements InventoryReservati
     public function expire(int $reservationId, ?int $actorUserId): array
     {
         $reservation = $this->locked($reservationId);
-        if (ExternalWarehouseInventoryPolicy::warehouse((int)$reservation->warehouse_id)) return $this->snapshot($reservation,true);
+        if (ExternalWarehouseInventoryPolicy::reservationFreeWarehouse((int)$reservation->warehouse_id)) return $this->snapshot($reservation,true);
         if ($reservation->status === 'expired') {
             return $this->snapshot($reservation, true);
         }
