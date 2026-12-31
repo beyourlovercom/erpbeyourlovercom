@@ -145,6 +145,17 @@ final class InventoryWarehouseBillImportP4Test extends TestCase
         self::assertDatabaseCount('warehouse_bill_import_batches',0);
         try{$sync->apply($actor,'US-LA','2026-07',$v['id'],str_repeat('a',64));self::fail('stale accepted');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(409,$e->getStatusCode());}
         self::assertDatabaseCount('warehouse_bill_import_batches',0);
+        // Inject a failure after original approval and import but before the receipt.
+        if(\DB::connection()->getDriverName()==='sqlite'){
+            \DB::unprepared("CREATE TRIGGER fixture_receipt_abort BEFORE INSERT ON warehouse_approved_freight_receipts BEGIN SELECT RAISE(ABORT, 'fixture_receipt_abort'); END");
+            try{$sync->apply($actor,'US-LA','2026-07',$v['id'],$p['plan_checksum']);self::fail('write failure must roll back');}
+            catch(\Illuminate\Database\QueryException $e){self::assertStringContainsString('fixture_receipt_abort',$e->getMessage());}
+            finally{\DB::unprepared('DROP TRIGGER fixture_receipt_abort');}
+            $this->assertDatabaseCount('warehouse_bill_import_batches',0);$this->assertDatabaseCount('warehouse_bill_import_rows',0);
+            $this->assertDatabaseCount('warehouse_cost_entries',0);$this->assertDatabaseCount('shipment_carrier_billing',0);
+            $this->assertDatabaseHas('warehouse_monthly_bill_versions',['id'=>$v['id'],'approved_at'=>null]);
+            $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'last_mile_cost','amount'=>7,'status'=>'estimated']);
+        }
         $r=$sync->apply($actor,'US-LA','2026-07',$v['id'],$p['plan_checksum']);
         self::assertSame(1,$r['receipts']);self::assertSame(1,$r['order_costs']);self::assertSame(1,$r['shipment_billing']);
         $this->assertDatabaseCount('warehouse_bill_import_rows',4);$this->assertDatabaseCount('warehouse_cost_entries',3);$this->assertDatabaseCount('warehouse_approved_freight_receipts',1);
