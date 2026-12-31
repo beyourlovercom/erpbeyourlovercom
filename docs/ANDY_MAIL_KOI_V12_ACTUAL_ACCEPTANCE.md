@@ -63,21 +63,21 @@ Classification is deliberately conservative: **R** means the named real operatio
 | 04 | Unread count | P | Actual 122/14 source counts and visible 141–142 count at separate moments; complete totals during Support contention cannot be claimed. |
 | 05 | Frozen unread membership | P | Actual exact 122 source IDs and 50/50/22 pages; synthetic new-arrival exclusion/exit semantics; full actual visit-exit coverage outstanding. |
 | 06 | Tencent bidirectional read state | S | Existing contract/synthetic fence; exact M01 real reversible flag fixture not executed. |
-| 07 | Inbox/Sent/Drafts and folders | P | Actual Inbox/Sent and D01 canonical draft; full folder/native actor matrix not verified. |
-| 08 | Cross-folder search | P | Actual all-mail/Sent 43794 search, Support Sent zero originals; exact content/index and all-role workflow incomplete. |
+| 07 | Inbox/Sent/Drafts and folders | P | Actual native Owner unread/all/Sent folders and D01 canonical draft; full folder/native actor matrix not verified. |
+| 08 | Cross-folder search | P | Actual all-mail/Sent 43794 and real Owner exact M01 Sent search result1 with original body; full exact content/index and all-role workflow incomplete. |
 | 09 | Pagination/status filter | P | Actual frozen 50/50/22 and Sent list; all status filters not demonstrated on actual mail. |
 | 10 | Reply/forward indicator | S | Native projection/synthetic test; actual M02/M05 sends not completed. |
 | 11 | Pending/failure/unknown indicator | P | Actual M02 durable uncertain intent, zero provider jobs; native visual/role full matrix outstanding. |
 | 12 | Ticket indicator | S | Synthetic marker; actual existing-ticket indicator not exercised. |
-| 13 | RFC thread waterfall | S | Compiled synthetic thread evidence only. |
+| 13 | RFC thread waterfall | P | Actual existing Owner Koi session exact M01 Sent rendered RFC precise conversation count1 and current original; multiple genuine RFC historical originals still unverified. |
 | 14 | Historical card open/collapse | S | Compiled synthetic browser evidence only. |
-| 15 | Same-customer full incoming/outgoing | S | Synthetic/source relation evidence only. |
-| 16 | Default customer email/contact switch | P | Actual structured customer email surface exercised for copy; full default recommendation and multi-contact switch not established. |
-| 17 | Original HTML | P | Actual authorized original body returned, M01 canonical source/raster proof; full native fidelity for all actors not established. |
+| 15 | Same-customer full incoming/outgoing | P | Actual native M01 Sent displays independent customer correspondence panel; exact customer dropdown available. Full same-customer incoming/outgoing and history selection not demonstrated. |
+| 16 | Default customer email/contact switch | P | Actual native M01 customer dropdown shows one approved Support address; structured customer email copy previously passed. Multi-contact switch/default recommendation not fully established. |
+| 17 | Original HTML | P | Actual authorized M01 native body and trace visibly rendered with both attachment filenames, canonical source/raster proof; full native fidelity for all actors not established. |
 | 18 | Safe explicit remote images | S | Isolated helper/browser tests, actual public dedicated host/TLS/CORS not installed or verified. |
 | 19 | Existing 48-hour cache | P | Existing canonical Support encrypted hot-cache retained; actual body reads shown, full live TTL/revocation coverage not established. |
 | 20 | Fast body reuse | R | Actual dedicated 007 already-read A/B/A cached first-body paint 48 ms; fresh authority revalidation retained, not a zero-network claim. |
-| 21 | Three-minute silent refresh | P | Actual recovery seen; transient Support transport 503 prevented uninterrupted actual acceptance. |
+| 21 | Three-minute silent refresh | R | Actual existing Owner native visible session: natural three-minute accounts/status/list/exact search all200; retained M01 exact selected body/attachments with no indefinite verify placeholder. Earlier transient recovery and current independent all-detail503 remain separately reported, not zero-network claim. |
 | 22 | Manual Inbox/Sent sync | P | Owner exact authorized S-ANDY Inbox and Sent performed once each; Vita Inbox fixture not executed, no extra sync. |
 | 23 | Sync status, failure and readback | P | Actual scoped sync acceptance/ledger, natural provider health; complete per-folder native UI/unknown scenario not verified. |
 | 24 | Compose new mail | P | Actual authorized M01 canonical submission once, not an independent complete native UI compose click. |
@@ -119,7 +119,7 @@ Classification is deliberately conservative: **R** means the named real operatio
 
 
 ## Concentrated real acceptance waves (not new feature scope)
-Current count: **R4 / P28 / S19**, U0. Only #29 was upgraded S→P after the actual draft above; neither actual receipt nor any additional full gate is inferred. Exact current production candidate runtime remains cfed0050/19 required CI passed; this receipt-only edit changes no application code.
+Current count: **R5 / P29 / S17**, U0. #29 S→P after actual draft above; #13/#15 S→P and #21 P→R after real native Owner R1 session below. No M05 receipt or other role acceptance inferred. Exact current production candidate runtime remains cfed0050/19 required CI passed; this receipt-only edit changes no application code.
 
 One short existing-profile, route-scoped 007 session per role where possible, with independent deadline/rollback: no global cookie changes, no touching unrelated tabs or real unread items. Existing authorized session must be verified server-side before any action. If no safe currently foreground profile, do not force it. The goal is a few grouped real browser journeys rather than a separate canary per item:
 
@@ -128,3 +128,11 @@ One short existing-profile, route-scoped 007 session per role where possible, wi
 - **Greta + Owner exact fixtures**: genuine Greta role must be authenticated, exact M03 internal once; owner M04 true reply-all only after exact actual M03 original verified, exact intended recipients. Conditional M06 only if independently needed and fully approved. No new actor/SMTP scope or retries. Distinguish actual native UI from canonical fixture route and accepted vs recipient vs archive. M02 stays uncertain and is never replayed.
 - **Independent image host**: existing authorized CF administrative session required to inspect exact zone and precise new CNAME creation/deletion and rollback. Separate root lock, only previously approved host, no dynamic server-side fetch or arbitrary public application. Actual browser explicit-click/no-header/no-mail-data/CORS denial and TLS/route readback; ordinary mail CSP and existing cookie unaffected. No changes to MX/other DNS.
 - **Formal readiness**: actual per-item evidence manifest first, exact current main/live and final CI, preserve legacy fallback, independently verified rollback and no other concurrent release. No complete 51 PASS without actual coverage or explicitly owner-approved narrow exception.
+
+
+### R1 grouped actual native Owner read-only test, 2026-12-31 11:02–11:06 CST
+Existing 007 pink Koi profile, explicit same existing browser/new purpose tab 11→12, real actor1 verified directly from canonical already-present host-only native cookie (server-side only, no credential copy/printing, no ERP re-login). Prefix-only temporary route, no ordinary auth-cookie replacement or renewal and no grant DELETE. Actual 27 candidate API requests all GET: 26 HTTP200, one503; independent MySQL READ ONLY and shared authority mutating writes0.
+- Owner authorized mailbox accounts2; unread complete both sources first visible50/13.30s then50/6.21s; all50/7.71s; Sent50/4.09s. Exact approved M01 Sent browser query result1/6.61s, detail exact read Sent200/3.19s, body and trace, both PNG/TXT attachment names visibly present, RFC precise count1/current original and separate customer correspondence panel. Real dropdown expanded with one approved Support address. No multi-contact or historical nonempty thread fixture; no actual attachment file download/preview invoked because exact target control not unambiguous. Previous other exact Sent detail200/3.07s.
+- Genuine natural three-minute refresh accounts200, two sync status GET200, list50/7.02s, exact search1/4.98s. Selected M01 trace and attachment metadata remain visible, no permanent verification placeholder and no mark/read/send or sync mutation. This verifies the named real silent refresh operation; actual cold list latency and one transient detail failure remain outstanding.
+- Independent all-view automatic detail GET503: Support signed settings transport error 2011.0ms without HTTP response, not established archive_busy/authority failure; no body and no state mutation. Subsequent Sent/refresh recovered. Contacts control automation not unambiguous; stopped. R1 grouped batch is **partial overall**, not complete.
+- Exact explicit rollback UTC03:06:23, original nginx SHA eb42c4259d73cc74680b52c833607440f8fcaa21b9a68d2d7abd00157f98d85e, same master743, deadline removed and watcher done, private endpoints404, current production pointer unchanged, public ERP/up200, legacy302, Koi200, anonym accounts401. M05 draft untouched; no actual mail receipt/new fixture write.
