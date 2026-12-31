@@ -18,7 +18,7 @@ final class BillingManagerFeePreview
         if($version->format!=='xlsx')return $base+['status'=>'manual','reason'=>'FORMAT_REQUIRES_MANUAL_REVIEW'];
         $path=Storage::disk('billing_originals')->path($version->storage_path);
         try{
-            $this->validator->inspect(new UploadedFile($path,'archived.xlsx',null,null,true));
+            $this->validator->inspect(new UploadedFile($path,'archived.xlsx',null,null,true),$w->code==='US-LA');
         }catch(ValidationException){
             return $base+['status'=>'manual','reason'=>'WORKBOOK_REQUIRES_MANUAL_REVIEW'];
         }
