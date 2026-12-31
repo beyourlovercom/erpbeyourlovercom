@@ -79,6 +79,37 @@ final class WarehouseBillImportService
             !filter_var(getenv('ERP_DOMESTIC_B007_BILL_IMPORT_PRODUCTION_APPLY_ENABLED')?:'false',FILTER_VALIDATE_BOOL)) {
             throw new RuntimeException('domestic_b007_production_bill_import_disabled');
         }
+
+        return $this->writePreview($preview,$warehouse,$actor,$strictInvoice);
+    }
+
+    /** Current approved Billing Manager original only; never re-enable legacy writers. */
+    public function applyApprovedCurrent(Warehouse $warehouse,string $month,int $versionId,string $source,string $plan,Authenticatable $actor):array
+    {
+        $provider=match($warehouse->code){'US-LA'=>'moreplus','US-NY'=>'speeda-us-ny',default=>null};
+        if(!$provider||!config('billing_manager.enabled')||!config('billing_manager.finance_enabled')||
+           !$actor->is_active||!$actor->can('billing.review')||!$actor->can('accounting.view')||!$actor->can('analysis.view')||
+           !preg_match('/^2026-(0[1-9]|1[0-2])$/D',$month))throw new RuntimeException('approved_bill_import_scope_denied');
+        return DB::transaction(function()use($warehouse,$month,$versionId,$source,$plan,$actor,$provider){
+            $archive=app(\App\Modules\Finance\Application\BillingManagerArchive::class);
+            Warehouse::query()->whereKey($warehouse->id)->lockForUpdate()->firstOrFail();
+            $slot=DB::table('warehouse_monthly_bills')->where('warehouse_id',$warehouse->id)->where('settlement_month',$month.'-01')->lockForUpdate()->first();
+            if(!$slot||(int)$slot->current_version_id!==$versionId)throw new RuntimeException('approved_bill_import_stale_version');
+            $v=$archive->version($slot,$versionId);$archive->verify($v);
+            if(!$v->approved_at||!$v->approved_by||$v->currency!=='USD'||!hash_equals($v->sha256,$source))throw new RuntimeException('approved_bill_import_unapproved');
+            $path=\Illuminate\Support\Facades\Storage::disk('billing_originals')->path($v->storage_path);
+            // Strict provider reader reads cached XML values, never external workbook links or formulas.
+            app(\App\Modules\Finance\Application\BillingOriginalValidator::class)->inspect(new \Illuminate\Http\UploadedFile($path,'archived.xlsx',null,null,true),$provider==='moreplus');
+            $preview=$this->preview($path,$warehouse,$provider);
+            $period=$preview['periods']['shipping']??null;
+            if(!$period||substr($period['start'],0,7)!==$month||substr($period['end'],0,7)!==$month||!hash_equals($source,$preview['source_checksum'])||!hash_equals($plan,$preview['plan_checksum']))throw new RuntimeException('approved_bill_import_preflight_mismatch');
+            $preview['original_filename']=$v->original_name;
+            return $this->writePreview($preview,$warehouse,$actor,true);
+        },3);
+    }
+
+    private function writePreview(array $preview,Warehouse $warehouse,?Authenticatable $actor,bool $strictInvoice):array
+    {
         if ($preview['already_applied']) return [...$preview, 'mode'=>'apply'];
 
         return DB::transaction(function () use ($preview, $warehouse, $actor, $strictInvoice): array {

@@ -126,6 +126,59 @@ final class InventoryWarehouseBillImportP4Test extends TestCase
         $this->actingAs($viewer)->post('/inventory/us-la/costs/import/preview',['bill'=>$upload2])->assertForbidden();
     }
 
+    public function test_current_approved_invoice_freight_archives_full_bill_and_posts_once_without_touching_shipment():void
+    {
+        Storage::fake('billing_originals');config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+        $w=Warehouse::query()->where('code','US-LA')->firstOrFail();$actor=$this->userWith(['billing.review','accounting.view','analysis.view']);
+        $actor=\App\Models\User::findOrFail($actor->id);
+        $order=\App\Modules\Orders\Infrastructure\Models\Order::create(['internal_order_number'=>'FREIGHT-TEST','erp_order_id'=>'C123-007','source_type'=>'manual','order_kind'=>'customer','order_status'=>'pending_shipment','order_date'=>'2026-07-10','currency'=>'USD']);
+        $order->financials()->create(['currency'=>'USD','provider_order_total'=>'100.00']);
+        $order->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'pending','tracking_number'=>'TRACK-S']);
+        $order->costEntries()->create(['cost_type'=>'last_mile_cost','amount'=>'7.00','currency'=>'USD','status'=>'estimated','provenance'=>'estimated_reference','source_reference'=>'fixture-estimate']);
+        $order->costEntries()->create(['cost_type'=>'overseas_handling_cost','amount'=>'2.00','currency'=>'USD','status'=>'confirmed','provenance'=>'confirmed_manual','source_reference'=>'fixture-manual']);
+        $file=$this->xlsx();$z=new ZipArchive;$z->open($file);$z->addFromString('xl/externalLinks/externalLink1.xml','<externalLink/>');$z->close();
+        $archive=app(\App\Modules\Finance\Application\BillingManagerArchive::class);
+        $v=$archive->upload($w,'2026-07',new UploadedFile($file,'bill.xlsx',null,null,true),['generation'=>0,'request_id'=>(string)\Illuminate\Support\Str::uuid(),'currency'=>'USD'],$actor,manualArchive:true);
+        $sync=app(\App\Modules\Finance\Application\BillingManagerApprovedFreightSync::class);
+        $p=$sync->preview($actor,'US-LA','2026-07',$v['id']);
+        self::assertSame(1,$p['summary']['ready']['rows']);self::assertSame(1,$p['summary']['ready']['order_posts']);self::assertSame('10.0000',$p['summary']['ready']['native']);
+        self::assertDatabaseCount('warehouse_bill_import_batches',0);
+        try{$sync->apply($actor,'US-LA','2026-07',$v['id'],str_repeat('a',64));self::fail('stale accepted');}catch(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e){self::assertSame(409,$e->getStatusCode());}
+        self::assertDatabaseCount('warehouse_bill_import_batches',0);
+        $r=$sync->apply($actor,'US-LA','2026-07',$v['id'],$p['plan_checksum']);
+        self::assertSame(1,$r['receipts']);self::assertSame(1,$r['order_costs']);self::assertSame(1,$r['shipment_billing']);
+        $this->assertDatabaseCount('warehouse_bill_import_rows',4);$this->assertDatabaseCount('warehouse_cost_entries',3);$this->assertDatabaseCount('warehouse_approved_freight_receipts',1);
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'last_mile_cost','amount'=>10,'provenance'=>'provider_import','status'=>'confirmed']);
+        $this->assertDatabaseHas('order_cost_entries',['order_id'=>$order->id,'cost_type'=>'overseas_handling_cost','amount'=>2,'provenance'=>'confirmed_manual']);
+        $this->assertDatabaseHas('shipments',['order_id'=>$order->id,'shipment_status'=>'pending','tracking_number'=>'TRACK-S']);
+        $this->assertDatabaseCount('shipment_overseas_handling_billing',0);
+        $again=$sync->preview($actor,'US-LA','2026-07',$v['id']);self::assertSame(1,$again['summary']['skip']['rows']);
+        $replay=$sync->apply($actor,'US-LA','2026-07',$v['id'],$again['plan_checksum']);self::assertSame(0,$replay['receipts']);
+        $this->assertDatabaseCount('warehouse_approved_freight_receipts',1);
+    }
+
+    public function test_exact_committed_archive_without_tracking_posts_order_only_and_does_not_fabricate_shipments():void
+    {
+        Storage::fake('billing_originals');config(['billing_manager.enabled'=>true,'billing_manager.finance_enabled'=>true]);
+        $w=Warehouse::query()->where('code','US-LA')->firstOrFail();$actor=\App\Models\User::findOrFail($this->userWith(['billing.review','accounting.view','analysis.view'])->id);
+        $order=\App\Modules\Orders\Infrastructure\Models\Order::create(['internal_order_number'=>'ARCHIVE-FREIGHT','erp_order_id'=>'C2','source_type'=>'manual','order_kind'=>'customer','order_status'=>'pending_shipment','order_date'=>'2026-07-10','currency'=>'USD']);
+        $order->financials()->create(['currency'=>'USD','provider_order_total'=>'100.00']);
+        $order->shipment()->create(['warehouse_id'=>$w->id,'shipment_status'=>'pending','tracking_number'=>null]);
+        $bid=\DB::table('logistics_legacy_archive_batches')->insertGetId(['filename'=>'fixture','source_sha256'=>str_repeat('b',64),'manifest_sha256'=>str_repeat('c',64),'state'=>'committed','row_count'=>1]);
+        $rid=\DB::table('logistics_legacy_archive_rows')->insertGetId(['batch_id'=>$bid,'source_row_number'=>1,'source_order_no'=>'C2','source_tracking_raw'=>'TRACK-S','source_warehouse_raw'=>'美东仓','source_status_raw'=>'2.2 Shared 已经通知单号','evidence_hash'=>str_repeat('d',64),'match_kind'=>'unmatched']);
+        $file=$this->xlsx();$z=new ZipArchive;$z->open($file);$xml=$z->getFromName('xl/worksheets/sheet2.xml');$z->addFromString('xl/worksheets/sheet2.xml',str_replace('TRACK-P','TRACK-S',$xml));$z->close();
+        $archive=app(\App\Modules\Finance\Application\BillingManagerArchive::class);
+        $v=$archive->upload($w,'2026-07',new UploadedFile($file,'bill.xlsx',null,null,true),['generation'=>0,'request_id'=>(string)\Illuminate\Support\Str::uuid(),'currency'=>'USD'],$actor,manualArchive:true);
+        $sync=app(\App\Modules\Finance\Application\BillingManagerApprovedFreightSync::class);
+        $blocked=$sync->preview($actor,'US-LA','2026-07',$v['id']);self::assertSame(1,$blocked['summary']['review']['rows']);
+        \DB::table('logistics_legacy_archive_rows')->where('id',$rid)->update(['source_warehouse_raw'=>'USA 美西仓']);
+        $p=$sync->preview($actor,'US-LA','2026-07',$v['id']);self::assertSame(1,$p['summary']['ready']['order_posts']);
+        $r=$sync->apply($actor,'US-LA','2026-07',$v['id'],$p['plan_checksum']);self::assertSame(1,$r['order_costs']);self::assertSame(0,$r['shipment_billing']);
+        $this->assertDatabaseHas('warehouse_approved_freight_receipts',['archive_row_id'=>$rid,'order_id'=>$order->id,'shipment_id'=>null]);
+        $this->assertDatabaseHas('shipments',['order_id'=>$order->id,'shipment_status'=>'pending','tracking_number'=>null]);
+        $this->assertDatabaseCount('shipment_carrier_billing',0);
+    }
+
     private function userWith(array $permissions): User
     {
         $user=User::factory()->create(['is_active'=>true]);$role=Role::create(['key'=>'warehouse-bill-'.uniqid(),'label'=>'Warehouse Bill Test']);
