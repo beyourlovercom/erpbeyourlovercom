@@ -221,7 +221,7 @@ final class ShippingEmailCenterTest extends TestCase
         $shipment = $order->shipment()->first();
         $old = ShippingNoticeSnapshot::forShipment($shipment);
         app(AuditRecorder::class)->record(AuditActor::system(AuditSource::InternalSystem), 'shipment.reshipped', Shipment::class, $shipment->id,
-            ['tracking_number' => $shipment->tracking_number, 'shipped_at' => now()->toIso8601String(), 'shipment_status' => 'exception'], ['tracking_number' => null, 'shipment_status' => 'pending'], 'fixture physical reship');
+            ['tracking_number' => $shipment->tracking_number, 'shipped_at' => now()->toIso8601String(), 'shipment_status' => 'exception'], ['tracking_number' => null, 'shipment_status' => 'pending'], 'fixture_physical_reship');
         $shipment->update(['tracking_number' => '9400111899567777777777']);
         $new = ShippingNoticeSnapshot::forShipment($shipment->fresh());
         self::assertNotSame($old['package_instance'], $new['package_instance']);
