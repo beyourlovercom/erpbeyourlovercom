@@ -61,6 +61,12 @@ final class VitaMailScopedGatewayTest extends TestCase
         $this->assertSame('18', json_decode($g->gateway($req('/vita/api/auth/me', 'GET', [], $scoped))->getContent(), true)['user']['id']);
         $this->assertSame(404, $g->gateway($req('/api/auth/me', 'GET', [], $scoped))->getStatusCode());
         $this->assertSame(404, $g->gateway($req('/vita/api/auth/login', 'POST', [], $scoped))->getStatusCode());
+        $this->assertSame(403,$g->gateway($req('/vita/api/vita-local-sent','GET',[],$scoped))->getStatusCode());
+        config(['mail-native.vita_local_sent_enabled'=>true]);
+        $this->assertSame(401,$g->gateway($req('/vita/api/vita-local-sent','GET',[],[MailNativeSession::COOKIE=>$ordinary]))->getStatusCode());
+        $this->assertSame(403,$g->gateway($req('/vita/api/vita-local-sent','POST',[],$scoped))->getStatusCode());
+        $this->assertSame(422,$g->gateway($req('/vita/api/vita-local-sent?offset=xyz','GET',[],$scoped))->getStatusCode());
+        $this->assertSame(403,$normal->gateway($req('/api/vita-local-sent','GET',[],[MailNativeSession::COOKIE=>$ordinary]))->getStatusCode());
         $logout = $g->gateway($req('/vita/api/auth/logout', 'POST', [], $scoped));
         $this->assertSame(200, $logout->getStatusCode());
         $this->assertSame(VitaMailGatewayController::COOKIE, $logout->headers->getCookies()[0]->getName());

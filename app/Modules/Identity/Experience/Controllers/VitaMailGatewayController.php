@@ -136,6 +136,27 @@ final class VitaMailGatewayController
 
             return response()->json(['ok' => true], 200, $this->headers())->withCookie($this->cookie('', -3600));
         }
+        if ($path === '/api/vita-local-sent' || preg_match('#\A/api/vita-local-sent/([a-f0-9]{32})\z#D',$path,$localMatch)) {
+            if ($request->method() !== 'GET' || config('mail-native.vita_local_sent_enabled') !== true || strlen($request->getContent()) !== 0) {
+                return $this->deny(403);
+            }
+            $actor=$this->sessions->verified($grant);
+            if (!$this->allowed($actor))return $this->deny(401);
+            $mailbox=SupportTriageAccess::mailbox();
+            if (!is_string($mailbox)||!preg_match('/^[a-f0-9]{32}$/D',$mailbox))return $this->deny(503);
+            $query=[];parse_str((string)parse_url($inner,PHP_URL_QUERY),$query);
+            if (isset($localMatch[1])) {
+                if ($query!==[])return $this->deny(422);
+                $input=['job'=>$localMatch[1]];
+            } else {
+                if (array_diff(array_keys($query),['q','offset','limit']) || !is_string($query['q']??'')
+                    || mb_strlen($query['q']??'')>200 || !is_string($query['offset']??'0') || !preg_match('/^[0-9]{1,3}$/D',$query['offset']??'0')
+                    || !is_string($query['limit']??'20') || !preg_match('/^[0-9]{1,2}$/D',$query['limit']??'20'))return $this->deny(422);
+                $input=['query'=>$query['q']??'','offset'=>(int)($query['offset']??0),'limit'=>(int)($query['limit']??20)];
+            }
+            $result=app(\App\Modules\Identity\Application\VitaSupportOutbox::class)->call($actor,$mailbox,'GET',localSent:$input);
+            return $result['status']===200?response()->json($result['data'],200,$this->headers()):$this->deny(in_array($result['status'],[401,403,404,422,503],true)?$result['status']:503);
+        }
         $request->server->set('ANDY_MAIL_ORIGINAL_URI', $inner);
         $request->cookies->set(MailNativeSession::COOKIE, $grant);
 

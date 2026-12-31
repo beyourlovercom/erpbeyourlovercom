@@ -22,7 +22,7 @@ final class VitaSupportOutbox
         return $this->call($actor, $mailbox, 'GET')['status'] === 200;
     }
 
-    public function call(User $actor, string $mailbox, string $method, ?string $job = null, array $data = [], ?string $forwardSource = null, ?array $operation = null): array
+    public function call(User $actor, string $mailbox, string $method, ?string $job = null, array $data = [], ?string $forwardSource = null, ?array $operation = null, ?array $localSent = null): array
     {
         if (! $this->applies($actor, $mailbox) || ! in_array($method, ['GET', 'POST'], true)
             || ($job !== null && ($method !== 'GET' || ! preg_match('/^[a-f0-9]{32}$/D', $job)))
@@ -30,6 +30,10 @@ final class VitaSupportOutbox
             || ($operation !== null && ($method !== 'GET' || $job !== null))
             || ($method === 'GET' && $data !== []) || ($method === 'POST' && ! $this->composeFields($data))) {
             return ['status' => 403, 'data' => []];
+        }
+        if ($localSent !== null && ($method !== 'GET' || $job !== null || $operation !== null || $forwardSource !== null
+            || (string)$actor->getAuthIdentifier() !== '18' || config('mail-native.vita_local_sent_enabled') !== true)) {
+            return ['status'=>403,'data'=>[]];
         }
         if ($forwardSource !== null) {
             $source=app(MailCenterSettingsGateway::class)->call($actor,'GET','/v1/mailboxes/'.$mailbox.'/messages/'.$forwardSource);
@@ -67,6 +71,11 @@ final class VitaSupportOutbox
             return ['status' => $response->status(), 'data' => $response->json()];
         };
         try {
+            // Local Sent carries a distinct original identity and never observes or
+            // mutates operation receipts. Only the scoped Vita gateway may call it.
+            if ($localSent !== null) {
+                return $this->localSentRead($send,$path,$localSent);
+            }
             $list = $send('GET', $path);
             $body = $list['data'];
             if ($list['status'] !== 200 || ! is_array($body) || ($body['capabilities']['send'] ?? false) !== true
@@ -174,6 +183,47 @@ final class VitaSupportOutbox
         } catch (Throwable) {
             return ['status' => 503, 'data' => []];
         }
+    }
+
+    /** Non-network signature transport is injected by call(); no new sender. */
+    private function localSentRead(callable $send,string $path,array $request): array
+    {
+        if (array_keys($request) === ['job'] && is_string($request['job']) && preg_match('/^[a-f0-9]{32}$/D',$request['job'])) {
+            $result=$send('GET',$path.'/local-sent/'.$request['job']);
+            if($result['status']!==200)return ['status'=>$result['status'],'data'=>[]];
+            $row=$result['data'];
+            if(!$this->localSentRow($row)||$row['id']!==$request['job'])return ['status'=>503,'data'=>[]];
+            return ['status'=>200,'data'=>$row];
+        }
+        if (array_keys($request)!==['query','offset','limit'] || !is_string($request['query']) || mb_strlen($request['query'])>200
+            || !is_int($request['offset']) || $request['offset']<0 || $request['offset']>500
+            || !is_int($request['limit']) || $request['limit']<1 || $request['limit']>50) {
+            return ['status'=>422,'data'=>[]];
+        }
+        $result=$send('POST',$path.'/local-sent/search',$request);
+        if($result['status']!==200)return ['status'=>$result['status'],'data'=>[]];
+        $data=$result['data'];
+        if(!is_array($data)||($data['source']??null)!=='vita_local_sent'||!is_array($data['items']??null)||!array_is_list($data['items'])
+            ||count($data['items'])>$request['limit']||!is_int($data['total']??null)||$data['total']<0||$data['total']>500
+            ||!array_key_exists('next',$data)||($data['next']!==null&&(!is_int($data['next'])||$data['next']!==$request['offset']+$request['limit']))) {
+            return ['status'=>503,'data'=>[]];
+        }
+        $ids=[];
+        foreach($data['items'] as $row){
+            if(!$this->localSentRow($row)||isset($ids[$row['id']])||isset($row['body_html'])||isset($row['text']))return ['status'=>503,'data'=>[]];
+            $ids[$row['id']]=true;
+        }
+        return ['status'=>200,'data'=>$data];
+    }
+
+    private function localSentRow(mixed $row): bool
+    {
+        return is_array($row)&&is_string($row['id']??null)&&preg_match('/^[a-f0-9]{32}$/D',$row['id'])
+            &&($row['original_source']??null)==='vita_local_sent'&&($row['folder']??null)==='local_sent'
+            &&($row['message_id']??null)==='<'.$row['id'].'@beyourlover.com>'
+            &&($row['from']??null)===self::ADDRESS&&is_int($row['accepted_at']??null)&&$row['accepted_at']>0
+            &&($row['sort_at']??null)===$row['accepted_at']&&($row['unread']??null)===false
+            &&!array_key_exists('uid',$row)&&!array_key_exists('uidvalidity',$row);
     }
 
     private function captureReplyEvidence(callable $capture): void
