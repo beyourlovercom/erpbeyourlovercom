@@ -112,6 +112,11 @@ final class ShippingNoticeSnapshot
         $data['package_instance'] = hash_hmac('sha256', $shipment->id.'|'.$generation, $key);
         $data['package_key'] = hash_hmac('sha256', $rootId.'|'.strtoupper($tracking), $key);
 
+        // Append scope classification after the legacy package fingerprint so
+        // existing receipt identity hashes remain unchanged.
+        $data['order_type'] = $root->order_kind->value;
+        $data['logistics_channel'] = ShippingNoticeScope::channel($carrier, $tracking);
+
         return $data;
     }
 

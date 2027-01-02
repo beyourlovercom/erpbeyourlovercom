@@ -73,6 +73,7 @@ final class DomesticInlineTrackingTest extends TestCase
         $order->address()->update(['email' => 'synthetic@example.test']);
         config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.verified_senders'=>['shipping@beyourlover.com'], 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
         $center = app(ShippingEmailCenter::class);
+        $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => false, 'scope_rules' => ['customer' => ['4px'], 'kol_fulfillment' => []]], $actor->id);
         $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => true], $actor->id);
         $this->actingAs($actor)->post('/logistics/china/orders/'.$order->id.'/tracking-draft', ['tracking_number' => '4PX0123456789'])->assertRedirect();
         self::assertSame('pending', $order->fresh()->shipment->shipment_status);
@@ -92,6 +93,7 @@ final class DomesticInlineTrackingTest extends TestCase
         $this->actingAs($actor)->post('/logistics/china/orders/'.$order->id.'/tracking-draft', ['tracking_number' => '4PX0123456789'])->assertRedirect();
         config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.verified_senders'=>['shipping@beyourlover.com'], 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
         $center = app(ShippingEmailCenter::class);
+        $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => false, 'scope_rules' => ['customer' => ['4px'], 'kol_fulfillment' => []]], $actor->id);
         $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => true], $actor->id);
         $this->post('/logistics/china/orders/'.$order->id.'/quick-ship', ['tracking_number' => '4PX0123456789'])->assertRedirect();
         self::assertSame('shipped', $order->fresh()->shipment->shipment_status);

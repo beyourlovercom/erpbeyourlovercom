@@ -40,9 +40,11 @@ final class ShippingEmailCenter
         $template = $row?->template_id ? DB::table('shipping_email_templates')->where('id', $row->template_id)->first() : null;
 
         $sender = (string) ($row?->sender ?? ShippingSenderDirectory::DEFAULT);
+        $scope = ShippingNoticeScope::fromStorage($row?->scope_rules ?? null);
 
         return ['enabled' => (bool) ($row?->enabled ?? false), 'runtime_ready' => self::runtimeReady($sender),
             'sender' => $sender, 'sender_choices' => app(ShippingSenderDirectory::class)->choices($actor, $sender),
+            'scope_rules' => $scope, 'scope_channels' => ShippingNoticeScope::choices(),
             'activation_id' => $row?->activation_id, 'template_id' => $row?->template_id, 'activated_at' => $row?->activated_at,
             'subject' => $template?->subject ?? ShippingNoticeTemplate::defaults()['subject'],
             'html' => $template?->html ?? ShippingNoticeTemplate::defaults()['html'],
@@ -53,7 +55,10 @@ final class ShippingEmailCenter
     {
         $template = ShippingNoticeTemplate::validate($data);
         $enabled = ($data['enabled'] ?? false) === true;
-        $previous = (string) (DB::table('shipping_email_settings')->where('id', 1)->value('sender') ?? ShippingSenderDirectory::DEFAULT);
+        $prior = DB::table('shipping_email_settings')->where('id', 1)->first();
+        $previous = (string) ($prior?->sender ?? ShippingSenderDirectory::DEFAULT);
+        $previousScope = ShippingNoticeScope::fromStorage($prior?->scope_rules ?? null);
+        $scope = array_key_exists('scope_rules', $data) ? ShippingNoticeScope::validate($data['scope_rules']) : $previousScope;
         $sender = $data['sender'] ?? $previous;
         $user = User::find($actor);
         // A provider outage/revoked manual mailbox cannot prevent stopping an
@@ -65,20 +70,24 @@ final class ShippingEmailCenter
         if ($enabled && ! self::runtimeReady($sender)) {
             throw new InvalidArgumentException('正式自动通知尚未授权/验证，不能启用。模板可以先保存。');
         }
-        DB::transaction(function () use ($template, $enabled, $actor, $sender, $previous): void {
+        DB::transaction(function () use ($template, $enabled, $actor, $sender, $previous, $scope, $previousScope): void {
             DB::table('shipping_email_settings')->insertOrIgnore(['id' => 1, 'enabled' => false, 'created_at' => now(), 'updated_at' => now()]);
             $row = DB::table('shipping_email_settings')->where('id', 1)->lockForUpdate()->first();
             if ($row->sender !== $previous) {
                 throw new InvalidArgumentException('发件设置已变化，请刷新。');
             }
-            if ($enabled && $row->sender !== $sender) {
-                throw new InvalidArgumentException('先关闭并保存新的发件邮箱，再启用。');
+            $rowScope = ShippingNoticeScope::fromStorage($row->scope_rules);
+            if ($rowScope !== $previousScope) {
+                throw new InvalidArgumentException('物流通知范围已变化，请刷新。');
+            }
+            if ($enabled && ($row->sender !== $sender || $rowScope !== $scope)) {
+                throw new InvalidArgumentException('先关闭并保存新的发件邮箱或物流通知范围，再启用。');
             }
             $revision = ShippingNoticeTemplate::revision($template);
             DB::table('shipping_email_templates')->insertOrIgnore([...$template, 'revision' => $revision, 'created_by' => $actor, 'created_at' => now()]);
             $templateId = DB::table('shipping_email_templates')->where('revision', $revision)->value('id');
             $newEpoch = $enabled && ! $row->enabled;
-            DB::table('shipping_email_settings')->where('id', 1)->update(['enabled' => $enabled, 'sender' => $sender, 'template_id' => $templateId, 'updated_by' => $actor, 'updated_at' => now(),
+            DB::table('shipping_email_settings')->where('id', 1)->update(['enabled' => $enabled, 'sender' => $sender, 'scope_rules' => ShippingNoticeScope::encode($scope), 'template_id' => $templateId, 'updated_by' => $actor, 'updated_at' => now(),
                 'activation_id' => $newEpoch ? (string) Str::uuid() : ($enabled ? $row->activation_id : null),
                 'activated_at' => $newEpoch ? now() : ($enabled ? $row->activated_at : null)]);
             if (! $enabled) {
@@ -108,17 +117,26 @@ final class ShippingEmailCenter
             if ($source === 'manual_confirm_ship' && $this->previousAuthoritative($shipment)) {
                 return [];
             }
+            $identity = ShippingNoticeScope::identity($shipment);
+            $scope = ShippingNoticeScope::fromStorage($row->scope_rules);
+            if (! $identity || ! ShippingNoticeScope::allows($scope, $identity['order_type'], $identity['logistics_channel'])) {
+                return [];
+            }
             $key = (string) config('app.key');
             if ($key === '') {
                 return [];
             }
             $marker = ['activation_id' => $row->activation_id, 'template_id' => (int) $row->template_id, 'sender' => $row->sender, 'transport_version' => 2, 'source' => $source,
-                'shipment_id' => (int) $shipment->id, 'fulfillment_order_id' => (int) $shipment->order_id];
+                'shipment_id' => (int) $shipment->id, 'fulfillment_order_id' => (int) $shipment->order_id,
+                ...$identity, 'scope_version' => ShippingNoticeScope::VERSION, 'scope_rules' => $scope, 'scope_hash' => ShippingNoticeScope::hash($scope)];
             try {
                 if (! ShippingNoticeTracking::valid($tracking)) {
                     throw new DomainException('TRACKING_INVALID');
                 }
                 $snapshot = ShippingNoticeSnapshot::forShipment($shipment);
+                if ($snapshot['order_type'] !== $identity['order_type'] || $snapshot['logistics_channel'] !== $identity['logistics_channel']) {
+                    throw new DomainException('SCOPE_OR_CLASSIFICATION_CHANGED');
+                }
                 $marker += ['root_order_id' => $snapshot['root_order_id'], 'package_key' => $snapshot['package_key'], 'package_instance' => $snapshot['package_instance'], 'fingerprint' => $snapshot['fingerprint']];
             } catch (DomainException $e) {
                 // Skips have a durable record but never hold up the actual order.
@@ -165,6 +183,7 @@ final class ShippingEmailCenter
             if (! $settings?->enabled || ! $settings->activation_id || ! self::runtimeReady((string) $settings->sender)) {
                 return 0;
             }
+            $activeScope = ShippingNoticeScope::fromStorage($settings->scope_rules);
             $events = DB::table('audit_records as a')->leftJoin('shipping_email_tasks as t', 't.audit_id', '=', 'a.id')
                 ->whereNull('t.id')->where('a.created_at', '>=', $settings->activated_at)->whereIn('a.action', self::ACTIONS)
                 ->where('a.after->'.self::EVENT_KEY.'->activation_id', $settings->activation_id)
@@ -174,6 +193,11 @@ final class ShippingEmailCenter
                 $after = json_decode($event->after, true, 64, JSON_THROW_ON_ERROR);
                 $m = $after[self::EVENT_KEY] ?? null;
                 if (! is_array($m) || ($m['activation_id'] ?? null) !== $settings->activation_id || ($m['sender'] ?? null) !== $settings->sender || ($m['transport_version'] ?? null) !== 2 || ! isset($m['template_id'],$m['root_order_id'],$m['fulfillment_order_id'],$m['shipment_id'],$m['package_key'],$m['package_instance'],$m['fingerprint'])) {
+                    continue;
+                }
+                // Only markers issued under the current exact scope/epoch;
+                // old unclassified evidence cannot become pending on upgrade.
+                if (! is_array($m['scope_rules'] ?? null) || ! ShippingNoticeScope::snapshotValid($m, $activeScope)) {
                     continue;
                 }
                 $code = $m['skip_reason'] ?? null;
@@ -186,6 +210,8 @@ final class ShippingEmailCenter
                 $dispatch = $code ? null : $m['package_key'];
                 DB::table('shipping_email_tasks')->insert(['audit_id' => $event->id, 'activation_id' => $m['activation_id'], 'template_id' => $m['template_id'], 'sender' => $m['sender'], 'transport_version' => 2,
                     'root_order_id' => $m['root_order_id'], 'fulfillment_order_id' => $m['fulfillment_order_id'], 'shipment_id' => $m['shipment_id'],
+                    'scope_version' => $m['scope_version'], 'order_type' => $m['order_type'], 'logistics_channel' => $m['logistics_channel'],
+                    'scope_rules' => ShippingNoticeScope::encode($m['scope_rules']), 'scope_hash' => $m['scope_hash'],
                     'package_key' => $m['package_key'], 'package_instance' => $m['package_instance'], 'dispatch_key' => $dispatch, 'fingerprint' => $m['fingerprint'],
                     'status' => $code ? 'skipped' : 'pending', 'result_code' => $code, 'created_at' => now(), 'updated_at' => now()]);
                 $count++;
@@ -279,6 +305,10 @@ final class ShippingEmailCenter
                 if (! $current?->enabled || $current->activation_id !== $task->activation_id || $current->sender !== $task->sender || ! self::runtimeReady((string) $task->sender)) {
                     throw new DomainException('AUTO_DISABLED');
                 }
+                $activeScope = ShippingNoticeScope::fromStorage($current->scope_rules);
+                if (! ShippingNoticeScope::snapshotValid((array) $task, $activeScope)) {
+                    throw new DomainException('SCOPE_OR_CLASSIFICATION_CHANGED');
+                }
                 if (Carbon::parse($task->created_at)->lt(now()->subDay())) {
                     throw new DomainException('EVENT_EXPIRED');
                 }
@@ -287,6 +317,9 @@ final class ShippingEmailCenter
                     throw new DomainException('PACKAGE_IDENTITY_UNVERIFIED');
                 }
                 $snapshot = ShippingNoticeSnapshot::forShipment($shipment);
+                if ($snapshot['order_type'] !== $task->order_type || $snapshot['logistics_channel'] !== $task->logistics_channel) {
+                    throw new DomainException('SCOPE_OR_CLASSIFICATION_CHANGED');
+                }
                 if (! hash_equals($task->fingerprint, $snapshot['fingerprint']) || ! hash_equals($task->package_key, $snapshot['package_key'])) {
                     throw new DomainException('PACKAGE_OR_RECIPIENT_CHANGED');
                 }
@@ -322,7 +355,7 @@ final class ShippingEmailCenter
 
         return DB::table('shipping_email_tasks as t')->leftJoin('orders as o', 'o.id', '=', 't.root_order_id')
             ->orderByDesc('t.id')->limit(min(100, max(1, $size)))
-            ->get(['t.id', 't.root_order_id', 't.fulfillment_order_id', 't.shipment_id', 'o.external_order_number', 'o.erp_order_id', 't.status', 't.sender', 't.result_code', 't.created_at', 't.accepted_at'])
+            ->get(['t.id', 't.root_order_id', 't.fulfillment_order_id', 't.shipment_id', 'o.external_order_number', 'o.erp_order_id', 't.status', 't.sender', 't.order_type', 't.logistics_channel', 't.result_code', 't.created_at', 't.accepted_at'])
             ->map(fn ($r) => (array) $r)->all();
     }
 }
