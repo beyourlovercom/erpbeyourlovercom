@@ -15,7 +15,7 @@ final class ShippingEmailSettingsController
 {
     public function update(Request $request, ShippingEmailCenter $center): JsonResponse
     {
-        $data = $request->validate(['sender' => 'sometimes|string|max:254', 'enabled' => 'required|boolean', 'subject' => 'required|string|max:250', 'html' => 'required|string|max:30000', 'plain' => 'required|string|max:10000']);
+        $data = $request->validate(['sender' => 'sometimes|string|max:254', 'scope_rules' => 'sometimes|array', 'enabled' => 'required|boolean', 'subject' => 'required|string|max:250', 'html' => 'required|string|max:30000', 'plain' => 'required|string|max:10000']);
         $data['enabled'] = $request->boolean('enabled');
         try {
             $center->save($data, (int) $request->user()->getAuthIdentifier());

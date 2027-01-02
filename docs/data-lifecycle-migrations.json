@@ -400,5 +400,11 @@
     "growth_bound": "One exact sender on singleton settings and one immutable sender plus protocol version per existing/new task; no extra rows or credentials.",
     "retention": "Keep historical fixed-sender V1 receipts; new V2 receipts preserve selected sender identity. Unresolved V1 must be reconciled before migration, never replayed.",
     "recovery": "Disable notifications; keep populated sender and V2 evidence; down refuses removal of selected non-default sender or V2 receipts."
+  },
+  "2027_01_02_130000_add_order_carrier_scope_to_shipping_email_center.php": {
+    "classification": "L5",
+    "growth_bound": "One bounded rule matrix on the existing singleton settings and one immutable classification/rule snapshot/version/hash on each newly materialized task; no new tables or extra rows.",
+    "retention": "Legacy receipt rows remain untouched and unclassified. A new scope does not retroactively qualify historical labels; retain selected scope and exact first-tracking, package and sender evidence.",
+    "recovery": "Default OFF. Disable and reconcile pending or uncertain prior lane before migration; rollback compatible application only with lane disabled and preserve all scope/receipt evidence. Down refuses populated scope history."
   }
 }

@@ -15,6 +15,7 @@ use App\Modules\Logistics\Application\Email\ShippingEmailCenter;
 use App\Modules\Logistics\Application\Email\ShippingMailPrivateTransport;
 use App\Modules\Logistics\Application\Email\ShippingMailTransport;
 use App\Modules\Logistics\Application\Email\ShippingNoticeSnapshot;
+use App\Modules\Logistics\Application\Email\ShippingNoticeScope;
 use App\Modules\Logistics\Application\Email\ShippingNoticeTemplate;
 use App\Modules\Logistics\Application\Email\ShippingNoticeTracking;
 use App\Modules\Logistics\Infrastructure\Models\Shipment;
@@ -28,18 +29,24 @@ final class ShippingEmailCenterTest extends TestCase
 {
     use RefreshDatabase;
 
-    private function activate(): ShippingEmailCenter
+    private function activate(?array $scope = null): ShippingEmailCenter
     {
         config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.verified_senders' => ['shipping@beyourlover.com'], 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
         $center = app(ShippingEmailCenter::class);
-        $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => true], User::factory()->create()->id);
+        // Legacy package, transport, and receipt tests explicitly select all channels;
+        // V1.2 default scoping has dedicated coverage below.
+        $actor = User::factory()->create()->id;
+        $all = array_column(ShippingNoticeScope::choices(), 'key');
+        $scope ??= ['customer' => $all, 'kol_fulfillment' => $all];
+        $center->save([...ShippingNoticeTemplate::defaults(), 'scope_rules' => $scope, 'enabled' => false], $actor);
+        $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => true], $actor);
 
         return $center;
     }
 
     private function fixture(string $carrier = 'USPS', string $number = '9400111899561234567890', bool $domestic = false): Order
     {
-        $warehouse = Warehouse::query()->firstOrCreate(['code' => $domestic ? '007' : 'US-AMZ'], ['slug' => $domestic ? '007' : 'us-amz', 'name' => 'Synthetic warehouse', 'type' => 'warehouse', 'is_active' => true, 'priority' => 10, 'is_domestic' => $domestic]);
+        $warehouse = Warehouse::query()->firstOrCreate(['code' => $domestic ? 'FACTORY' : 'US-AMZ'], ['slug' => $domestic ? 'factory' : 'us-amz', 'name' => 'Synthetic warehouse', 'type' => 'warehouse', 'is_active' => true, 'priority' => 10, 'is_domestic' => $domestic]);
         $order = Order::query()->create(['internal_order_number' => 'INT-'.uniqid(), 'erp_order_id' => 'ERP-'.uniqid(), 'source_type' => 'manual_other', 'order_kind' => 'customer', 'external_order_number' => 'WEB-'.uniqid(), 'order_date' => now()->toDateString(), 'order_status' => 'pending_shipment']);
         $order->address()->create(['recipient_name' => 'Synthetic Recipient', 'email' => 'fixture@example.test', 'phone' => '+15550100', 'country' => 'US', 'province_state' => 'CA', 'city' => 'City', 'address_line_1' => '1 Main St', 'postal_code' => '90001']);
         $order->items()->create(['product_summary' => 'Product & <Example>', 'sku' => 'SKU-1', 'quantity' => 2, 'unit_price' => '10.00', 'line_revenue' => '20.00']);
@@ -166,6 +173,115 @@ final class ShippingEmailCenterTest extends TestCase
         $center->drain($transport);
         $this->assertDatabaseHas('shipping_email_tasks', ['sender' => 'andy@beyourlover.com', 'status' => 'accepted']);
         self::assertSame(['shipping@beyourlover.com', 'andy@beyourlover.com'], $transport->submits);
+    }
+
+    public function test_v12_scope_defaults_mutually_exclusive_wy_and_kol_future_carriers(): void
+    {
+        $center = $this->activate(ShippingNoticeScope::defaults());
+        $defaults = ShippingNoticeScope::defaults();
+        self::assertSame(['wy'], $center->settings()['scope_rules']['customer']);
+        self::assertSame(array_column(ShippingNoticeScope::choices(), 'key'), $center->settings()['scope_rules']['kol_fulfillment']);
+        self::assertSame('wy', ShippingNoticeScope::channel('4PX', ' wy300601790594 '));
+        self::assertSame('4px', ShippingNoticeScope::channel('速达', 'AB1234567'));
+        self::assertSame('usps', ShippingNoticeScope::channel('United States Postal Service', '9400111899561234567890'));
+        self::assertSame('other', ShippingNoticeScope::channel('Future Carrier', 'AB1234567'));
+        self::assertSame('4px', ShippingNoticeScope::channel('4PX', 'WY12'));
+        self::assertSame('https://t.17track.net/en#nums=wy300601790594', ShippingNoticeTracking::link('USPS', 'wy300601790594', false)['tracking_url']);
+        $wy = $this->fixture('4PX', 'wy300601790594', true);
+        $this->record($wy, $center);
+        $this->record($wy, $center);
+        $excluded = $this->fixture();
+        $this->record($excluded, $center);
+        $kol = Kol::create(['display_name' => 'Synthetic Scope KOL', 'contact_email' => 'kol-scope@example.test', 'status' => 'active']);
+        $future = $this->fixture('Future Carrier', 'AB123456789');
+        $future->update(['order_kind' => 'kol_fulfillment', 'kol_id' => $kol->id]);
+        $future->address()->update(['email' => null]);
+        $this->record($future, $center);
+        self::assertSame(3, $center->materialize());
+        $this->assertDatabaseMissing('shipping_email_tasks', ['shipment_id' => $excluded->shipment->id]);
+        $this->assertDatabaseHas('shipping_email_tasks', ['shipment_id' => $wy->shipment->id, 'order_type' => 'customer', 'logistics_channel' => 'wy', 'scope_hash' => ShippingNoticeScope::hash($defaults), 'status' => 'pending']);
+        $this->assertDatabaseHas('shipping_email_tasks', ['shipment_id' => $wy->shipment->id, 'status' => 'skipped', 'result_code' => 'PACKAGE_ALREADY_REGISTERED']);
+        $this->assertDatabaseHas('shipping_email_tasks', ['shipment_id' => $future->shipment->id, 'order_type' => 'kol_fulfillment', 'logistics_channel' => 'other', 'status' => 'pending']);
+        self::assertSame('4PX', $wy->shipment()->first()->carrier);
+        $task = DB::table('shipping_email_tasks')->where('shipment_id', $wy->shipment->id)->where('status', 'pending')->first();
+        self::assertSame($defaults, ShippingNoticeScope::fromStorage($task->scope_rules));
+        self::assertSame(ShippingNoticeScope::VERSION, (int) $task->scope_version);
+        self::assertSame(2, DB::table('shipping_email_tasks')->whereNotNull('dispatch_key')->count());
+    }
+
+    public function test_v12_independent_scope_settings_save_off_and_validate_exact_choices(): void
+    {
+        $d = ShippingNoticeTemplate::defaults();
+        $this->actingAs($this->actor(['system.permissions.manage']));
+        $scope = ['customer' => ['usps', 'wy'], 'kol_fulfillment' => []];
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'enabled' => false, 'scope_rules' => $scope])->assertOk()
+            ->assertJsonPath('settings.scope_rules.customer', ['wy', 'usps'])->assertJsonPath('settings.scope_rules.kol_fulfillment', [])
+            ->assertJsonPath('settings.enabled', false)->assertJsonPath('settings.runtime_ready', false);
+        self::assertSame(['customer' => ['wy', 'usps'], 'kol_fulfillment' => []], app(ShippingEmailCenter::class)->settings()['scope_rules']);
+        foreach ([['customer' => ['nonexistent'], 'kol_fulfillment' => []], ['customer' => ['wy', 'wy'], 'kol_fulfillment' => []], ['customer' => ['wy']], ['customer' => ['wy'], 'kol_fulfillment' => ['other'], 'dealer' => ['other']], ['customer' => ['x' => 'wy'], 'kol_fulfillment' => []]] as $invalid) {
+            $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'enabled' => false, 'scope_rules' => $invalid])->assertUnprocessable();
+        }
+        // A previous client omitting the new field must preserve the chosen scope.
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'enabled' => false])->assertOk()->assertJsonPath('settings.scope_rules.customer', ['wy', 'usps']);
+        $this->assertDatabaseCount('shipping_email_tasks', 0);
+    }
+
+    public function test_v12_scope_epoch_snapshot_and_classification_are_immutable(): void
+    {
+        $scope = ['customer' => ['wy', '4px'], 'kol_fulfillment' => ['other']];
+        $center = $this->activate($scope);
+        $order = $this->fixture('4PX', 'WY300601790594', true);
+        $this->record($order, $center);
+        self::assertSame(1, $center->materialize());
+        // Both channel choices selected, but WY has one dispatch.
+        self::assertSame(1, DB::table('shipping_email_tasks')->whereNotNull('dispatch_key')->count());
+        $order->shipment()->update(['tracking_number' => 'AB123456789']);
+        $transport = \Mockery::mock(ShippingMailTransport::class);
+        $transport->shouldNotReceive('submit');
+        $transport->shouldNotReceive('status');
+        self::assertSame(0, $center->drain($transport)['attempts']);
+        $this->assertDatabaseHas('shipping_email_tasks', ['status' => 'skipped', 'result_code' => 'SCOPE_OR_CLASSIFICATION_CHANGED', 'logistics_channel' => 'wy', 'scope_hash' => ShippingNoticeScope::hash($scope)]);
+        $d = ShippingNoticeTemplate::defaults();
+        $actor = $this->actor(['system.permissions.manage']);
+        $this->actingAs($actor);
+        $new = ['customer' => ['usps'], 'kol_fulfillment' => []];
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'enabled' => true, 'scope_rules' => $new])->assertUnprocessable();
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'enabled' => false, 'scope_rules' => $new])->assertOk();
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'enabled' => true])->assertOk();
+        self::assertSame($scope, ShippingNoticeScope::fromStorage(DB::table('shipping_email_tasks')->first()->scope_rules));
+        self::assertSame([], $center->auditMarker($order->shipment()->first(), 'manual_confirm_ship'));
+        self::assertSame(0, $center->materialize());
+        $migration = require database_path('migrations/2027_01_02_130000_add_order_carrier_scope_to_shipping_email_center.php');
+        try {
+            $migration->down();
+            self::fail('immutable scope history must be retained');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('Retain selected scope', $e->getMessage());
+        }
+        self::assertSame(1, DB::table('shipping_email_tasks')->count());
+    }
+
+    public function test_v12_unclassified_legacy_marker_and_prior_excluded_event_never_backfill(): void
+    {
+        $center = $this->activate(ShippingNoticeScope::defaults());
+        $prior = $this->fixture();
+        $this->record($prior, $center);
+        $legacy = $this->fixture('4PX', 'WY300601790595', true);
+        $shipment = $legacy->shipment()->first();
+        $marker = $center->auditMarker($shipment, 'fixture_authoritative')[ShippingEmailCenter::EVENT_KEY];
+        foreach (['scope_version', 'scope_rules', 'scope_hash', 'order_type', 'logistics_channel'] as $key) {
+            unset($marker[$key]);
+        }
+        app(AuditRecorder::class)->record(AuditActor::system(AuditSource::InternalSystem), 'shipment.tracking_updated', Shipment::class, $shipment->id, ['tracking_number' => null], ['tracking_number' => $shipment->tracking_number, ShippingEmailCenter::EVENT_KEY => $marker], 'fixture');
+        self::assertSame(0, $center->materialize());
+        $d = ShippingNoticeTemplate::defaults();
+        $actor = $this->actor(['system.permissions.manage']);
+        $scope = ['customer' => ['wy','usps'], 'kol_fulfillment' => []];
+        $this->actingAs($actor)->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'enabled' => false, 'scope_rules' => $scope])->assertOk();
+        $this->patchJson('/marketing/emails/erp/shipping/settings', [...$d, 'enabled' => true])->assertOk();
+        self::assertSame([], $center->auditMarker($prior->shipment()->first(), 'manual_confirm_ship'));
+        self::assertSame(0, $center->materialize());
+        $this->assertDatabaseCount('shipping_email_tasks', 0);
     }
 
     public function test_tracking_defaults_and_html_escapes_snapshot(): void

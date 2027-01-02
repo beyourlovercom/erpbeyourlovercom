@@ -35,6 +35,9 @@ if (! $app->environment('testing') || config('database.default') !== 'sqlite'
 if (in_array('--verify', $argv, true)) {
     $settings = app(ShippingEmailCenter::class)->settings();
     if ($settings['sender'] !== 'andy@beyourlover.com' || $settings['enabled'] || $settings['runtime_ready'] || $settings['activated_at'] !== null
+        || $settings['scope_rules']['customer'] !== ['wy', 'usps']
+        || in_array('dhl', $settings['scope_rules']['kol_fulfillment'], true)
+        || ! in_array('other', $settings['scope_rules']['kol_fulfillment'], true)
         || ! str_ends_with($settings['subject'], ' (UAT)')
         || DB::table('shipping_email_templates')->count() !== 1
         || DB::table('shipping_email_tasks')->count() !== 0) {

@@ -572,6 +572,7 @@ final class DeTianyunOutboundBatchTest extends TestCase
         $order->address()->update(['email'=>'synthetic@example.test']);
         config(['shipping_email.enabled'=>true,'shipping_email.sender_identity_verified'=>true,'shipping_email.verified_senders'=>['shipping@beyourlover.com'],'shipping_email.duplicate_channels_reviewed'=>true,'shipping_mail_transport.enabled'=>true]);
         $notice=app(\App\Modules\Logistics\Application\Email\ShippingEmailCenter::class);
+        $notice->save([...\App\Modules\Logistics\Application\Email\ShippingNoticeTemplate::defaults(),'enabled'=>false,'scope_rules'=>['customer'=>['dhl'],'kol_fulfillment'=>[]]],$operator->id);
         $notice->save([...\App\Modules\Logistics\Application\Email\ShippingNoticeTemplate::defaults(),'enabled'=>true],$operator->id);
         \App\Modules\Logistics\Infrastructure\Xlwms\XlwmsDispatchAttempt::query()->create([
             'order_id'=>$order->id, 'warehouse_id'=>$order->shipment->warehouse_id,
