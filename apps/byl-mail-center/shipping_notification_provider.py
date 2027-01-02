@@ -23,7 +23,8 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from mail_store import canonical
-from mail_outbound_html import ConfirmedHtml
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
 from protocols import address, header, tls_context, SMTP_HOST, SMTP_PORT, TIMEOUT
 from service_api import signature
 from storage_security import assert_private
@@ -33,6 +34,10 @@ ACTOR = "erp-shipping-service"
 SENDER = "shipping@beyourlover.com"
 REPLY_TO = "support@beyourlover.com"
 AUTH_ADDRESS = REPLY_TO
+SENDER_PATTERN = re.compile(r"[a-z0-9][a-z0-9._+-]{0,63}@beyourlover\.com")
+
+def valid_sender(value):
+    return isinstance(value,str) and SENDER_PATTERN.fullmatch(value) is not None
 PATH = "/v1/shipping/outbox"
 KEY = re.compile(r"[a-f0-9]{64}")
 NONCE = re.compile(r"[a-f0-9]{32,64}")
@@ -41,10 +46,10 @@ NONCE_WINDOW = 60
 QUEUE_TTL = 60
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (schema_id TEXT PRIMARY KEY);
-INSERT OR IGNORE INTO meta VALUES ('shipping-notifications-v1');
+INSERT OR IGNORE INTO meta VALUES ('shipping-notifications-v2');
 CREATE TABLE IF NOT EXISTS shipping_nonce(nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS shipping_outbox(
- idempotency_key TEXT PRIMARY KEY, request_hash TEXT NOT NULL,
+ idempotency_key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, sender TEXT NOT NULL,
  encrypted_payload BLOB, state TEXT NOT NULL CHECK(state IN ('queued','sending','accepted','failed','uncertain')),
  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
  claimed_at INTEGER, accepted_at INTEGER, failure_code TEXT
@@ -52,20 +57,22 @@ CREATE TABLE IF NOT EXISTS shipping_outbox(
 CREATE INDEX IF NOT EXISTS shipping_outbox_due ON shipping_outbox(state,created_at);
 """
 
-def receipt(key, state, request_hash=None, accepted_at=None, failure_code=None):
+def receipt(key, state, request_hash=None, accepted_at=None, failure_code=None, sender=None):
     return {"idempotency_key": key, "state": state, "request_hash": request_hash,
-            "sender": SENDER, "reply_to": REPLY_TO, "accepted_at": accepted_at,
+            "sender": sender, "reply_to": REPLY_TO, "accepted_at": accepted_at,
             "failure_code": failure_code}
 
 def receipt_signature(key, method, path, nonce, status, raw):
-    return hmac.new(key, canonical(["BYL-SHIPPING-RECEIPT-V1", method, path, nonce, str(status),
+    return hmac.new(key, canonical(["BYL-SHIPPING-RECEIPT-V2", method, path, nonce, str(status),
                                     hashlib.sha256(raw).hexdigest()]), hashlib.sha256).hexdigest()
 
 def valid_message(data):
-    if not isinstance(data, dict) or set(data) != {"idempotency_key","to","subject","text","html"}:
+    if not isinstance(data, dict) or set(data) != {"idempotency_key","sender","to","subject","text","html"}:
         raise ValueError("invalid shipping message")
     if not isinstance(data["idempotency_key"], str) or not KEY.fullmatch(data["idempotency_key"]):
         raise ValueError("invalid operation identity")
+    if not valid_sender(data["sender"]):
+        raise ValueError("invalid sender identity")
     address(data["to"])
     header(data["subject"], 250)
     text, html = data["text"], data["html"]
@@ -73,14 +80,57 @@ def valid_message(data):
         raise ValueError("invalid text")
     if not isinstance(html, str) or len(html.encode("utf-8")) > 131072:
         raise ValueError("invalid HTML")
-    # Use the existing byte-preserving inert HTML contract, adding the shipping
-    # lane's narrower no-images and HTTPS-only link constraint. Parse attributes,
-    # including unquoted values, rather than relying on a textual regex.
-    class ShippingHtml(ConfirmedHtml):
+    # Dedicated inert email subset matching the ERP template renderer. No
+    # generic composer/mail queue changes. Outlook comments are exact literals.
+    class ShippingHtml(HTMLParser):
+        tags={"div","table","tr","td","span","h1","h2","p","a","strong","b","em","i","br","tbody","thead","th","ul","li"}
+        comments={'[if mso]><table role="presentation" width="600"><tr><td><![endif]',"[if mso]></td></tr></table><![endif]","[if mso]>&nbsp;&nbsp;&nbsp;<![endif]"}
+        def __init__(self):
+            super().__init__(convert_charrefs=False)
+            self.stack=[]
         def handle_starttag(self,tag,attrs):
-            if tag=="img" or any(k=="href" and not v.startswith("https://") for k,v in attrs if isinstance(v,str)):
-                raise ValueError("shipping HTML permits HTTPS links only; no images")
-            super().handle_starttag(tag,attrs)
+            if tag not in self.tags or len(self.stack)>=128:
+                raise ValueError("unsafe shipping tag")
+            seen=set()
+            for k,v in attrs:
+                if k in seen or not isinstance(v,str):
+                    raise ValueError("invalid shipping attribute")
+                seen.add(k)
+                if k=="href" and tag=="a":
+                    if v=="mailto:"+REPLY_TO:
+                        continue
+                    url=urlsplit(v)
+                    if url.scheme=="https" and url.hostname and url.username is None and url.password is None and len(v)<=2048 and not any(c.isspace() or ord(c)<32 or c in "\\" for c in v):
+                        continue
+                elif k=="style" and 0<len(v)<=16384:
+                    # Reject every escape, resource-bearing CSS syntax and
+                    # function token, not just lower-case url().
+                    if re.fullmatch(r"[a-zA-Z0-9#.,:;% !+_\-]*",v) and not re.search(r"(?i)url|expression|javascript|behavior|@import|data:",v):
+                        continue
+                elif k=="role" and v=="presentation":
+                    continue
+                elif k in {"width","height","cellspacing","cellpadding","border","colspan","rowspan"} and re.fullmatch(r"[0-9]{1,4}%?",v):
+                    continue
+                elif k=="align" and v in {"center","left","right","justify"}:
+                    continue
+                elif k=="bgcolor" and re.fullmatch(r"#[0-9a-fA-F]{3,8}",v):
+                    continue
+                raise ValueError("unsafe shipping attribute")
+            if tag=="a" and "href" not in seen:
+                raise ValueError("shipping link target required")
+            if tag!="br":self.stack.append(tag)
+        def handle_endtag(self,tag):
+            if not self.stack or self.stack.pop()!=tag:raise ValueError("invalid shipping HTML nesting")
+        def handle_startendtag(self,tag,attrs):
+            if tag!="br":raise ValueError("invalid shipping self-close")
+            self.handle_starttag(tag,attrs)
+        def handle_comment(self,data):
+            if data not in self.comments:raise ValueError("unsafe shipping comment")
+        def handle_decl(self,data):raise ValueError("unexpected shipping declaration")
+        def unknown_decl(self,data):raise ValueError("unexpected shipping declaration")
+        def handle_pi(self,data):raise ValueError("unexpected shipping processing instruction")
+        def handle_data(self,data):
+            if "<" in data or "\x00" in data:raise ValueError("invalid shipping text")
     parser=ShippingHtml()
     parser.feed(html)
     parser.close()
@@ -117,7 +167,7 @@ class ShippingStore:
             existing = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if existing - {"meta","shipping_nonce","shipping_outbox"}:
                 raise ValueError("not the shipping outbox database")
-            if "meta" in existing and c.execute("SELECT schema_id FROM meta").fetchall() != [("shipping-notifications-v1",)]:
+            if "meta" in existing and c.execute("SELECT schema_id FROM meta").fetchall() != [("shipping-notifications-v2",)]:
                 raise ValueError("wrong shipping database schema")
             # Keep the initialization transaction and no reusable legacy queue.
             for statement in SCHEMA.split(";"):
@@ -149,10 +199,10 @@ class ShippingStore:
                 raise PermissionError("replayed nonce") from None
 
     def _row(self,c,key):
-        return c.execute("SELECT state,request_hash,accepted_at,failure_code FROM shipping_outbox WHERE idempotency_key=?",(key,)).fetchone()
+        return c.execute("SELECT state,request_hash,accepted_at,failure_code,sender FROM shipping_outbox WHERE idempotency_key=?",(key,)).fetchone()
 
     def _receipt(self,key,row):
-        return receipt(key,row[0],row[1],row[2],row[3]) if row else receipt(key,"not_found")
+        return receipt(key,row[0],row[1],row[2],row[3],row[4]) if row else receipt(key,"not_found")
 
     def status(self,key):
         with self.tx() as c:
@@ -162,7 +212,7 @@ class ShippingStore:
     def _expire(self,c):
         c.execute("UPDATE shipping_outbox SET state='failed',failure_code='expired_unclaimed',encrypted_payload=NULL WHERE state='queued' AND expires_at<=?",(int(self.clock()),))
 
-    def enqueue(self,raw):
+    def enqueue(self,raw,allowed_senders):
         data=decode_message(raw)
         key=data["idempotency_key"]
         digest=hashlib.sha256(raw).hexdigest()
@@ -174,24 +224,29 @@ class ShippingStore:
                 if not hmac.compare_digest(row[1],digest):
                     raise ValueError("operation payload conflict")
                 return self._receipt(key,row)
+            if data["sender"] not in allowed_senders:
+                raise PermissionError("sender not authorized")
             nonce=os.urandom(12)
             ciphertext=nonce+self.cipher.encrypt(nonce,raw,(key+":"+digest).encode("ascii"))
-            c.execute("INSERT INTO shipping_outbox(idempotency_key,request_hash,encrypted_payload,state,created_at,expires_at) VALUES (?,?,?,'queued',?,?)",
-                      (key,digest,ciphertext,now,now+QUEUE_TTL))
+            c.execute("INSERT INTO shipping_outbox(idempotency_key,request_hash,sender,encrypted_payload,state,created_at,expires_at) VALUES (?,?,?,?,'queued',?,?)",
+                      (key,digest,data["sender"],ciphertext,now,now+QUEUE_TTL))
             return self._receipt(key,self._row(c,key))
 
-    def claim(self):
+    def claim(self,allowed_senders):
         now=int(self.clock())
         with self.tx() as c:
             self._expire(c)
-            row=c.execute("SELECT idempotency_key,request_hash,encrypted_payload,created_at,expires_at FROM shipping_outbox WHERE state='queued' ORDER BY created_at,idempotency_key LIMIT 1").fetchone()
+            row=c.execute("SELECT idempotency_key,request_hash,encrypted_payload,created_at,expires_at,sender FROM shipping_outbox WHERE state='queued' ORDER BY created_at,idempotency_key LIMIT 1").fetchone()
             if row is None:
                 return None
-            key,digest,ciphertext,created,expires=row
+            key,digest,ciphertext,created,expires,sender=row
+            if sender not in allowed_senders:
+                c.execute("UPDATE shipping_outbox SET state='failed',failure_code='alias_unverified',encrypted_payload=NULL WHERE idempotency_key=? AND state='queued'",(key,))
+                return None
             # Decrypt and verify inside transaction; corrupt data never reaches SMTP.
             try:
                 raw=self.cipher.decrypt(ciphertext[:12],ciphertext[12:],(key+":"+digest).encode("ascii"))
-                if hashlib.sha256(raw).hexdigest()!=digest or decode_message(raw)["idempotency_key"]!=key:
+                if hashlib.sha256(raw).hexdigest()!=digest or decode_message(raw)["idempotency_key"]!=key or decode_message(raw)["sender"]!=sender:
                     raise ValueError("invalid encrypted operation")
             except Exception:
                 c.execute("UPDATE shipping_outbox SET state='failed',failure_code='smtp_predata_failure',encrypted_payload=NULL WHERE idempotency_key=? AND state='queued'",(key,))
@@ -223,10 +278,12 @@ class ShippingStore:
             return c.execute("UPDATE shipping_outbox SET state='uncertain',failure_code='worker_abandoned',encrypted_payload=NULL WHERE state='sending'").rowcount
 
 class ShippingService:
-    def __init__(self,store,service_key,*,enabled=False,clock=time.time):
+    def __init__(self,store,service_key,*,enabled=False,allowed_senders=(),clock=time.time):
         if not isinstance(service_key,bytes) or len(service_key)!=32:
             raise ValueError("independent signing key required")
         self.store,self.key,self.enabled,self.clock=store,service_key,enabled is True,clock
+        self.allowed_senders=frozenset(allowed_senders)
+        if not all(valid_sender(s) for s in self.allowed_senders):raise ValueError("invalid sender registry")
 
     def request(self,method,path,headers,body):
         now=int(self.clock())
@@ -249,14 +306,16 @@ class ShippingService:
             if method=="POST" and path==PATH:
                 msg=decode_message(body)
                 if not self.enabled:
-                    status,data=503,receipt(msg["idempotency_key"],"unavailable")
+                    status,data=503,receipt(msg["idempotency_key"],"unavailable",sender=msg["sender"])
                 else:
-                    data=self.store.enqueue(body)
+                    data=self.store.enqueue(body,self.allowed_senders)
                     status=202 if data["state"]=="queued" else 200
             elif method=="GET" and not body and path.startswith(PATH+"/") and KEY.fullmatch(path[len(PATH)+1:]):
                 key=path[len(PATH)+1:]
                 data=self.store.status(key)
                 status=404 if data["state"]=="not_found" else 200
+        except PermissionError:
+            status,data=403,{"error":"sender_not_authorized"}
         except (ValueError,TypeError,UnicodeError,RecursionError):
             status,data=409,{"error":"invalid_or_conflicting_operation"}
         except Exception:
@@ -269,7 +328,7 @@ def build_message(key,raw,created_at):
     if key!=data["idempotency_key"]:
         raise ValueError("operation identity mismatch")
     msg=EmailMessage(policy=policy.SMTP)
-    msg["From"]=SENDER
+    msg["From"]=data["sender"]
     msg["Reply-To"]=REPLY_TO
     msg["To"]=data["to"]
     msg["Subject"]=data["subject"]
@@ -279,12 +338,15 @@ def build_message(key,raw,created_at):
     msg.add_alternative(data["html"],subtype="html")
     return data["to"],msg.as_bytes(policy=policy.SMTP)
 
-def smtp_send_shipping(key,raw,created_at,expires_at,password,*,alias_verified=False,
+def smtp_send_shipping(key,raw,created_at,expires_at,profile,*,
                        allow_network=False,factory=None,guard=None,clock=time.time):
-    if alias_verified is not True:
+    if not isinstance(profile,dict) or profile.get("verified") is not True or not valid_sender(profile.get("auth_address")):
         return "failed","alias_unverified"
     if factory is None and (allow_network is not True or not callable(guard)):
         raise PermissionError("real SMTP disabled")
+    password=profile.get("password")
+    sender=decode_message(raw)["sender"]
+    if profile.get("sender")!=sender:return "failed","alias_unverified"
     if not isinstance(password,str) or not password or "\x00" in password or "\r" in password or "\n" in password:
         return "failed","smtp_predata_failure"
     guard=guard or (lambda:None)
@@ -297,9 +359,9 @@ def smtp_send_shipping(key,raw,created_at,expires_at,password,*,alias_verified=F
         client=(factory or smtplib.SMTP_SSL)(SMTP_HOST,SMTP_PORT,timeout=TIMEOUT,context=tls_context())
         client.ehlo_or_helo_if_needed()
         guard()
-        client.login(AUTH_ADDRESS,password)
+        client.login(profile["auth_address"],password)
         guard()
-        if client.mail(SENDER)[0]!=250:
+        if client.mail(sender)[0]!=250:
             return "failed","smtp_rejected"
         if client.rcpt(recipient)[0] not in (250,251,252):
             return "failed","smtp_rejected"
@@ -322,17 +384,16 @@ def smtp_send_shipping(key,raw,created_at,expires_at,password,*,alias_verified=F
             except Exception:
                 pass
 
-def process_one(store,password,*,alias_verified=False,allow_network=False,factory=None,guard=None):
-    # The worker may only claim when its explicitly provisioned lane is enabled.
-    if alias_verified is not True or (factory is None and (allow_network is not True or not callable(guard))):
+def process_one(store,profiles,*,allow_network=False,factory=None,guard=None):
+    if not isinstance(profiles,dict) or (factory is None and (allow_network is not True or not callable(guard))):
         raise PermissionError("shipping worker is disabled")
-    if callable(guard):
-        guard()
-    item=store.claim()
-    if item is None:
-        return None
+    if callable(guard):guard()
+    allowed={k for k,p in profiles.items() if valid_sender(k) and p.get("sender")==k and p.get("verified") is True}
+    item=store.claim(allowed)
+    if item is None:return None
     key,raw,created,expires=item
-    outcome,code=smtp_send_shipping(key,raw,created,expires,password,alias_verified=alias_verified,
+    sender=decode_message(raw)["sender"]
+    outcome,code=smtp_send_shipping(key,raw,created,expires,profiles[sender],
         allow_network=allow_network,factory=factory,guard=guard,clock=store.clock)
     return store.finish(key,outcome,code)
 

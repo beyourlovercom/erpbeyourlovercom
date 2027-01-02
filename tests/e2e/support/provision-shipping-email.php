@@ -34,13 +34,13 @@ if (! $app->environment('testing') || config('database.default') !== 'sqlite'
 }
 if (in_array('--verify', $argv, true)) {
     $settings = app(ShippingEmailCenter::class)->settings();
-    if ($settings['enabled'] || $settings['runtime_ready'] || $settings['activated_at'] !== null
+    if ($settings['sender'] !== 'andy@beyourlover.com' || $settings['enabled'] || $settings['runtime_ready'] || $settings['activated_at'] !== null
         || ! str_ends_with($settings['subject'], ' (UAT)')
         || DB::table('shipping_email_templates')->count() !== 1
         || DB::table('shipping_email_tasks')->count() !== 0) {
         throw new RuntimeException('Unexpected persistent settings/task result');
     }
-    echo "SHIPPING_EMAIL_PERSISTED_OFF_ONE_TEMPLATE_ZERO_TASKS_PASS\n";
+    echo "SHIPPING_EMAIL_PERSISTED_ANDY_OFF_ONE_TEMPLATE_ZERO_TASKS_PASS\n";
     exit;
 }
 if (DB::table('shipping_email_settings')->exists() || DB::table('shipping_email_tasks')->exists()) {

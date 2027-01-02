@@ -25,11 +25,11 @@ final class ShippingMailPrivateTransport implements ShippingMailTransport
     public function submit(array $payload, string $idempotencyKey): array
     {
         $body = self::encode($payload, $idempotencyKey);
-        if ($body === null) {
+        if ($body === null || ! ShippingSenderDirectory::verified((string) ($payload['sender'] ?? ''))) {
             return $this->unavailable($idempotencyKey);
         }
 
-        return $this->call('POST', self::PATH, $idempotencyKey, $body, hash('sha256', $body));
+        return $this->call('POST', self::PATH, $idempotencyKey, $body, hash('sha256', $body), $payload['sender']);
     }
 
     public function status(string $idempotencyKey): array
@@ -56,7 +56,7 @@ final class ShippingMailPrivateTransport implements ShippingMailTransport
 
     private static function encode(array $payload, string $id): ?string
     {
-        if (! self::validKey($id) || count($payload) !== 4 || array_diff(array_keys($payload), ['to', 'subject', 'text', 'html'])) {
+        if (! self::validKey($id) || count($payload) !== 5 || ! ShippingSenderDirectory::valid($payload['sender'] ?? null) || array_diff(array_keys($payload), ['sender', 'to', 'subject', 'text', 'html'])) {
             return null;
         }
         foreach (['to', 'subject', 'text', 'html'] as $field) {
@@ -70,14 +70,14 @@ final class ShippingMailPrivateTransport implements ShippingMailTransport
             return null;
         }
         try {
-            return json_encode(['idempotency_key' => $id, 'to' => $payload['to'], 'subject' => $payload['subject'],
+            return json_encode(['idempotency_key' => $id, 'sender' => $payload['sender'], 'to' => $payload['to'], 'subject' => $payload['subject'],
                 'text' => $payload['text'], 'html' => $payload['html']], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         } catch (Throwable) {
             return null;
         }
     }
 
-    private function call(string $method, string $path, string $id, string $body, ?string $expectedHash): array
+    private function call(string $method, string $path, string $id, string $body, ?string $expectedHash, ?string $expectedSender = null): array
     {
         $cfg = (array) config('shipping_mail_transport', []);
         if (($cfg['enabled'] ?? false) !== true || ! app()->environment('production')) {
@@ -98,7 +98,7 @@ final class ShippingMailPrivateTransport implements ShippingMailTransport
             return $this->unavailable($id);
         }
 
-        $fallback = $method === 'POST' ? $this->receipt($id, 'uncertain', $expectedHash, null, null) : $this->unavailable($id);
+        $fallback = $method === 'POST' ? $this->receipt($id, 'uncertain', $expectedHash, null, null, $expectedSender) : $this->unavailable($id);
         try {
             require_once base_path('apps/byl-mail-center/erp_contract.php');
             $nonce = bin2hex(random_bytes(16));
@@ -112,13 +112,13 @@ final class ShippingMailPrivateTransport implements ShippingMailTransport
             }
             $status = $response->status();
             $signature = (string) $response->header('X-BYL-Shipping-Receipt');
-            $material = json_encode(['BYL-SHIPPING-RECEIPT-V1', $method, $path, $nonce, (string) $status, hash('sha256', $raw)],
+            $material = json_encode(['BYL-SHIPPING-RECEIPT-V2', $method, $path, $nonce, (string) $status, hash('sha256', $raw)],
                 JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
             if (! preg_match('/^[a-f0-9]{64}$/D', $signature) || ! hash_equals(hash_hmac('sha256', $material, $key), $signature)) {
                 return $fallback;
             }
             $data = json_decode($raw, true, 16, JSON_THROW_ON_ERROR);
-            if (! $this->validReceipt($data, $id, $status, $method, $expectedHash)) {
+            if (! $this->validReceipt($data, $id, $status, $method, $expectedHash, $expectedSender)) {
                 return $fallback;
             }
 
@@ -129,22 +129,22 @@ final class ShippingMailPrivateTransport implements ShippingMailTransport
         }
     }
 
-    private function validReceipt(mixed $data, string $id, int $status, string $method, ?string $expectedHash): bool
+    private function validReceipt(mixed $data, string $id, int $status, string $method, ?string $expectedHash, ?string $expectedSender): bool
     {
         $keys = ['idempotency_key', 'state', 'request_hash', 'sender', 'reply_to', 'accepted_at', 'failure_code'];
         if (! is_array($data) || count($data) !== count($keys) || array_diff($keys, array_keys($data))
-            || $data['idempotency_key'] !== $id || $data['sender'] !== self::SENDER || $data['reply_to'] !== self::REPLY_TO
+            || $data['idempotency_key'] !== $id || $data['reply_to'] !== self::REPLY_TO
             || ! in_array($data['state'], self::STATES, true)) {
             return false;
         }
         $state = $data['state'];
         if ($state === 'not_found') {
-            return $method === 'GET' && $status === 404 && $data['request_hash'] === null && $data['accepted_at'] === null && $data['failure_code'] === null;
+            return $method === 'GET' && $data['sender'] === null && $status === 404 && $data['request_hash'] === null && $data['accepted_at'] === null && $data['failure_code'] === null;
         }
         if ($state === 'unavailable') {
-            return $status === 503 && $data['request_hash'] === null && $data['accepted_at'] === null && $data['failure_code'] === null;
+            return $status === 503 && ($data['sender'] === null || ($expectedSender !== null && $data['sender'] === $expectedSender)) && $data['request_hash'] === null && $data['accepted_at'] === null && $data['failure_code'] === null;
         }
-        if (! in_array($status, [200, 202], true) || ! self::validKey($data['request_hash'])
+        if (! ShippingSenderDirectory::valid($data['sender']) || ($expectedSender !== null && $data['sender'] !== $expectedSender) || ! in_array($status, [200, 202], true) || ! self::validKey($data['request_hash'])
             || ($expectedHash !== null && ! hash_equals($expectedHash, $data['request_hash']))) {
             return false;
         }
@@ -164,9 +164,9 @@ final class ShippingMailPrivateTransport implements ShippingMailTransport
         return $this->receipt($id, 'unavailable', null, null, null);
     }
 
-    private function receipt(string $id, string $state, ?string $hash, ?int $acceptedAt, ?string $failure): array
+    private function receipt(string $id, string $state, ?string $hash, ?int $acceptedAt, ?string $failure, ?string $sender = null): array
     {
-        return ['idempotency_key' => $id, 'state' => $state, 'request_hash' => $hash, 'sender' => self::SENDER,
+        return ['idempotency_key' => $id, 'state' => $state, 'request_hash' => $hash, 'sender' => $sender,
             'reply_to' => self::REPLY_TO, 'accepted_at' => $acceptedAt, 'failure_code' => $failure];
     }
 }

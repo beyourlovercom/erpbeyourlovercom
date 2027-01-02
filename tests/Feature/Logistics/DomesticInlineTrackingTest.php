@@ -71,7 +71,7 @@ final class DomesticInlineTrackingTest extends TestCase
         $actor = $this->userWith(['logistics.view', 'logistics.operate']);
         $order = $this->factoryOrder(true);
         $order->address()->update(['email' => 'synthetic@example.test']);
-        config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
+        config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.verified_senders'=>['shipping@beyourlover.com'], 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
         $center = app(ShippingEmailCenter::class);
         $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => true], $actor->id);
         $this->actingAs($actor)->post('/logistics/china/orders/'.$order->id.'/tracking-draft', ['tracking_number' => '4PX0123456789'])->assertRedirect();
@@ -90,7 +90,7 @@ final class DomesticInlineTrackingTest extends TestCase
         $order = $this->factoryOrder(true);
         $order->address()->update(['email' => 'synthetic@example.test']);
         $this->actingAs($actor)->post('/logistics/china/orders/'.$order->id.'/tracking-draft', ['tracking_number' => '4PX0123456789'])->assertRedirect();
-        config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
+        config(['shipping_email.enabled' => true, 'shipping_email.sender_identity_verified' => true, 'shipping_email.verified_senders'=>['shipping@beyourlover.com'], 'shipping_email.duplicate_channels_reviewed' => true, 'shipping_mail_transport.enabled' => true]);
         $center = app(ShippingEmailCenter::class);
         $center->save([...ShippingNoticeTemplate::defaults(), 'enabled' => true], $actor->id);
         $this->post('/logistics/china/orders/'.$order->id.'/quick-ship', ['tracking_number' => '4PX0123456789'])->assertRedirect();

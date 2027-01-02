@@ -19,7 +19,7 @@ final class KolEmailCenterController
         $admin = $request->user()->can('system.permissions.manage');
         $affiliateAllowed = $admin && $request->user()->can('kol.view') && $request->user()->can('kol.affiliates.manage');
         $woo = $inventory->read();
-        $shipping = $admin ? ['settings' => $shippingCenter->settings(), 'records' => $shippingCenter->records()] : null;
+        $shipping = $admin ? ['settings' => $shippingCenter->settings($request->user()), 'records' => $shippingCenter->records()] : null;
         if (! $affiliateAllowed) {
             return Inertia::render('Marketing/EmailCenter/Index', ['woo' => $woo, 'shipping' => $shipping, 'affiliate' => null, 'canManageWoo' => $admin, 'wooWriteEnabled' => $admin && (bool) config('kol.woo_email_management.enabled', false)]);
         }

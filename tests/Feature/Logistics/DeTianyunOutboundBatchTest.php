@@ -570,7 +570,7 @@ final class DeTianyunOutboundBatchTest extends TestCase
         $operator = $this->operator();
         $order = $this->order($operator, 'TRACKING');
         $order->address()->update(['email'=>'synthetic@example.test']);
-        config(['shipping_email.enabled'=>true,'shipping_email.sender_identity_verified'=>true,'shipping_email.duplicate_channels_reviewed'=>true,'shipping_mail_transport.enabled'=>true]);
+        config(['shipping_email.enabled'=>true,'shipping_email.sender_identity_verified'=>true,'shipping_email.verified_senders'=>['shipping@beyourlover.com'],'shipping_email.duplicate_channels_reviewed'=>true,'shipping_mail_transport.enabled'=>true]);
         $notice=app(\App\Modules\Logistics\Application\Email\ShippingEmailCenter::class);
         $notice->save([...\App\Modules\Logistics\Application\Email\ShippingNoticeTemplate::defaults(),'enabled'=>true],$operator->id);
         \App\Modules\Logistics\Infrastructure\Xlwms\XlwmsDispatchAttempt::query()->create([
